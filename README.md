@@ -257,7 +257,7 @@ Requires **Go 1.25+** and **Node.js 20+** (for `node --test` JS helper checks). 
 
 ```bash
 # Regenerate SQLC typed queries from Goose migrations + internal/db/queries/*.sql
-go generate ./...
+go generate ./internal/db
 
 # Validate and regenerate CLI wiring (do not hand-edit cmd/)
 gosubc validate --dir .
