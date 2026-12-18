@@ -131,6 +131,7 @@ type ActionSpec struct {
 	SuggestedScopeKind    string          `json:"suggested_scope_kind,omitempty"`
 	SuggestedGroupRef     string          `json:"suggested_group_ref,omitempty"`
 	OverrideDiscrepancies bool            `json:"override_discrepancies,omitempty"`
+	SkipAI                bool            `json:"skip_ai,omitempty"`
 	Reason                string          `json:"reason,omitempty"`
 	Action                string          `json:"action,omitempty"` // archive | reject_proposal
 	Facts                 json.RawMessage `json:"facts,omitempty"`

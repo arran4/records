@@ -10,6 +10,17 @@ import (
 	"database/sql"
 )
 
+const countAIProposalRevisionsByCase = `-- name: CountAIProposalRevisionsByCase :one
+SELECT COUNT(*) FROM case_revisions WHERE case_id = ? AND kind = 'ai_proposal'
+`
+
+func (q *Queries) CountAIProposalRevisionsByCase(ctx context.Context, caseID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countAIProposalRevisionsByCase, caseID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countAttachmentInCase = `-- name: CountAttachmentInCase :one
 SELECT COUNT(*) FROM attachments WHERE id = ? AND case_id = ?
 `
@@ -581,32 +592,36 @@ func (q *Queries) ListCaseEvents(ctx context.Context, caseID string) ([]ListCase
 }
 
 const listCaseQueueRows = `-- name: ListCaseQueueRows :many
-SELECT c.scope_kind, c.group_id, c.approval_state, c.has_pending_proposal,
+SELECT c.approval_state, c.has_pending_proposal,
        c.in_human_triage, c.in_human_review, c.in_ai_processing, c.in_needs_info
 FROM cases c
 WHERE (
-    (?1 = 'uncategorized' AND c.scope_kind = 'uncategorized' AND c.owner_account_id = ?2)
-    OR (?1 = 'group' AND c.scope_kind = 'group' AND c.group_id = ?3)
+    (?1 = 'uncategorized' AND ?2 = 1 AND c.scope_kind = 'uncategorized' AND c.owner_account_id = ?3)
+    OR (?1 = 'group' AND c.scope_kind = 'group' AND c.group_id = ?4)
     OR (?1 = 'all' AND (
-        (c.scope_kind = 'uncategorized' AND c.owner_account_id = ?2)
-        OR (c.scope_kind = 'group' AND EXISTS (
-            SELECT 1 FROM group_members gm WHERE gm.group_id = c.group_id AND gm.account_id = ?2
-        ))
+        (?2 = 1 AND c.scope_kind = 'uncategorized' AND c.owner_account_id = ?3)
+        OR (c.scope_kind = 'group'
+            AND (?5 = 0 OR INSTR(?6, '|' || COALESCE(c.group_id, '') || '|') > 0)
+            AND EXISTS (
+                SELECT 1 FROM group_members gm WHERE gm.group_id = c.group_id AND gm.account_id = ?3
+            )
+        )
     ))
 )
-AND (?4 = 0 OR (c.processing_mode = 'normal' OR (c.processing_mode = 'human_first' AND c.ai_released = 1)))
+AND (?7 = 0 OR (c.processing_mode = 'normal' OR (c.processing_mode = 'human_first' AND c.ai_released = 1)))
 `
 
 type ListCaseQueueRowsParams struct {
-	View      interface{}
-	AccountID string
-	GroupID   sql.NullString
-	AgentOnly interface{}
+	View              interface{}
+	AllowUncat        interface{}
+	AccountID         string
+	GroupID           sql.NullString
+	HasGroupFilter    interface{}
+	AllowedGroupsPipe string
+	AgentOnly         interface{}
 }
 
 type ListCaseQueueRowsRow struct {
-	ScopeKind          string
-	GroupID            sql.NullString
 	ApprovalState      string
 	HasPendingProposal int64
 	InHumanTriage      int64
@@ -618,8 +633,11 @@ type ListCaseQueueRowsRow struct {
 func (q *Queries) ListCaseQueueRows(ctx context.Context, arg ListCaseQueueRowsParams) ([]ListCaseQueueRowsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listCaseQueueRows,
 		arg.View,
+		arg.AllowUncat,
 		arg.AccountID,
 		arg.GroupID,
+		arg.HasGroupFilter,
+		arg.AllowedGroupsPipe,
 		arg.AgentOnly,
 	)
 	if err != nil {
@@ -630,8 +648,6 @@ func (q *Queries) ListCaseQueueRows(ctx context.Context, arg ListCaseQueueRowsPa
 	for rows.Next() {
 		var i ListCaseQueueRowsRow
 		if err := rows.Scan(
-			&i.ScopeKind,
-			&i.GroupID,
 			&i.ApprovalState,
 			&i.HasPendingProposal,
 			&i.InHumanTriage,

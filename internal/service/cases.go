@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/arran4/records/internal/db/sqlc"
@@ -456,6 +457,64 @@ type ListCasesFilter struct {
 	Limit            int
 }
 
+func (s *Service) actorScopePredicate(ctx context.Context, actor *domain.Actor, view, groupID string) (string, []any, bool, error) {
+	switch view {
+	case "uncategorized":
+		if !actor.CanAccessUncategorized() {
+			return "", nil, true, nil
+		}
+		return `c.scope_kind = 'uncategorized' AND c.owner_account_id = ?`, []any{actor.AccountID}, false, nil
+	case "group":
+		if err := requireGroupAccess(ctx, s.q, actor, groupID); err != nil {
+			return "", nil, false, err
+		}
+		return `c.scope_kind = 'group' AND c.group_id = ?`, []any{groupID}, false, nil
+	case "all":
+		var branches []string
+		var branchArgs []any
+		if actor.CanAccessUncategorized() {
+			branches = append(branches, `(c.scope_kind = 'uncategorized' AND c.owner_account_id = ?)`)
+			branchArgs = append(branchArgs, actor.AccountID)
+		}
+		if actor.Kind == domain.ActorHuman || !actor.HasGroupFilter {
+			branches = append(branches, `(c.scope_kind = 'group' AND EXISTS (
+				SELECT 1 FROM group_members gm WHERE gm.group_id = c.group_id AND gm.account_id = ?
+			))`)
+			branchArgs = append(branchArgs, actor.AccountID)
+		} else if len(actor.AllowedGroupIDs) > 0 {
+			allowed := make([]string, 0, len(actor.AllowedGroupIDs))
+			placeholders := make([]string, 0, len(actor.AllowedGroupIDs))
+			for gid := range actor.AllowedGroupIDs {
+				if gid == "" {
+					continue
+				}
+				allowed = append(allowed, gid)
+			}
+			sort.Strings(allowed)
+			for _, gid := range allowed {
+				placeholders = append(placeholders, "?")
+				branchArgs = append(branchArgs, gid)
+			}
+			if len(allowed) > 0 {
+				branches = append(branches, fmt.Sprintf(`(c.scope_kind = 'group' AND c.group_id IN (%s) AND EXISTS (
+					SELECT 1 FROM group_members gm WHERE gm.group_id = c.group_id AND gm.account_id = ?
+				))`, strings.Join(placeholders, ",")))
+				branchArgs = append(branchArgs, actor.AccountID)
+			}
+		}
+		if len(branches) == 0 {
+			return "", nil, true, nil
+		}
+		where := `(` + strings.Join(branches, " OR ") + `)`
+		if actor.Kind == domain.ActorAgent {
+			where = `(` + where + `) AND ` + agentCaseEligibilitySQL
+		}
+		return where, branchArgs, false, nil
+	default:
+		return "", nil, false, domain.ValidationError("invalid_view", fmt.Sprintf("invalid view %q", view), nil)
+	}
+}
+
 func (s *Service) ListCases(ctx context.Context, actor *domain.Actor, f ListCasesFilter) (*domain.CaseListResult, error) {
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
@@ -467,34 +526,14 @@ func (s *Service) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 		f.Limit = 50
 	}
 
-	var scopeWhere string
-	var scopeArgs []any
-	switch f.View {
-	case "uncategorized":
-		if !actor.CanAccessUncategorized() {
-			return &domain.CaseListResult{Items: []domain.Case{}}, nil
-		}
-		scopeWhere = `c.scope_kind = 'uncategorized' AND c.owner_account_id = ?`
-		scopeArgs = append(scopeArgs, actor.AccountID)
-	case "group":
-		if err := requireGroupAccess(ctx, s.q, actor, f.GroupID); err != nil {
-			return nil, err
-		}
-		scopeWhere = `c.scope_kind = 'group' AND c.group_id = ?`
-		scopeArgs = append(scopeArgs, f.GroupID)
-	case "all":
-		scopeWhere = `(
-			(c.scope_kind = 'uncategorized' AND c.owner_account_id = ?)
-			OR (c.scope_kind = 'group' AND EXISTS (
-				SELECT 1 FROM group_members gm WHERE gm.group_id = c.group_id AND gm.account_id = ?
-			))
-		)`
-		scopeArgs = append(scopeArgs, actor.AccountID, actor.AccountID)
-	default:
-		return nil, domain.ValidationError("invalid_view", fmt.Sprintf("invalid view %q", f.View), nil)
+	scopeWhere, scopeArgs, emptyScope, err := s.actorScopePredicate(ctx, actor, f.View, f.GroupID)
+	if err != nil {
+		return nil, err
 	}
-
-	if actor.Kind == domain.ActorAgent {
+	if emptyScope {
+		return &domain.CaseListResult{Items: []domain.Case{}}, nil
+	}
+	if f.View != "all" && actor.Kind == domain.ActorAgent {
 		scopeWhere = `(` + scopeWhere + `) AND ` + agentCaseEligibilitySQL
 	}
 
@@ -586,8 +625,9 @@ func (s *Service) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 	}
 
 	// Dynamic multi-facet filter/search/cursor query kept handwritten as a justified SQLC exception.
+	// Scope, group membership, token group allowlist, and processing_mode privacy are applied before LIMIT.
 	sqlQuery := fmt.Sprintf(`
-		SELECT c.id, c.scope_kind, c.group_id
+		SELECT c.id
 		FROM cases c
 		WHERE %s
 		ORDER BY c.updated_at DESC, c.id DESC
@@ -601,17 +641,10 @@ func (s *Service) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 	}
 	var candidateIDs []string
 	for rows.Next() {
-		var cid, sk string
-		var gid sql.NullString
-		if err := rows.Scan(&cid, &sk, &gid); err != nil {
+		var cid string
+		if err := rows.Scan(&cid); err != nil {
 			rows.Close()
 			return nil, err
-		}
-		if sk == string(domain.ScopeUncategorized) && !actor.CanAccessUncategorized() {
-			continue
-		}
-		if sk == string(domain.ScopeGroup) && !actor.CanAccessGroup(gid.String) {
-			continue
 		}
 		candidateIDs = append(candidateIDs, cid)
 	}
@@ -620,20 +653,24 @@ func (s *Service) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 		return nil, err
 	}
 
-	var nextCursor *string
-	if len(candidateIDs) > f.Limit {
+	hasMore := len(candidateIDs) > f.Limit
+	if hasMore {
 		candidateIDs = candidateIDs[:f.Limit]
 	}
 
 	items := make([]domain.Case, 0, len(candidateIDs))
 	for _, cid := range candidateIDs {
 		c, err := s.loadCaseTx(ctx, s.q, actor, cid)
+		if errors.Is(err, domain.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		items = append(items, *c)
 	}
-	if len(items) == f.Limit && len(items) > 0 {
+	var nextCursor *string
+	if hasMore && len(items) > 0 {
 		last := items[len(items)-1]
 		cur := last.UpdatedAt + "|" + last.ID
 		nextCursor = &cur
@@ -647,29 +684,41 @@ func (s *Service) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 
 func (s *Service) computeQueueCounts(ctx context.Context, actor *domain.Actor, view, groupID string) (domain.QueueCounts, error) {
 	var counts domain.QueueCounts
-	var agentOnly int64
+	var agentOnly, allowUncat, hasGroupFilter int64
 	if actor.Kind == domain.ActorAgent {
 		agentOnly = 1
 	}
+	if actor.CanAccessUncategorized() {
+		allowUncat = 1
+	}
+	allowedPipe := ""
+	if actor.Kind == domain.ActorAgent && actor.HasGroupFilter {
+		hasGroupFilter = 1
+		gids := make([]string, 0, len(actor.AllowedGroupIDs))
+		for gid := range actor.AllowedGroupIDs {
+			if gid != "" {
+				gids = append(gids, gid)
+			}
+		}
+		sort.Strings(gids)
+		if len(gids) > 0 {
+			allowedPipe = "|" + strings.Join(gids, "|") + "|"
+		}
+	}
 	rows, err := s.q.ListCaseQueueRows(ctx, sqlc.ListCaseQueueRowsParams{
-		View:      view,
-		AccountID: actor.AccountID,
-		GroupID:   nullStr(groupID),
-		AgentOnly: agentOnly,
+		View:              view,
+		AllowUncat:        allowUncat,
+		AccountID:         actor.AccountID,
+		GroupID:           nullStr(groupID),
+		HasGroupFilter:    hasGroupFilter,
+		AllowedGroupsPipe: allowedPipe,
+		AgentOnly:         agentOnly,
 	})
 	if err != nil {
 		return counts, err
 	}
 
 	for _, r := range rows {
-		if view == "all" {
-			if r.ScopeKind == string(domain.ScopeUncategorized) && !actor.CanAccessUncategorized() {
-				continue
-			}
-			if r.ScopeKind == string(domain.ScopeGroup) && !actor.CanAccessGroup(r.GroupID.String) {
-				continue
-			}
-		}
 		isActive := r.ApprovalState == string(domain.StateDraft) || r.ApprovalState == string(domain.StatePendingReview) ||
 			r.HasPendingProposal == 1 || r.InHumanTriage == 1 || r.InHumanReview == 1 || r.InAiProcessing == 1 || r.InNeedsInfo == 1
 		if isActive {
@@ -806,6 +855,21 @@ func (s *Service) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain
 		CreatedAt:           row.CreatedAt,
 		UpdatedAt:           row.UpdatedAt,
 		QueueMemberships:    []string{},
+	}
+
+	// Fail closed at hydration in case visibility or processing_mode changed concurrently.
+	if actor == nil {
+		return nil, domain.UnauthorizedError("authentication required")
+	}
+	if c.Scope.Kind == domain.ScopeUncategorized {
+		if c.OwnerAccountID != actor.AccountID || !actor.CanAccessUncategorized() {
+			return nil, domain.NotFoundError("case not found")
+		}
+	} else if err := requireGroupAccess(ctx, q, actor, c.Scope.GroupID); err != nil {
+		return nil, domain.NotFoundError("case not found")
+	}
+	if actor.Kind == domain.ActorAgent && !isCaseAgentEligible(c.ProcessingMode, c.AIReleased) {
+		return nil, domain.NotFoundError("case not found")
 	}
 	_ = json.Unmarshal([]byte(row.DiscrepancySummaryJson), &c.Discrepancies)
 
@@ -949,7 +1013,41 @@ func (s *Service) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain
 		}
 	}
 
+	aiPropCount, err := q.CountAIProposalRevisionsByCase(ctx, caseID)
+	if err == nil && aiPropCount > 0 {
+		c.HasAIProposal = true
+	}
+	c.AIStatus = computeCaseAIStatus(&c)
+
 	return &c, nil
+}
+
+func computeCaseAIStatus(c *domain.Case) string {
+	if c.ProcessingMode == domain.ModeHumanOnly {
+		return "disabled"
+	}
+	if c.PendingAITask != nil {
+		if c.PendingAITask.State == "leased" {
+			return "in_progress"
+		}
+		return "queued"
+	}
+	if c.ApprovalState == domain.StateApproved || c.ApprovalState == domain.StateApprovedWithDiscrepancy {
+		if c.HasAIProposal {
+			return "processed"
+		}
+		return "skipped"
+	}
+	if c.ProcessingMode == domain.ModeHumanFirst && !c.AIReleased && !c.HasAIProposal {
+		return "awaiting_release"
+	}
+	if c.HasPendingProposal && c.HasAIProposal {
+		return "proposal_ready"
+	}
+	if c.HasAIProposal {
+		return "processed"
+	}
+	return "not_queued"
 }
 
 func (s *Service) appendEventTx(ctx context.Context, q *sqlc.Queries, caseID, revID, baseRevID string, actor *domain.Actor, evType, comment string, payload map[string]any, now string) error {

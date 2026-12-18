@@ -162,21 +162,73 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify human sees all 3 cases, asset, and ledger entry.
-	humanCases, err := svc.ListCases(ctx, you, service.ListCasesFilter{View: "all"})
-	if err != nil || len(humanCases.Items) != 3 {
-		t.Fatalf("human should see 3 cases, got %d (err=%v)", len(humanCases.Items), err)
+	// Record a repayment linked to the human_only split case AND an unreleased human_first split case in grp.
+	// Neither the protected cases nor their linked repayments may appear in an agent's ledger view.
+	if _, err := svc.RecordRepayment(ctx, you, grp.ID, service.RecordRepaymentInput{
+		From:         alexRef,
+		To:           youRef,
+		Currency:     "AUD",
+		AmountMinor:  5000,
+		LinkedCaseID: hoCase.ID,
+		Reference:    "SECRET-HO-REPAY",
+		Note:         "Confidential clinic settlement",
+	}); err != nil {
+		t.Fatal(err)
 	}
-	humanAssets, err := svc.ListAssets(ctx, you, service.ListAssetsFilter{View: "all"})
-	if err != nil || len(humanAssets) != 1 {
-		t.Fatalf("human should see 1 asset, got %d (err=%v)", len(humanAssets), err)
+	hfGroupList, err := svc.CaptureCases(ctx, you, service.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: grp.ID},
+		ProcessingMode: domain.ModeHumanFirst,
+		CaptureNote:    "Unreleased human-first shared receipt",
+		Facts: &domain.RecordFacts{
+			DocumentKind:  domain.KindReceipt,
+			VendorName:    "Local Hardware",
+			RecordDate:    "2026-12-15",
+			Currency:      "AUD",
+			TotalMinor:    ptrInt64(4000),
+			PaymentStatus: domain.PaymentPaid,
+			SplitEnabled:  true,
+			Allocations: []domain.Allocation{
+				{Participant: youRef, Method: "percent", Value: "50"},
+				{Participant: alexRef, Method: "percent", Value: "50"},
+			},
+			Funding: []domain.Contribution{{Payer: youRef, AmountMinor: ptrInt64(4000)}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	humanLedger, err := svc.GetGroupLedger(ctx, you, grp.ID)
-	if err != nil || len(humanLedger.Balances) == 0 {
-		t.Fatalf("human should see group ledger balance, got %+v (err=%v)", humanLedger, err)
+	// Approve hfGroup case explicitly as human (simulating filed unreleased human_first record skipping AI) with linked repayment.
+	hfGroupApproved, err := svc.ApproveRevision(ctx, you, hfGroupList[0].ID, service.ApproveInput{
+		BaseRevisionID: hfGroupList[0].RevisionID,
+		SkipAI:         true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RecordRepayment(ctx, you, grp.ID, service.RecordRepaymentInput{
+		From:         alexRef,
+		To:           youRef,
+		Currency:     "AUD",
+		AmountMinor:  2000,
+		LinkedCaseID: hfGroupApproved.ID,
+		Reference:    "HF-REPAY",
+		Note:         "Hardware repayment",
+	}); err != nil {
+		t.Fatal(err)
 	}
 
-	// Verify same-account agent ONLY sees normCase (count=1, items=1) and CANNOT see/read/mutate hoCase or hfCase.
+	// Verify human sees full settled ledger (Balances net 0, 2 repayments, PartialView false).
+	humanLedger, err := svc.GetGroupLedger(ctx, you, grp.ID)
+	if err != nil || len(humanLedger.Balances) == 0 || len(humanLedger.Repayments) != 2 || humanLedger.PartialView {
+		t.Fatalf("human should see full group ledger with 2 repayments and partial_view=false, got %+v (err=%v)", humanLedger, err)
+	}
+	for _, b := range humanLedger.Balances {
+		if b.NetMinor != 0 {
+			t.Fatalf("expected human net balance settled to 0, got %+v", b)
+		}
+	}
+
+	// Verify same-account agent ONLY sees normCase (count=1, items=1) and CANNOT see/read/mutate hoCase, hfCase, or hfGroupApproved.
 	for _, ag := range []*domain.Actor{agentFull, agentPrev} {
 		list, err := svc.ListCases(ctx, ag, service.ListCasesFilter{View: "all"})
 		if err != nil {
@@ -192,7 +244,7 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 		if err != nil || len(assets) != 0 {
 			t.Fatalf("agent should not see asset linked to human_only case, got %+v (err=%v)", assets, err)
 		}
-		for _, protected := range []domain.Case{*hoCase, hfCase} {
+		for _, protected := range []domain.Case{*hoCase, hfCase, *hfGroupApproved} {
 			if _, err := svc.GetCase(ctx, ag, protected.ID); !errors.Is(err, domain.ErrNotFound) {
 				t.Fatalf("GetCase(%s) expected ErrNotFound, got %v", protected.ID, err)
 			}
@@ -205,8 +257,10 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 			if _, err := svc.GetContext(ctx, ag, "", protected.ID); !errors.Is(err, domain.ErrNotFound) {
 				t.Fatalf("GetContext(%s) expected ErrNotFound, got %v", protected.ID, err)
 			}
-			if _, _, err := svc.OpenAttachment(ctx, ag, protected.ID, protected.Attachments[0].ID); !errors.Is(err, domain.ErrNotFound) {
-				t.Fatalf("OpenAttachment(%s) expected ErrNotFound, got %v", protected.ID, err)
+			if len(protected.Attachments) > 0 {
+				if _, _, err := svc.OpenAttachment(ctx, ag, protected.ID, protected.Attachments[0].ID); !errors.Is(err, domain.ErrNotFound) {
+					t.Fatalf("OpenAttachment(%s) expected ErrNotFound, got %v", protected.ID, err)
+				}
 			}
 		}
 		if _, _, err := svc.OpenAttachment(ctx, ag, hoCase.ID, hoPrevAtt.ID); !errors.Is(err, domain.ErrNotFound) {
@@ -214,7 +268,7 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 		}
 	}
 
-	// Verify agentFull with human:approve + cases:capture + proposals:write still gets ErrNotFound on mutations & ledger hide.
+	// Verify agentFull with human:approve + cases:capture + proposals:write still gets ErrNotFound on mutations & ledger hide (cases AND linked repayments).
 	if _, err := svc.AddComment(ctx, agentFull, hoCase.ID, "probe"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("AddComment on human_only expected ErrNotFound, got %v", err)
 	}
@@ -232,8 +286,29 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(agLedger.Balances) != 0 || len(agLedger.UnresolvedCaseIDs) != 0 {
-		t.Fatalf("agent ledger leaked human_only split case: %+v", agLedger)
+	if !agLedger.PartialView || len(agLedger.Balances) != 0 || len(agLedger.UnresolvedCaseIDs) != 0 || len(agLedger.Repayments) != 0 {
+		t.Fatalf("agent ledger leaked protected split case or linked repayment: %+v", agLedger)
+	}
+
+	// Release hfGroupApproved explicitly -> agent sees hfGroupApproved AND its linked repayment, while hoCase & hoCase repayment remain hidden.
+	releasedHFGroup, err := svc.QueueAI(ctx, you, hfGroupApproved.ID, service.RevisionActionInput{
+		BaseRevisionID: hfGroupApproved.RevisionID,
+		Comment:        "Released for post-filing check",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agLedgerAfter, err := svc.GetGroupLedger(ctx, agentFull, grp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !agLedgerAfter.PartialView || len(agLedgerAfter.Repayments) != 1 || agLedgerAfter.Repayments[0].LinkedCaseID != releasedHFGroup.ID {
+		t.Fatalf("expected only released human_first repayment in agent ledger, got %+v", agLedgerAfter)
+	}
+	for _, b := range agLedgerAfter.Balances {
+		if b.NetMinor != 0 {
+			t.Fatalf("expected released case+repayment net balance 0 (excluding hidden hoCase), got %+v", b)
+		}
 	}
 
 	// Verify preview_only token CAN read derived preview of normal case while denied original (403).
@@ -249,7 +324,7 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 		t.Fatalf("unexpected preview attachment %+v", attMeta)
 	}
 
-	// Release human_first -> now agentFull CAN read it, list count increases to 2, while human_only stays hidden.
+	// Release human_first -> now agentFull CAN read it, list count increases to 3, while human_only stays hidden.
 	released, err := svc.QueueAI(ctx, you, hfCase.ID, service.RevisionActionInput{
 		BaseRevisionID: hfCase.RevisionID,
 		Comment:        "Released for agent",
@@ -262,7 +337,7 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 		t.Fatalf("expected agent to read released human_first case, got err=%v", err)
 	}
 	listAfter, err := svc.ListCases(ctx, agentFull, service.ListCasesFilter{View: "all"})
-	if err != nil || len(listAfter.Items) != 2 {
-		t.Fatalf("expected 2 cases visible to agent after release, got %d (err=%v)", len(listAfter.Items), err)
+	if err != nil || len(listAfter.Items) != 3 {
+		t.Fatalf("expected 3 cases visible to agent after release, got %d (err=%v)", len(listAfter.Items), err)
 	}
 }

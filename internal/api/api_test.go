@@ -282,6 +282,84 @@ func TestAPIAuthCSRFTokensUploadAndSecurityHeaders(t *testing.T) {
 		t.Fatalf("expected 404 for agent GET human_only history, got %d", resp.StatusCode)
 	}
 
+	// 7b. Verify REST ledger excludes repayments linked to human_only cases while preserving human accuracy.
+	resp, pgOut := doJSON(t, humanClient, "GET", ts.URL+"/api/v1/groups", csrf, "", "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list groups failed: %d", resp.StatusCode)
+	}
+	personalID := pgOut["items"].([]any)[0].(map[string]any)["id"].(string)
+	resp, meStatus := doJSON(t, humanClient, "GET", ts.URL+"/api/v1/auth/status", csrf, "", "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("auth status failed: %d", resp.StatusCode)
+	}
+	myAccountID := meStatus["actor"].(map[string]any)["account_id"].(string)
+
+	resp, c2Out := doJSON(t, humanClient, "POST", ts.URL+"/api/v1/contacts", csrf, "", "", map[string]any{
+		"display_name": "Ledger Friend",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create contact failed: %d", resp.StatusCode)
+	}
+	contactID := c2Out["id"].(string)
+	resp, gOut := doJSON(t, humanClient, "POST", ts.URL+"/api/v1/groups", csrf, "", "", map[string]any{
+		"members": []map[string]any{{"party_kind": "contact", "party_id": contactID}},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create shared group failed: %d", resp.StatusCode)
+	}
+	_ = personalID
+	sharedGID := gOut["id"].(string)
+	resp, hoSplit := doJSON(t, humanClient, "POST", ts.URL+"/api/v1/cases", csrf, "", "", map[string]any{
+		"scope":           map[string]any{"kind": "group", "group_id": sharedGID},
+		"processing_mode": "human_only",
+		"capture_note":    "Confidential split",
+		"facts": map[string]any{
+			"document_kind":  "receipt",
+			"vendor_name":    "Secret Shop",
+			"record_date":    "2026-12-18",
+			"currency":       "AUD",
+			"total_minor":    2000,
+			"payment_status": "paid",
+			"split_enabled":  true,
+			"funding":        []map[string]any{{"payer": map[string]any{"kind": "member", "id": myAccountID}, "amount_minor": 2000}},
+			"allocations": []map[string]any{
+				{"participant": map[string]any{"kind": "member", "id": myAccountID}, "method": "percent", "value": "50"},
+				{"participant": map[string]any{"kind": "contact", "id": contactID}, "method": "percent", "value": "50"},
+			},
+		},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("capture human_only split failed: %d", resp.StatusCode)
+	}
+	resp, hoApproved := doJSON(t, humanClient, "POST", ts.URL+"/api/v1/cases/"+hoSplit["id"].(string)+"/approve", csrf, "", "", map[string]any{
+		"base_revision_id": hoSplit["revision_id"],
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("approve human_only split failed: %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, humanClient, "POST", ts.URL+"/api/v1/groups/"+sharedGID+"/repayments", csrf, "", "", map[string]any{
+		"from":         map[string]any{"kind": "contact", "id": contactID},
+		"to":           map[string]any{"kind": "member", "id": myAccountID},
+		"currency":     "AUD",
+		"amount_minor": 1000,
+		"case_id":      hoApproved["id"],
+		"reference":    "HIDDEN-REST-REPAY",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("repayment failed: %d", resp.StatusCode)
+	}
+	resp, hLed := doJSON(t, humanClient, "GET", ts.URL+"/api/v1/groups/"+sharedGID+"/ledger", csrf, "", "", nil)
+	if resp.StatusCode != http.StatusOK || len(hLed["repayments"].([]any)) != 1 {
+		t.Fatalf("human ledger missing repayment: status=%d body=%v", resp.StatusCode, hLed)
+	}
+	resp, aLed := doJSON(t, bareClient, "GET", ts.URL+"/api/v1/groups/"+sharedGID+"/ledger", "", fullAgentToken, "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("agent ledger status = %d", resp.StatusCode)
+	}
+	if aLed["partial_view"] != true || len(aLed["repayments"].([]any)) != 0 || len(aLed["balances"].([]any)) != 0 {
+		t.Fatalf("agent REST ledger leaked hidden repayment/balances: %v", aLed)
+	}
+
 	// 8. Revoke agent token -> subsequent requests fail 401.
 	resp, _ = doJSON(t, humanClient, "DELETE", ts.URL+"/api/v1/tokens/"+tokenID, csrf, "", "", nil)
 	if resp.StatusCode != http.StatusOK {

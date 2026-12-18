@@ -8,6 +8,7 @@ import {
   buildPartyOptions,
   buildSplitMembers,
   upsertAllocationList,
+  deriveReviewActions,
 } from './helpers.js';
 
 const $ = (s) => document.querySelector(s);
@@ -728,18 +729,27 @@ function renderDetail() {
         </div>
 
         <div class="card actions">
-          <div class="row">
-            ${c.has_pending_proposal && c.approved_revision_id ? `<button id="rejectProposalBtn">Reject pending proposal</button>` : ''}
-            <button id="archiveBtn">Archive</button>
-          </div>
-          <div class="right">
-            <button id="saveDraftBtn">Save draft</button>
-            <button id="skipBtn">Skip <kbd>J</kbd></button>
-            <button id="needsInfoBtn">Needs info</button>
-            ${c.processing_mode !== 'human_only' ? `<button id="queueAIBtn">${c.processing_mode === 'human_first' && !c.ai_released ? 'Release to AI' : 'Request AI redo'}</button>` : ''}
-            <button id="approveBtn" class="primary">Approve & next</button>
-            ${(c.validation?.discrepancies?.length || 0) > 0 ? `<button id="approveOverrideBtn" class="warn">Approve regardless</button>` : ''}
-          </div>
+          ${(() => {
+            const plan = deriveReviewActions(c);
+            const btnHtml = (a, isPrimary) => `<button id="${esc(a.id)}"${isPrimary ? ' class="primary"' : ''}>${esc(a.label)}</button>`;
+            return `
+              <div class="row wrap" style="width:100%;justify-content:space-between;gap:8px">
+                <div class="row wrap">
+                  ${c.has_pending_proposal && c.approved_revision_id ? `<button id="rejectProposalBtn">Reject pending proposal</button>` : ''}
+                  <button id="archiveBtn">Archive</button>
+                  ${plan.statusBanner ? `<span class="tag">${esc(plan.statusBanner)}</span>` : ''}
+                </div>
+                <div class="right">
+                  <button id="saveDraftBtn">Save draft</button>
+                  <button id="skipBtn">Skip <kbd>J</kbd></button>
+                  <button id="needsInfoBtn">Needs info</button>
+                  ${plan.secondaryActions.map((a) => btnHtml(a, false)).join('')}
+                  ${plan.primaryAction ? btnHtml(plan.primaryAction, true) : ''}
+                  ${plan.showOverride ? `<button id="approveOverrideBtn" class="warn">Approve regardless</button>` : ''}
+                </div>
+              </div>
+            `;
+          })()}
         </div>
       </div>
     </div>
@@ -1226,11 +1236,35 @@ document.addEventListener('click', async (e) => {
       case 'queueAIBtn': {
         const updated = await api.queueAI(state.activeCase.id, {
           base_revision_id: state.activeCase.revision_id,
-          comment: $('#commentInput')?.value || 'Please re-examine and update proposal',
+          comment: ($('#commentInput')?.value || '').trim(),
           facts: state.draftFacts,
         });
         await openCase(updated.id);
         toast('Queued for AI processing');
+        break;
+      }
+      case 'releaseAINextBtn': {
+        const updated = await api.queueAI(state.activeCase.id, {
+          base_revision_id: state.activeCase.revision_id,
+          comment: ($('#commentInput')?.value || '').trim(),
+          facts: state.draftFacts,
+        });
+        toast('Released to AI');
+        await openNextOrInbox(updated.id);
+        break;
+      }
+      case 'approveSkipAIBtn': {
+        if (!confirm('File this record now without waiting for AI processing?')) break;
+        const saved = await api.saveDraft(state.activeCase.id, {
+          base_revision_id: state.activeCase.revision_id,
+          facts: state.draftFacts,
+        });
+        const approved = await api.approve(saved.id, {
+          base_revision_id: saved.revision_id,
+          skip_ai: true,
+        });
+        toast(`Filed without AI in ${approved.scope_display_name}`);
+        await openNextOrInbox(approved.id);
         break;
       }
       case 'approveBtn': {
@@ -1247,6 +1281,7 @@ document.addEventListener('click', async (e) => {
       case 'approveOverrideBtn': {
         const reason = prompt('WARNING: Overriding discrepancies will record an audited override event, and any unresolved split will be excluded from authoritative group balances.\n\nEnter explicit reason for override:');
         if (!reason || !reason.trim()) break;
+        const plan = deriveReviewActions(state.activeCase);
         const saved = await api.saveDraft(state.activeCase.id, {
           base_revision_id: state.activeCase.revision_id,
           facts: state.draftFacts,
@@ -1254,6 +1289,7 @@ document.addEventListener('click', async (e) => {
         const approved = await api.approve(saved.id, {
           base_revision_id: saved.revision_id,
           override_discrepancies: true,
+          skip_ai: plan.requiresSkipAIOnApprove,
           reason: reason.trim(),
         });
         toast('Approved with discrepancy override');

@@ -10,6 +10,7 @@ import {
   buildPartyOptions,
   buildSplitMembers,
   upsertAllocationList,
+  deriveReviewActions,
 } from './helpers.js';
 
 test('currency formatting and parsing across exponents', () => {
@@ -98,4 +99,82 @@ test('upsertAllocationList adds and updates entries for whole and line scopes', 
   assert.equal(list[0].method, 'percent');
   assert.equal(list[0].value, '70');
   assert.equal(list[1].line_id, 'line-1');
+});
+
+test('deriveReviewActions covers Issue #12 triage, waiting, release, redo, and human_only matrix', () => {
+  // 1. Fresh Normal capture waiting in AI queue -> no Request AI redo, no duplicate Add button, explicit Approve & skip AI.
+  const freshNormal = deriveReviewActions({
+    processing_mode: 'normal',
+    approval_state: 'draft',
+    ai_released: true,
+    has_ai_proposal: false,
+    ai_status: 'queued',
+    pending_ai_task: { id: 't1', kind: 'triage', state: 'queued' },
+  });
+  assert.match(freshNormal.statusBanner, /Awaiting initial AI/);
+  assert.equal(freshNormal.primaryAction, null);
+  assert.deepEqual(
+    freshNormal.secondaryActions.map((a) => a.id),
+    ['approveSkipAIBtn'],
+  );
+  assert.equal(freshNormal.requiresSkipAIOnApprove, true);
+
+  // 2. Normal unapproved without open task or AI proposal -> offers Add to AI queue + Approve & skip AI.
+  const unqueuedNormal = deriveReviewActions({
+    processing_mode: 'normal',
+    approval_state: 'pending_review',
+    ai_released: true,
+    has_ai_proposal: false,
+    ai_status: 'not_queued',
+    pending_ai_task: null,
+  });
+  assert.equal(unqueuedNormal.primaryAction?.label, 'Add to AI queue');
+  assert.equal(unqueuedNormal.secondaryActions[0]?.label, 'Approve & skip AI');
+
+  // 3. Human-first unreleased -> primary Release to AI & next + explicit Approve & skip AI.
+  const hfUnreleased = deriveReviewActions({
+    processing_mode: 'human_first',
+    approval_state: 'draft',
+    ai_released: false,
+    has_ai_proposal: false,
+    ai_status: 'awaiting_release',
+  });
+  assert.equal(hfUnreleased.primaryAction?.id, 'releaseAINextBtn');
+  assert.equal(hfUnreleased.primaryAction?.label, 'Release to AI & next');
+  assert.equal(hfUnreleased.secondaryActions[0]?.id, 'approveSkipAIBtn');
+
+  // 4. Human-only -> only Approve & next, never AI buttons.
+  const humanOnly = deriveReviewActions({
+    processing_mode: 'human_only',
+    approval_state: 'pending_review',
+    has_ai_proposal: false,
+    ai_status: 'disabled',
+  });
+  assert.equal(humanOnly.primaryAction?.id, 'approveBtn');
+  assert.equal(humanOnly.secondaryActions.length, 0);
+  assert.equal(humanOnly.requiresSkipAIOnApprove, false);
+
+  // 5. After actual AI proposal -> Approve & next + Request AI redo.
+  const withProposal = deriveReviewActions({
+    processing_mode: 'normal',
+    approval_state: 'pending_review',
+    ai_released: true,
+    has_ai_proposal: true,
+    has_pending_proposal: true,
+    ai_status: 'proposal_ready',
+    validation: { discrepancies: [{ code: 'mismatch' }] },
+  });
+  assert.equal(withProposal.primaryAction?.id, 'approveBtn');
+  assert.equal(withProposal.secondaryActions[0]?.label, 'Request AI redo');
+  assert.equal(withProposal.showOverride, true);
+  assert.equal(withProposal.requiresSkipAIOnApprove, false);
+
+  // 6. Approved record -> Approve & next + Request AI enhancement.
+  const approved = deriveReviewActions({
+    processing_mode: 'normal',
+    approval_state: 'approved',
+    has_ai_proposal: true,
+    ai_status: 'processed',
+  });
+  assert.equal(approved.secondaryActions[0]?.label, 'Request AI enhancement');
 });

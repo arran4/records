@@ -17,187 +17,201 @@ func (s *Service) GetGroupLedger(ctx context.Context, actor *domain.Actor, group
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
-	if err := requireGroupAccess(ctx, s.q, actor, groupID); err != nil {
-		return nil, err
-	}
-	g, err := s.loadGroupByID(ctx, s.q, groupID, actor.AccountID)
-	if err != nil {
-		return nil, err
-	}
 
-	ledger := &domain.Ledger{
-		GroupID:           groupID,
-		GroupDisplayName:  g.DisplayName,
-		Balances:          []domain.PartyBalance{},
-		PairwiseSummaries: []domain.PairwiseDebt{},
-		UnresolvedCaseIDs: []string{},
-		UnresolvedCases:   []domain.UnresolvedLedgerCase{},
-		Repayments:        []domain.Repayment{},
-	}
-
-	type curParty struct {
-		currency string
-		partyKey string
-	}
-	acc := map[curParty]*domain.PartyBalance{}
-	partyRefs := map[string]domain.PartyRef{}
-
-	getBucket := func(currency string, ref domain.PartyRef) *domain.PartyBalance {
-		pk := partyKey(ref)
-		if _, ok := partyRefs[pk]; !ok {
-			partyRefs[pk] = ref
+	var ledger *domain.Ledger
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		if err := requireGroupAccess(ctx, q, actor, groupID); err != nil {
+			return err
 		}
-		k := curParty{currency: currency, partyKey: pk}
-		b, ok := acc[k]
-		if !ok {
-			b = &domain.PartyBalance{
-				Party:    partyRefs[pk],
-				Currency: currency,
+		g, err := s.loadGroupByID(ctx, q, groupID, actor.AccountID)
+		if err != nil {
+			return err
+		}
+
+		l := &domain.Ledger{
+			GroupID:           groupID,
+			GroupDisplayName:  g.DisplayName,
+			PartialView:       actor.Kind == domain.ActorAgent,
+			Balances:          []domain.PartyBalance{},
+			PairwiseSummaries: []domain.PairwiseDebt{},
+			UnresolvedCaseIDs: []string{},
+			UnresolvedCases:   []domain.UnresolvedLedgerCase{},
+			Repayments:        []domain.Repayment{},
+		}
+
+		type curParty struct {
+			currency string
+			partyKey string
+		}
+		acc := map[curParty]*domain.PartyBalance{}
+		partyRefs := map[string]domain.PartyRef{}
+
+		getBucket := func(currency string, ref domain.PartyRef) *domain.PartyBalance {
+			pk := partyKey(ref)
+			if _, ok := partyRefs[pk]; !ok {
+				partyRefs[pk] = ref
 			}
-			acc[k] = b
-		}
-		return b
-	}
-
-	var agentOnly int64
-	if actor.Kind == domain.ActorAgent {
-		agentOnly = 1
-	}
-	splitRows, err := s.q.ListApprovedSplitCasesForGroup(ctx, sqlc.ListApprovedSplitCasesForGroupParams{
-		GroupID:   nullStr(groupID),
-		AgentOnly: agentOnly,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("query group ledger cases: %w", err)
-	}
-
-	for _, r := range splitRows {
-		if r.FinancialUnresolved != 0 {
-			var discs []domain.Discrepancy
-			_ = json.Unmarshal([]byte(r.DiscrepancySummaryJson), &discs)
-			var totPtr *int64
-			if r.TotalMinor.Valid {
-				v := r.TotalMinor.Int64
-				totPtr = &v
+			k := curParty{currency: currency, partyKey: pk}
+			b, ok := acc[k]
+			if !ok {
+				b = &domain.PartyBalance{
+					Party:    partyRefs[pk],
+					Currency: currency,
+				}
+				acc[k] = b
 			}
-			ledger.UnresolvedCaseIDs = append(ledger.UnresolvedCaseIDs, r.ID)
-			ledger.UnresolvedCases = append(ledger.UnresolvedCases, domain.UnresolvedLedgerCase{
-				CaseID:        r.ID,
-				VendorName:    r.VendorName,
-				RecordDate:    r.RecordDate,
-				Currency:      r.Currency,
-				TotalMinor:    totPtr,
-				Discrepancies: discs,
-			})
-			continue
+			return b
 		}
 
-		var facts domain.RecordFacts
-		var val domain.ValidationReport
-		_ = json.Unmarshal([]byte(r.FactsJson), &facts)
-		_ = json.Unmarshal([]byte(r.ValidationJson), &val)
-		currency := r.Currency
-		if facts.Currency != "" {
-			currency = facts.Currency
+		var agentOnly int64
+		if actor.Kind == domain.ActorAgent {
+			agentOnly = 1
+		}
+		splitRows, err := q.ListApprovedSplitCasesForGroup(ctx, sqlc.ListApprovedSplitCasesForGroupParams{
+			GroupID:   nullStr(groupID),
+			AgentOnly: agentOnly,
+		})
+		if err != nil {
+			return fmt.Errorf("query group ledger cases: %w", err)
 		}
 
-		for _, c := range facts.Funding {
-			if c.AmountMinor != nil {
-				b := getBucket(currency, c.Payer)
-				b.ContributedMinor += *c.AmountMinor
+		for _, r := range splitRows {
+			if r.FinancialUnresolved != 0 {
+				var discs []domain.Discrepancy
+				_ = json.Unmarshal([]byte(r.DiscrepancySummaryJson), &discs)
+				var totPtr *int64
+				if r.TotalMinor.Valid {
+					v := r.TotalMinor.Int64
+					totPtr = &v
+				}
+				l.UnresolvedCaseIDs = append(l.UnresolvedCaseIDs, r.ID)
+				l.UnresolvedCases = append(l.UnresolvedCases, domain.UnresolvedLedgerCase{
+					CaseID:        r.ID,
+					VendorName:    r.VendorName,
+					RecordDate:    r.RecordDate,
+					Currency:      r.Currency,
+					TotalMinor:    totPtr,
+					Discrepancies: discs,
+				})
+				continue
 			}
-		}
 
-		if len(facts.Allocations) > 0 {
-			for _, a := range facts.Allocations {
-				if a.ResolvedMinor != nil {
-					b := getBucket(currency, a.Participant)
-					b.AllocatedMinor += *a.ResolvedMinor
+			var facts domain.RecordFacts
+			var val domain.ValidationReport
+			_ = json.Unmarshal([]byte(r.FactsJson), &facts)
+			_ = json.Unmarshal([]byte(r.ValidationJson), &val)
+			currency := r.Currency
+			if facts.Currency != "" {
+				currency = facts.Currency
+			}
+
+			for _, c := range facts.Funding {
+				if c.AmountMinor != nil {
+					b := getBucket(currency, c.Payer)
+					b.ContributedMinor += *c.AmountMinor
 				}
 			}
-		} else {
-			for _, ln := range facts.Lines {
-				for _, a := range ln.Allocations {
+
+			if len(facts.Allocations) > 0 {
+				for _, a := range facts.Allocations {
 					if a.ResolvedMinor != nil {
 						b := getBucket(currency, a.Participant)
 						b.AllocatedMinor += *a.ResolvedMinor
 					}
 				}
+			} else {
+				for _, ln := range facts.Lines {
+					for _, a := range ln.Allocations {
+						if a.ResolvedMinor != nil {
+							b := getBucket(currency, a.Participant)
+							b.AllocatedMinor += *a.ResolvedMinor
+						}
+					}
+				}
 			}
 		}
-	}
 
-	repRows, err := s.q.ListRepaymentsForGroup(ctx, groupID)
-	if err != nil {
-		return nil, fmt.Errorf("query repayments: %w", err)
-	}
-
-	for _, r := range repRows {
-		rep := domain.Repayment{
-			ID:               r.ID,
-			GroupID:          r.GroupID,
-			From:             s.resolvePartyLabel(ctx, s.q, domain.PartyRef{Kind: domain.PartyKind(r.FromPartyKind), ID: r.FromPartyID}),
-			To:               s.resolvePartyLabel(ctx, s.q, domain.PartyRef{Kind: domain.PartyKind(r.ToPartyKind), ID: r.ToPartyID}),
-			Currency:         r.Currency,
-			AmountMinor:      r.AmountMinor,
-			LinkedCaseID:     r.LinkedCaseID,
-			RepaidAt:         r.RepaidAt,
-			Reference:        r.Reference,
-			Note:             r.Note,
-			RecordedByID:     r.RecordedByActorID,
-			OriginInstanceID: r.OriginInstanceID,
-			CreatedAt:        r.CreatedAt,
+		repRows, err := q.ListRepaymentsForGroup(ctx, sqlc.ListRepaymentsForGroupParams{
+			GroupID:   groupID,
+			AgentOnly: agentOnly,
+		})
+		if err != nil {
+			return fmt.Errorf("query repayments: %w", err)
 		}
-		ledger.Repayments = append(ledger.Repayments, rep)
 
-		fb := getBucket(rep.Currency, rep.From)
-		fb.RepaidOutMinor += rep.AmountMinor
+		for _, r := range repRows {
+			rep := domain.Repayment{
+				ID:               r.ID,
+				GroupID:          r.GroupID,
+				From:             s.resolvePartyLabel(ctx, q, domain.PartyRef{Kind: domain.PartyKind(r.FromPartyKind), ID: r.FromPartyID}),
+				To:               s.resolvePartyLabel(ctx, q, domain.PartyRef{Kind: domain.PartyKind(r.ToPartyKind), ID: r.ToPartyID}),
+				Currency:         r.Currency,
+				AmountMinor:      r.AmountMinor,
+				LinkedCaseID:     r.LinkedCaseID,
+				RepaidAt:         r.RepaidAt,
+				Reference:        r.Reference,
+				Note:             r.Note,
+				RecordedByID:     r.RecordedByActorID,
+				OriginInstanceID: r.OriginInstanceID,
+				CreatedAt:        r.CreatedAt,
+			}
+			l.Repayments = append(l.Repayments, rep)
 
-		tb := getBucket(rep.Currency, rep.To)
-		tb.RepaidInMinor += rep.AmountMinor
-	}
+			fb := getBucket(rep.Currency, rep.From)
+			fb.RepaidOutMinor += rep.AmountMinor
 
-	byCur := map[string][]domain.PartyBalance{}
-	for _, b := range acc {
-		b.Party = s.resolvePartyLabel(ctx, s.q, b.Party)
-		b.NetMinor = b.ContributedMinor - b.AllocatedMinor + b.RepaidOutMinor - b.RepaidInMinor
-		ledger.Balances = append(ledger.Balances, *b)
-		byCur[b.Currency] = append(byCur[b.Currency], *b)
-	}
-
-	sort.Slice(ledger.Balances, func(i, j int) bool {
-		if ledger.Balances[i].Currency != ledger.Balances[j].Currency {
-			return ledger.Balances[i].Currency < ledger.Balances[j].Currency
+			tb := getBucket(rep.Currency, rep.To)
+			tb.RepaidInMinor += rep.AmountMinor
 		}
-		return partyKey(ledger.Balances[i].Party) < partyKey(ledger.Balances[j].Party)
+
+		byCur := map[string][]domain.PartyBalance{}
+		for _, b := range acc {
+			b.Party = s.resolvePartyLabel(ctx, q, b.Party)
+			b.NetMinor = b.ContributedMinor - b.AllocatedMinor + b.RepaidOutMinor - b.RepaidInMinor
+			l.Balances = append(l.Balances, *b)
+			byCur[b.Currency] = append(byCur[b.Currency], *b)
+		}
+
+		sort.Slice(l.Balances, func(i, j int) bool {
+			if l.Balances[i].Currency != l.Balances[j].Currency {
+				return l.Balances[i].Currency < l.Balances[j].Currency
+			}
+			return partyKey(l.Balances[i].Party) < partyKey(l.Balances[j].Party)
+		})
+
+		multiPartyNoteNeeded := false
+		for cur, list := range byCur {
+			var debtors, creditors []domain.PartyBalance
+			for _, b := range list {
+				if b.NetMinor < 0 {
+					debtors = append(debtors, b)
+				} else if b.NetMinor > 0 {
+					creditors = append(creditors, b)
+				}
+			}
+			if len(debtors) == 1 && len(creditors) == 1 && -debtors[0].NetMinor == creditors[0].NetMinor {
+				l.PairwiseSummaries = append(l.PairwiseSummaries, domain.PairwiseDebt{
+					Currency:    cur,
+					Debtor:      debtors[0].Party,
+					Creditor:    creditors[0].Party,
+					AmountMinor: creditors[0].NetMinor,
+				})
+			} else if len(debtors) > 1 || len(creditors) > 1 {
+				multiPartyNoteNeeded = true
+			}
+		}
+		var notes []string
+		if l.PartialView {
+			notes = append(notes, "Agent ledger view includes only agent-eligible cases and eligible repayments.")
+		}
+		if multiPartyNoteNeeded {
+			notes = append(notes, "Multi-creditor or multi-debtor balances are shown per participant without synthetic pro-rata routing.")
+		}
+		l.Note = strings.Join(notes, " ")
+		ledger = l
+		return nil
 	})
-
-	multiPartyNoteNeeded := false
-	for cur, list := range byCur {
-		var debtors, creditors []domain.PartyBalance
-		for _, b := range list {
-			if b.NetMinor < 0 {
-				debtors = append(debtors, b)
-			} else if b.NetMinor > 0 {
-				creditors = append(creditors, b)
-			}
-		}
-		if len(debtors) == 1 && len(creditors) == 1 && -debtors[0].NetMinor == creditors[0].NetMinor {
-			ledger.PairwiseSummaries = append(ledger.PairwiseSummaries, domain.PairwiseDebt{
-				Currency:    cur,
-				Debtor:      debtors[0].Party,
-				Creditor:    creditors[0].Party,
-				AmountMinor: creditors[0].NetMinor,
-			})
-		} else if len(debtors) > 1 || len(creditors) > 1 {
-			multiPartyNoteNeeded = true
-		}
-	}
-	if multiPartyNoteNeeded {
-		ledger.Note = "Multi-creditor or multi-debtor balances are shown per participant without synthetic pro-rata routing."
-	}
-
-	return ledger, nil
+	return ledger, err
 }
 
 type RecordRepaymentInput struct {

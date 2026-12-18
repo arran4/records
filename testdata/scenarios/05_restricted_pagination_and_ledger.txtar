@@ -1,0 +1,216 @@
+Scenario 05: Restricted-agent visibility filtering before case pagination/cursors and linked repayment privacy.
+Contains zero real credentials or financial data.
+
+-- sample.txt --
+Fictional pagination & isolation receipt evidence.
+
+-- scenario.json --
+{
+  "name": "Restricted Agent Pagination and Ledger Isolation",
+  "users": [
+    { "ref": "you", "email": "you@page.test", "display_name": "You", "password": "password123", "is_admin": true },
+    { "ref": "alex", "email": "alex@page.test", "display_name": "Alex", "password": "password123" }
+  ],
+  "tokens": [
+    {
+      "ref": "restricted_agent",
+      "user_ref": "you",
+      "name": "group-a-only-worker",
+      "scopes": ["context:read", "cases:read", "attachments:read", "tasks:claim", "proposals:write", "assets:read"],
+      "allow_uncategorized": false,
+      "allowed_group_refs": ["group_a"]
+    }
+  ],
+  "groups": [
+    {
+      "ref": "group_a",
+      "owner_ref": "you",
+      "name": "Group Alpha",
+      "default_currency": "AUD",
+      "members": [{ "party_kind": "member", "ref": "alex", "role": "member" }]
+    },
+    {
+      "ref": "group_b",
+      "owner_ref": "you",
+      "name": "Group Beta",
+      "default_currency": "AUD",
+      "members": [{ "party_kind": "member", "ref": "alex", "role": "member" }]
+    }
+  ],
+  "cases": [
+    {
+      "ref": "a_old_1",
+      "actor_ref": "you",
+      "scope_kind": "group",
+      "group_ref": "group_a",
+      "processing_mode": "normal",
+      "capture_note": "Group A visible #1",
+      "files": [{ "archive_name": "sample.txt", "filename": "a1.txt", "mime_type": "text/plain" }]
+    },
+    {
+      "ref": "a_old_2",
+      "actor_ref": "you",
+      "scope_kind": "group",
+      "group_ref": "group_a",
+      "processing_mode": "normal",
+      "capture_note": "Group A visible #2",
+      "files": [{ "archive_name": "sample.txt", "filename": "a2.txt", "mime_type": "text/plain" }]
+    },
+    {
+      "ref": "a_old_3",
+      "actor_ref": "you",
+      "scope_kind": "group",
+      "group_ref": "group_a",
+      "processing_mode": "normal",
+      "capture_note": "Group A visible #3",
+      "files": [{ "archive_name": "sample.txt", "filename": "a3.txt", "mime_type": "text/plain" }]
+    },
+    {
+      "ref": "a_hf_released",
+      "actor_ref": "you",
+      "scope_kind": "group",
+      "group_ref": "group_a",
+      "processing_mode": "human_first",
+      "capture_note": "Group A human_first later released #4",
+      "files": [{ "archive_name": "sample.txt", "filename": "a4.txt", "mime_type": "text/plain" }]
+    },
+    {
+      "ref": "uncat_newer_1",
+      "actor_ref": "you",
+      "scope_kind": "uncategorized",
+      "processing_mode": "normal",
+      "capture_note": "Uncategorized newer #1",
+      "files": [{ "archive_name": "sample.txt", "filename": "u1.txt", "mime_type": "text/plain" }]
+    },
+    {
+      "ref": "personal_newer_1",
+      "actor_ref": "you",
+      "scope_kind": "group",
+      "group_ref": "personal:you",
+      "processing_mode": "normal",
+      "capture_note": "Personal newer #1",
+      "files": [{ "archive_name": "sample.txt", "filename": "p1.txt", "mime_type": "text/plain" }]
+    },
+    {
+      "ref": "b_newer_1",
+      "actor_ref": "you",
+      "scope_kind": "group",
+      "group_ref": "group_b",
+      "processing_mode": "normal",
+      "capture_note": "Group B newer #1",
+      "files": [{ "archive_name": "sample.txt", "filename": "b1.txt", "mime_type": "text/plain" }]
+    },
+    {
+      "ref": "a_human_only",
+      "actor_ref": "you",
+      "scope_kind": "group",
+      "group_ref": "group_a",
+      "processing_mode": "human_only",
+      "capture_note": "Group A confidential split",
+      "files": [{ "archive_name": "sample.txt", "filename": "ho.txt", "mime_type": "text/plain" }],
+      "facts": {
+        "document_kind": "receipt",
+        "vendor_name": "Private Vendor",
+        "record_date": "2026-12-16",
+        "currency": "AUD",
+        "total_minor": 5000,
+        "payment_status": "paid",
+        "split_enabled": true,
+        "funding": [{ "payer": { "kind": "member", "id": "@you" }, "amount_minor": 5000, "provenance": "explicit" }],
+        "allocations": [
+          { "participant": { "kind": "member", "id": "@you" }, "method": "percent", "value": "50" },
+          { "participant": { "kind": "member", "id": "@alex" }, "method": "percent", "value": "50" }
+        ]
+      }
+    },
+    {
+      "ref": "a_hf_unreleased",
+      "actor_ref": "you",
+      "scope_kind": "group",
+      "group_ref": "group_a",
+      "processing_mode": "human_first",
+      "capture_note": "Group A unreleased split",
+      "files": [{ "archive_name": "sample.txt", "filename": "hfu.txt", "mime_type": "text/plain" }],
+      "facts": {
+        "document_kind": "receipt",
+        "vendor_name": "Hold Vendor",
+        "record_date": "2026-12-17",
+        "currency": "AUD",
+        "total_minor": 3000,
+        "payment_status": "paid",
+        "split_enabled": true,
+        "funding": [{ "payer": { "kind": "member", "id": "@you" }, "amount_minor": 3000, "provenance": "explicit" }],
+        "allocations": [
+          { "participant": { "kind": "member", "id": "@you" }, "method": "percent", "value": "50" },
+          { "participant": { "kind": "member", "id": "@alex" }, "method": "percent", "value": "50" }
+        ]
+      }
+    },
+    {
+      "ref": "uncat_newer_2",
+      "actor_ref": "you",
+      "scope_kind": "uncategorized",
+      "processing_mode": "normal",
+      "capture_note": "Uncategorized newer #2",
+      "files": [{ "archive_name": "sample.txt", "filename": "u2.txt", "mime_type": "text/plain" }]
+    },
+    {
+      "ref": "personal_newer_2",
+      "actor_ref": "you",
+      "scope_kind": "group",
+      "group_ref": "personal:you",
+      "processing_mode": "normal",
+      "capture_note": "Personal newer #2",
+      "files": [{ "archive_name": "sample.txt", "filename": "p2.txt", "mime_type": "text/plain" }]
+    }
+  ],
+  "actions": [
+    {
+      "kind": "approve",
+      "actor_ref": "you",
+      "case_ref": "a_human_only"
+    },
+    {
+      "kind": "record_repayment",
+      "actor_ref": "you",
+      "group_ref": "group_a",
+      "case_ref": "a_human_only",
+      "from": { "kind": "member", "id": "@alex" },
+      "to": { "kind": "member", "id": "@you" },
+      "currency": "AUD",
+      "amount_minor": 2500,
+      "reference": "PAY-HO"
+    },
+    {
+      "kind": "approve",
+      "actor_ref": "you",
+      "case_ref": "a_hf_unreleased",
+      "skip_ai": true,
+      "reason": "Filed before AI release for restricted ledger verification"
+    },
+    {
+      "kind": "record_repayment",
+      "actor_ref": "you",
+      "group_ref": "group_a",
+      "case_ref": "a_hf_unreleased",
+      "from": { "kind": "member", "id": "@alex" },
+      "to": { "kind": "member", "id": "@you" },
+      "currency": "AUD",
+      "amount_minor": 1500,
+      "reference": "PAY-HFU"
+    },
+    {
+      "kind": "queue_ai",
+      "actor_ref": "you",
+      "case_ref": "a_hf_released",
+      "comment": "Release case 4 for AI"
+    }
+  ],
+  "assertions": [
+    { "kind": "agent_cannot_see_case", "actor_ref": "restricted_agent", "case_ref": "a_human_only" },
+    { "kind": "agent_cannot_see_case", "actor_ref": "restricted_agent", "case_ref": "a_hf_unreleased" },
+    { "kind": "agent_cannot_see_case", "actor_ref": "restricted_agent", "case_ref": "uncat_newer_1" },
+    { "kind": "agent_cannot_see_case", "actor_ref": "restricted_agent", "case_ref": "personal_newer_1" },
+    { "kind": "agent_cannot_see_case", "actor_ref": "restricted_agent", "case_ref": "b_newer_1" }
+  ]
+}

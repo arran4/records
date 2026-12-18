@@ -121,3 +121,109 @@ export function upsertAllocationList(allocs, partyKey, method, value, lineId = n
   if (value !== null) entry.value = value;
   return next;
 }
+
+export function deriveReviewActions(c) {
+  if (!c) {
+    return {
+      statusBanner: null,
+      primaryAction: null,
+      secondaryActions: [],
+      showOverride: false,
+      requiresSkipAIOnApprove: false,
+    };
+  }
+  const mode = c.processing_mode || 'normal';
+  const appState = c.approval_state || 'draft';
+  const isApproved = appState === 'approved' || appState === 'approved_with_discrepancy';
+  const isArchived = appState === 'archived';
+  const hasAIProposal = Boolean(c.has_ai_proposal);
+  const aiStatus = c.ai_status || 'not_queued';
+  const activeTask = c.pending_ai_task || null;
+  const hasDiscrepancies = (c.validation?.discrepancies?.length || 0) > 0;
+
+  if (isArchived) {
+    return {
+      statusBanner: 'Archived case (original evidence and revisions preserved).',
+      primaryAction: null,
+      secondaryActions: [],
+      showOverride: false,
+      requiresSkipAIOnApprove: false,
+    };
+  }
+
+  if (mode === 'human_only') {
+    return {
+      statusBanner: 'Human-only mode: concealed from AI agents.',
+      primaryAction: { id: 'approveBtn', label: 'Approve & next', kind: 'approve' },
+      secondaryActions: [],
+      showOverride: hasDiscrepancies,
+      requiresSkipAIOnApprove: false,
+    };
+  }
+
+  if (isApproved) {
+    const taskActive = aiStatus === 'queued' || aiStatus === 'in_progress';
+    return {
+      statusBanner: taskActive
+        ? aiStatus === 'in_progress'
+          ? 'AI enhancement is in progress.'
+          : 'Queued for AI enhancement.'
+        : null,
+      primaryAction: { id: 'approveBtn', label: 'Approve & next', kind: 'approve' },
+      secondaryActions: taskActive
+        ? []
+        : [{ id: 'queueAIBtn', label: 'Request AI enhancement', kind: 'queue_ai' }],
+      showOverride: hasDiscrepancies,
+      requiresSkipAIOnApprove: false,
+    };
+  }
+
+  if (!hasAIProposal) {
+    if (mode === 'human_first' && !c.ai_released) {
+      return {
+        statusBanner: 'Held in Human-first mode until released to AI.',
+        primaryAction: { id: 'releaseAINextBtn', label: 'Release to AI & next', kind: 'release_ai' },
+        secondaryActions: [{ id: 'approveSkipAIBtn', label: 'Approve & skip AI', kind: 'approve_skip_ai' }],
+        showOverride: hasDiscrepancies,
+        requiresSkipAIOnApprove: true,
+      };
+    }
+
+    if (activeTask || aiStatus === 'queued' || aiStatus === 'in_progress') {
+      const waitMsg =
+        aiStatus === 'in_progress'
+          ? 'Initial AI processing is in progress.'
+          : 'Awaiting initial AI processing.';
+      return {
+        statusBanner: waitMsg,
+        primaryAction: null,
+        secondaryActions: [{ id: 'approveSkipAIBtn', label: 'Approve & skip AI', kind: 'approve_skip_ai' }],
+        showOverride: hasDiscrepancies,
+        requiresSkipAIOnApprove: true,
+      };
+    }
+
+    return {
+      statusBanner: 'Initial AI processing has not been queued yet.',
+      primaryAction: { id: 'queueAIBtn', label: 'Add to AI queue', kind: 'queue_ai' },
+      secondaryActions: [{ id: 'approveSkipAIBtn', label: 'Approve & skip AI', kind: 'approve_skip_ai' }],
+      showOverride: hasDiscrepancies,
+      requiresSkipAIOnApprove: true,
+    };
+  }
+
+  const redoActive = Boolean(activeTask) || aiStatus === 'queued' || aiStatus === 'in_progress';
+  return {
+    statusBanner: redoActive
+      ? aiStatus === 'in_progress'
+        ? 'AI redo is in progress.'
+        : 'AI redo is queued.'
+      : null,
+    primaryAction: { id: 'approveBtn', label: 'Approve & next', kind: 'approve' },
+    secondaryActions: redoActive
+      ? []
+      : [{ id: 'queueAIBtn', label: 'Request AI redo', kind: 'queue_ai' }],
+    showOverride: hasDiscrepancies,
+    requiresSkipAIOnApprove: false,
+  };
+}

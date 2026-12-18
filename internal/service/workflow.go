@@ -199,7 +199,18 @@ func (s *Service) SetProcessingMode(ctx context.Context, actor *domain.Actor, ca
 			}); err != nil {
 				return err
 			}
-		} else if mode == domain.ModeNormal && state.ApprovalState == domain.StateDraft {
+		} else if mode == domain.ModeHumanFirst {
+			if (state.ApprovalState == domain.StateDraft || state.ApprovalState == domain.StatePendingReview) && !state.HasAIProposal {
+				inAI = 0
+				aiRel = 0
+				if err := q.CancelOpenAITasksForCase(ctx, sqlc.CancelOpenAITasksForCaseParams{
+					UpdatedAt: now,
+					CaseID:    caseID,
+				}); err != nil {
+					return err
+				}
+			}
+		} else if mode == domain.ModeNormal && (state.ApprovalState == domain.StateDraft || state.ApprovalState == domain.StatePendingReview) && !state.HasAIProposal {
 			inAI = 1
 			aiRel = 1
 			activeCount, err := q.CountActiveAITasksForCase(ctx, caseID)
@@ -289,6 +300,26 @@ func (s *Service) QueueAI(ctx context.Context, actor *domain.Actor, caseID strin
 			}
 		}
 
+		taskKind := "triage"
+		if state.ApprovedRevisionID != "" {
+			taskKind = "enhance"
+		} else if state.HasAIProposal {
+			taskKind = "redo"
+		}
+
+		// Idempotent guard: never create a duplicate initial triage task when one is already active at this revision.
+		if taskKind == "triage" && in.Facts == nil && strings.TrimSpace(in.Comment) == "" {
+			if activeTask, tErr := q.GetActiveAITaskForCase(ctx, caseID); tErr == nil && activeTask.Kind == "triage" && activeTask.BaseRevisionID == state.CurrentRevisionID {
+				if state.AIReleased == 0 {
+					if err := q.UpdateCaseAIReleased(ctx, caseID); err != nil {
+						return err
+					}
+				}
+				updated, err = s.loadCaseTx(ctx, q, actor, caseID)
+				return err
+			}
+		}
+
 		// Cancel any superseded queued/leased tasks for this case.
 		if err := q.CancelOpenAITasksForCase(ctx, sqlc.CancelOpenAITasksForCaseParams{
 			UpdatedAt: now,
@@ -297,15 +328,21 @@ func (s *Service) QueueAI(ctx context.Context, actor *domain.Actor, caseID strin
 			return err
 		}
 
-		taskKind := "triage"
-		if state.ApprovedRevisionID != "" {
-			taskKind = "enhance"
-		} else if state.MaxRevNum > 1 || strings.TrimSpace(in.Comment) != "" {
-			taskKind = "redo"
-		}
+		wasUnreleasedHumanFirst := state.ProcessingMode == domain.ModeHumanFirst && state.AIReleased == 0
 		reason := strings.TrimSpace(in.Comment)
 		if reason == "" {
-			reason = "Queued for AI processing"
+			switch taskKind {
+			case "enhance":
+				reason = "Requested AI enhancement"
+			case "redo":
+				reason = "Requested AI redo"
+			default:
+				if wasUnreleasedHumanFirst {
+					reason = "Released for initial AI processing"
+				} else {
+					reason = "Queued for initial AI processing"
+				}
+			}
 		}
 
 		taskID := id.New()
@@ -330,12 +367,17 @@ func (s *Service) QueueAI(ctx context.Context, actor *domain.Actor, caseID strin
 		if state.ApprovedRevisionID != "" && in.Facts != nil {
 			hasPend = true
 		}
-		if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, targetRevID, state.ApprovalState, hasPend, state.InHumanTriage, state.InHumanReview, 1, 0, facts, now); err != nil {
+		inTri := state.InHumanTriage
+		if taskKind == "triage" {
+			inTri = 0
+		}
+		if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, targetRevID, state.ApprovalState, hasPend, inTri, state.InHumanReview, 1, 0, facts, now); err != nil {
 			return err
 		}
 		if err := s.appendEventTx(ctx, q, caseID, targetRevID, state.CurrentRevisionID, actor, "queued_for_ai", in.Comment, map[string]any{
-			"task_id":   taskID,
-			"task_kind": taskKind,
+			"task_id":        taskID,
+			"task_kind":      taskKind,
+			"released_to_ai": wasUnreleasedHumanFirst,
 		}, now); err != nil {
 			return err
 		}
@@ -458,6 +500,7 @@ func (s *Service) AddComment(ctx context.Context, actor *domain.Actor, caseID, c
 type ApproveInput struct {
 	BaseRevisionID        string `json:"base_revision_id"`
 	OverrideDiscrepancies bool   `json:"override_discrepancies,omitempty"`
+	SkipAI                bool   `json:"skip_ai,omitempty"`
 	Reason                string `json:"reason,omitempty"`
 }
 
@@ -467,6 +510,9 @@ func (s *Service) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 	}
 	if in.OverrideDiscrepancies && actor.Kind != domain.ActorHuman {
 		return nil, domain.ForbiddenError("only an authorized human session may override discrepancies")
+	}
+	if in.SkipAI && actor.Kind != domain.ActorHuman {
+		return nil, domain.ForbiddenError("only an authorized human session may skip initial AI processing")
 	}
 	if in.BaseRevisionID == "" {
 		return nil, domain.ValidationError("missing_base_revision", "base_revision_id is required", nil)
@@ -489,6 +535,17 @@ func (s *Service) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 			return domain.ConflictError("revision_conflict", "case revision changed before approval; reload and inspect latest draft", map[string]any{
 				"current_revision_id": state.CurrentRevisionID,
 			})
+		}
+
+		skippedAI := false
+		if state.ProcessingMode != domain.ModeHumanOnly && !state.HasAIProposal && state.ApprovedRevisionID == "" {
+			if !in.SkipAI {
+				if state.ProcessingMode == domain.ModeHumanFirst && state.AIReleased == 0 {
+					return domain.ValidationError("ai_release_required", "human_first cases must be released to AI first, or explicitly filed with skip_ai=true", nil)
+				}
+				return domain.ValidationError("ai_processing_pending", "initial AI processing has not completed yet; approve explicitly with skip_ai=true to file now", nil)
+			}
+			skippedAI = true
 		}
 
 		facts := state.Facts
@@ -520,6 +577,12 @@ func (s *Service) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 		evComment := strings.TrimSpace(in.Reason)
 		evPayload := map[string]any{
 			"revision_number": state.MaxRevNum + 1,
+		}
+		if skippedAI {
+			evPayload["skipped_ai"] = true
+			if evComment == "" {
+				evComment = "Approved before initial AI processing (skipped AI)"
+			}
 		}
 
 		if len(validation.Discrepancies) > 0 {
@@ -753,6 +816,7 @@ type caseRevState struct {
 	ProcessingMode     domain.ProcessingMode
 	ApprovalState      domain.ApprovalState
 	HasPendingProposal bool
+	HasAIProposal      bool
 	InHumanTriage      int64
 	InHumanReview      int64
 	InAIProcessing     int64
@@ -789,6 +853,11 @@ func (s *Service) loadCaseRevisionStateTx(ctx context.Context, q *sqlc.Queries, 
 		return nil, err
 	}
 	st.MaxRevNum = maxRev
+	aiProps, err := q.CountAIProposalRevisionsByCase(ctx, caseID)
+	if err != nil {
+		return nil, err
+	}
+	st.HasAIProposal = aiProps > 0
 	return &st, nil
 }
 

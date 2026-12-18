@@ -25,6 +25,9 @@ SELECT CAST(COALESCE(MAX(revision_number), 0) AS INTEGER) AS max_rev
 FROM case_revisions
 WHERE case_id = ?;
 
+-- name: CountAIProposalRevisionsByCase :one
+SELECT COUNT(*) FROM case_revisions WHERE case_id = ? AND kind = 'ai_proposal';
+
 -- name: GetRevisionSummary :one
 SELECT facts_json, COALESCE(suggested_scope_json, '') AS suggested_scope_json, questions_json, validation_json
 FROM case_revisions
@@ -113,17 +116,20 @@ UPDATE cases SET
 WHERE id = ?;
 
 -- name: ListCaseQueueRows :many
-SELECT c.scope_kind, c.group_id, c.approval_state, c.has_pending_proposal,
+SELECT c.approval_state, c.has_pending_proposal,
        c.in_human_triage, c.in_human_review, c.in_ai_processing, c.in_needs_info
 FROM cases c
 WHERE (
-    (sqlc.arg(view) = 'uncategorized' AND c.scope_kind = 'uncategorized' AND c.owner_account_id = sqlc.arg(account_id))
+    (sqlc.arg(view) = 'uncategorized' AND sqlc.arg(allow_uncat) = 1 AND c.scope_kind = 'uncategorized' AND c.owner_account_id = sqlc.arg(account_id))
     OR (sqlc.arg(view) = 'group' AND c.scope_kind = 'group' AND c.group_id = sqlc.arg(group_id))
     OR (sqlc.arg(view) = 'all' AND (
-        (c.scope_kind = 'uncategorized' AND c.owner_account_id = sqlc.arg(account_id))
-        OR (c.scope_kind = 'group' AND EXISTS (
-            SELECT 1 FROM group_members gm WHERE gm.group_id = c.group_id AND gm.account_id = sqlc.arg(account_id)
-        ))
+        (sqlc.arg(allow_uncat) = 1 AND c.scope_kind = 'uncategorized' AND c.owner_account_id = sqlc.arg(account_id))
+        OR (c.scope_kind = 'group'
+            AND (sqlc.arg(has_group_filter) = 0 OR INSTR(sqlc.arg(allowed_groups_pipe), '|' || COALESCE(c.group_id, '') || '|') > 0)
+            AND EXISTS (
+                SELECT 1 FROM group_members gm WHERE gm.group_id = c.group_id AND gm.account_id = sqlc.arg(account_id)
+            )
+        )
     ))
 )
 AND (sqlc.arg(agent_only) = 0 OR (c.processing_mode = 'normal' OR (c.processing_mode = 'human_first' AND c.ai_released = 1)));

@@ -413,6 +413,8 @@ type Case struct {
 	ProcessingMode      ProcessingMode   `json:"processing_mode"`
 	ApprovalState       ApprovalState    `json:"approval_state"`
 	HasPendingProposal  bool             `json:"has_pending_proposal"`
+	HasAIProposal       bool             `json:"has_ai_proposal"`
+	AIStatus            string           `json:"ai_status"`
 	QueueMemberships    []string         `json:"queue_memberships"`
 	AIReleased          bool             `json:"ai_released"`
 	CaptureNote         string           `json:"capture_note,omitempty"`
@@ -516,6 +518,7 @@ type UnresolvedLedgerCase struct {
 type Ledger struct {
 	GroupID           string                 `json:"group_id"`
 	GroupDisplayName  string                 `json:"group_display_name"`
+	PartialView       bool                   `json:"partial_view,omitempty"`
 	Balances          []PartyBalance         `json:"balances"`
 	PairwiseSummaries []PairwiseDebt         `json:"pairwise_summaries"`
 	Note              string                 `json:"note,omitempty"`

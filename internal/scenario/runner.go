@@ -667,6 +667,7 @@ func (l *LoadedScenario) runAction(ctx context.Context, act ActionSpec) error {
 		updated, err := l.Service.ApproveRevision(ctx, actor, c.ID, service.ApproveInput{
 			BaseRevisionID:        c.RevisionID,
 			OverrideDiscrepancies: act.OverrideDiscrepancies,
+			SkipAI:                act.SkipAI,
 			Reason:                act.Reason,
 		})
 		if err != nil {

@@ -150,11 +150,15 @@ paths:
     get:
       operationId: getGroupLedger
       summary: Read direct-group per-currency balances; unresolved discrepant cases excluded
+      description: >
+        Returns per-currency participant balances, pairwise summaries, unresolved split cases, and repayments.
+        For agent Bearer tokens, non-agent-eligible cases (`human_only` or unreleased `human_first`) and repayments
+        linked to those cases are excluded and `partial_view` is true.
       parameters:
         - $ref: '#/components/parameters/GroupID'
       responses:
         '200':
-          description: Group ledger
+          description: 'Group ledger (with partial_view true for agent views)'
   /groups/{group_id}/repayments:
     post:
       operationId: recordRepayment
@@ -430,10 +434,18 @@ paths:
   /cases/{case_id}/approve:
     post:
       operationId: approveRevision
-      summary: Approve exact revision, promoting marked assets once; discrepancy override is human-only and audited
+      summary: Approve exact revision, promoting marked assets once; discrepancy override and pre-AI skip are human-only and audited
+      description: >
+        For `normal` or `human_first` cases with no prior `ai_proposal` revision, ordinary approval requires `skip_ai: true`
+        (human-only) which audits the deliberate skip and cancels open AI tasks.
       parameters:
         - $ref: '#/components/parameters/CaseID'
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApproveRequest' }
       responses:
         '200':
           description: Approved case
@@ -550,6 +562,22 @@ components:
         message: { type: string }
         details: { type: object }
       required: [code, message]
+    ApproveRequest:
+      type: object
+      required: [base_revision_id]
+      properties:
+        base_revision_id: { type: string, format: uuid }
+        override_discrepancies: { type: boolean }
+        skip_ai: { type: boolean }
+        reason: { type: string }
+    CaseStatusFields:
+      type: object
+      description: Authoritative AI status fields returned on Case payloads
+      properties:
+        has_ai_proposal: { type: boolean }
+        ai_status:
+          type: string
+          enum: [disabled, awaiting_release, queued, in_progress, proposal_ready, processed, skipped, not_queued]
   responses:
     InvalidInput:
       description: Validation or malformed input error
