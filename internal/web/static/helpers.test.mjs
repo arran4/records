@@ -11,6 +11,7 @@ import {
   buildSplitMembers,
   upsertAllocationList,
   deriveReviewActions,
+  buildAIQueueRequest,
 } from './helpers.js';
 
 test('currency formatting and parsing across exponents', () => {
@@ -112,12 +113,26 @@ test('deriveReviewActions covers Issue #12 triage, waiting, release, redo, and h
     pending_ai_task: { id: 't1', kind: 'triage', state: 'queued' },
   });
   assert.match(freshNormal.statusBanner, /Awaiting initial AI/);
-  assert.equal(freshNormal.primaryAction, null);
+  assert.deepEqual(freshNormal.primaryAction, { id: 'saveDraftNextBtn', label: 'Save draft & next', kind: 'save_draft_next' });
   assert.deepEqual(
     freshNormal.secondaryActions.map((a) => a.id),
     ['approveSkipAIBtn'],
   );
   assert.equal(freshNormal.requiresSkipAIOnApprove, true);
+
+  // Initial AI processing in progress and released human-first use the same primary action.
+  for (const processing_mode of ['normal', 'human_first']) {
+    const waiting = deriveReviewActions({
+      processing_mode,
+      approval_state: 'draft',
+      ai_released: true,
+      has_ai_proposal: false,
+      ai_status: 'in_progress',
+      pending_ai_task: { id: 't1', kind: 'triage', state: 'leased' },
+    });
+    assert.equal(waiting.primaryAction?.id, 'saveDraftNextBtn');
+    assert.equal(waiting.secondaryActions[0]?.id, 'approveSkipAIBtn');
+  }
 
   // 2. Normal unapproved without open task or AI proposal -> offers Add to AI queue + Approve & skip AI.
   const unqueuedNormal = deriveReviewActions({
@@ -177,4 +192,24 @@ test('deriveReviewActions covers Issue #12 triage, waiting, release, redo, and h
     ai_status: 'processed',
   });
   assert.equal(approved.secondaryActions[0]?.label, 'Request AI enhancement');
+});
+
+test('buildAIQueueRequest preserves the existing initial task unless facts or feedback change', () => {
+  const c = {
+    revision_id: 'r1',
+    facts: { vendor_name: 'Example', lines: [{ description: 'Item' }] },
+  };
+  const draft = structuredClone(c.facts);
+  assert.deepEqual(buildAIQueueRequest(c, draft, '  '), { base_revision_id: 'r1' });
+  assert.deepEqual(buildAIQueueRequest(c, draft, '  Check the date  '), {
+    base_revision_id: 'r1',
+    comment: 'Check the date',
+  });
+  draft.lines[0].description = 'Corrected item';
+  assert.deepEqual(buildAIQueueRequest(c, draft, 'Check the date'), {
+    base_revision_id: 'r1',
+    facts: draft,
+    comment: 'Check the date',
+  });
+  assert.equal(c.facts.lines[0].description, 'Item');
 });
