@@ -1,0 +1,353 @@
+package service
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/arran4/records/internal/domain"
+	"github.com/arran4/records/internal/id"
+	"github.com/arran4/records/internal/money"
+)
+
+func partyKey(ref domain.PartyRef) string {
+	return string(ref.Kind) + ":" + ref.ID
+}
+
+// ValidateAndNormalizeFacts normalizes IDs/defaults, deterministically resolves allocations
+// using exact rational arithmetic, and computes blocking errors and non-blocking discrepancies.
+func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) domain.ValidationReport {
+	report := domain.ValidationReport{
+		Valid:               true,
+		AllocationByParty:   map[string]int64{},
+		ContributionByParty: map[string]int64{},
+	}
+
+	if facts.DocumentKind == "" {
+		facts.DocumentKind = domain.KindDocument
+	}
+	switch facts.DocumentKind {
+	case domain.KindReceipt, domain.KindInvoice, domain.KindMessage, domain.KindDocument, domain.KindOther:
+	default:
+		report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("invalid document_kind %q", facts.DocumentKind))
+	}
+
+	if facts.Currency == "" {
+		facts.Currency = "AUD"
+	} else {
+		facts.Currency = strings.ToUpper(strings.TrimSpace(facts.Currency))
+	}
+	if err := money.ValidateCurrency(facts.Currency); err != nil {
+		report.BlockingErrors = append(report.BlockingErrors, err.Error())
+	}
+
+	if facts.PaymentStatus == "" {
+		facts.PaymentStatus = domain.PaymentUnknown
+	}
+	switch facts.PaymentStatus {
+	case domain.PaymentPaid, domain.PaymentUnpaid, domain.PaymentPartial, domain.PaymentUnknown:
+	default:
+		report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("invalid payment_status %q", facts.PaymentStatus))
+	}
+
+	if facts.TotalMinor != nil && *facts.TotalMinor < 0 {
+		report.BlockingErrors = append(report.BlockingErrors, "total_minor cannot be negative")
+	}
+
+	facts.Labels = cleanStrings(facts.Labels)
+
+	// Normalize line IDs and compute line sum.
+	lineIDs := make(map[string]bool, len(facts.Lines))
+	var lineSum int64
+	hasAnyLineTotal := false
+	hasMissingLineTotal := false
+	hasPerLineAllocations := false
+
+	for i := range facts.Lines {
+		ln := &facts.Lines[i]
+		if strings.TrimSpace(ln.ID) == "" {
+			ln.ID = id.New()
+		}
+		if lineIDs[ln.ID] {
+			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("duplicate line id %q", ln.ID))
+		}
+		lineIDs[ln.ID] = true
+
+		if strings.TrimSpace(ln.Description) == "" {
+			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %d is missing description", i+1))
+		}
+		if ln.LineTotalMinor != nil {
+			if *ln.LineTotalMinor < 0 {
+				report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %q has negative total", ln.Description))
+			} else {
+				hasAnyLineTotal = true
+				lineSum += *ln.LineTotalMinor
+			}
+		} else {
+			hasMissingLineTotal = true
+		}
+		if len(ln.Allocations) > 0 {
+			hasPerLineAllocations = true
+		}
+	}
+	if hasAnyLineTotal {
+		ls := lineSum
+		report.LineSumMinor = &ls
+	}
+
+	// Funding contributions.
+	for i := range facts.Funding {
+		c := &facts.Funding[i]
+		if err := validatePartyRef(c.Payer, true); err != nil {
+			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("funding %d: %v", i+1, err))
+			continue
+		}
+		if c.AmountMinor != nil {
+			if *c.AmountMinor < 0 {
+				report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("funding %d amount cannot be negative", i+1))
+				continue
+			}
+			report.FundingSumMinor += *c.AmountMinor
+			report.ContributionByParty[partyKey(c.Payer)] += *c.AmountMinor
+		}
+	}
+
+	// Resolve allocations (per-line or whole-expense).
+	if hasPerLineAllocations && len(facts.Allocations) > 0 {
+		report.BlockingErrors = append(report.BlockingErrors, "cannot specify both per-line allocations and whole-expense allocations")
+	}
+
+	if hasPerLineAllocations {
+		for i := range facts.Lines {
+			ln := &facts.Lines[i]
+			if len(ln.Allocations) == 0 {
+				continue
+			}
+			if ln.LineTotalMinor == nil {
+				report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %q has allocations but no line_total_minor", ln.Description))
+				continue
+			}
+			resolved, err := resolveAllocationSlice(*ln.LineTotalMinor, ln.Allocations)
+			if err != nil {
+				report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %q allocations: %v", ln.Description, err))
+				continue
+			}
+			for j := range ln.Allocations {
+				val := resolved[j].ResolvedMinor
+				ln.Allocations[j].LineID = ln.ID
+				ln.Allocations[j].ResolvedMinor = &val
+				pk := partyKey(ln.Allocations[j].Participant)
+				report.AllocationByParty[pk] += val
+				report.AllocatedSumMinor += val
+			}
+		}
+	} else if len(facts.Allocations) > 0 {
+		if facts.TotalMinor == nil {
+			report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
+				Code:     "allocation_missing_total",
+				Category: "financial",
+				Message:  "Whole-expense allocations exist, but purchase total is unknown",
+			})
+			report.HasFinancialMismatch = true
+		} else {
+			resolved, err := resolveAllocationSlice(*facts.TotalMinor, facts.Allocations)
+			if err != nil {
+				report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("allocations: %v", err))
+			} else {
+				for j := range facts.Allocations {
+					val := resolved[j].ResolvedMinor
+					facts.Allocations[j].ResolvedMinor = &val
+					pk := partyKey(facts.Allocations[j].Participant)
+					report.AllocationByParty[pk] += val
+					report.AllocatedSumMinor += val
+				}
+			}
+		}
+	}
+
+	// Validate asset proposals.
+	seenAssetLines := map[string]bool{}
+	for i := range facts.AssetProposals {
+		ap := &facts.AssetProposals[i]
+		if ap.LineID == "" {
+			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("asset proposal %d is missing line_id", i+1))
+			continue
+		}
+		if len(facts.Lines) > 0 && !lineIDs[ap.LineID] {
+			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("asset proposal references unknown line_id %q", ap.LineID))
+		}
+		if seenAssetLines[ap.LineID] {
+			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("duplicate asset proposal for line_id %q", ap.LineID))
+		}
+		seenAssetLines[ap.LineID] = true
+		if ap.Promote {
+			if strings.TrimSpace(ap.Name) == "" {
+				report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("asset proposal for line %q requires a name", ap.LineID))
+			}
+			if ap.Owner.Kind == "" {
+				ap.Owner = domain.PartyRef{Kind: domain.PartyUnknown, Label: "Unknown"}
+			}
+			if err := validatePartyRef(ap.Owner, true); err != nil {
+				report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("asset owner for %q: %v", ap.Name, err))
+			}
+		}
+	}
+
+	// Completeness checks for receipt / invoice.
+	isPurchaseDoc := facts.DocumentKind == domain.KindReceipt || facts.DocumentKind == domain.KindInvoice
+	if isPurchaseDoc {
+		if strings.TrimSpace(facts.VendorName) == "" {
+			report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
+				Code:     "missing_vendor",
+				Category: "completeness",
+				Message:  "Merchant / vendor name is missing",
+			})
+		}
+		if strings.TrimSpace(facts.RecordDate) == "" {
+			report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
+				Code:     "missing_record_date",
+				Category: "completeness",
+				Message:  "Receipt / invoice date is missing",
+			})
+		}
+		if facts.TotalMinor == nil {
+			report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
+				Code:     "missing_total",
+				Category: "completeness",
+				Message:  "Purchase total is unknown",
+			})
+			if facts.SplitEnabled {
+				report.HasFinancialMismatch = true
+			}
+		}
+	}
+
+	// Line sum check when total and lines are present.
+	if facts.TotalMinor != nil && hasAnyLineTotal {
+		if hasMissingLineTotal {
+			report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
+				Code:     "incomplete_line_totals",
+				Category: "financial",
+				Message:  "Some line items are missing totals",
+				Expected: money.FormatMinor(*facts.TotalMinor, facts.Currency),
+				Observed: money.FormatMinor(lineSum, facts.Currency),
+			})
+			if facts.SplitEnabled {
+				report.HasFinancialMismatch = true
+			}
+		} else {
+			tax := int64(0)
+			if facts.TaxMinor != nil {
+				tax = *facts.TaxMinor
+			}
+			disc := int64(0)
+			if facts.DiscountMinor != nil {
+				disc = *facts.DiscountMinor
+			}
+			if lineSum != *facts.TotalMinor && (lineSum+tax-disc) != *facts.TotalMinor {
+				report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
+					Code:     "line_total_mismatch",
+					Category: "financial",
+					Message:  "Sum of itemized lines does not equal document total",
+					Expected: money.FormatMinor(*facts.TotalMinor, facts.Currency),
+					Observed: money.FormatMinor(lineSum, facts.Currency),
+				})
+				if facts.SplitEnabled {
+					report.HasFinancialMismatch = true
+				}
+			}
+		}
+	}
+
+	// Funding vs total check if funding was supplied on a paid receipt.
+	if facts.TotalMinor != nil && len(facts.Funding) > 0 && report.FundingSumMinor != *facts.TotalMinor {
+		report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
+			Code:     "funding_total_mismatch",
+			Category: "financial",
+			Message:  "Sum of funding contributions does not equal document total",
+			Expected: money.FormatMinor(*facts.TotalMinor, facts.Currency),
+			Observed: money.FormatMinor(report.FundingSumMinor, facts.Currency),
+		})
+		if facts.SplitEnabled {
+			report.HasFinancialMismatch = true
+		}
+	}
+
+	// Strict split-expense validation.
+	if facts.SplitEnabled {
+		if scope.Kind != domain.ScopeGroup || scope.GroupID == "" {
+			report.BlockingErrors = append(report.BlockingErrors, "split_enabled requires filing the case into a group")
+		}
+		if facts.PaymentStatus == domain.PaymentUnpaid || facts.PaymentStatus == domain.PaymentUnknown {
+			report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
+				Code:     "split_unpaid_or_unknown",
+				Category: "financial",
+				Message:  "Split expense has unpaid or unknown payment status",
+				Expected: string(domain.PaymentPaid),
+				Observed: string(facts.PaymentStatus),
+			})
+			report.HasFinancialMismatch = true
+		}
+		if len(facts.Funding) == 0 && facts.TotalMinor != nil {
+			report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
+				Code:     "split_missing_funding",
+				Category: "financial",
+				Message:  "Split expense has no recorded payer contributions",
+				Expected: money.FormatMinor(*facts.TotalMinor, facts.Currency),
+				Observed: money.FormatMinor(0, facts.Currency),
+			})
+			report.HasFinancialMismatch = true
+		}
+		if !hasPerLineAllocations && len(facts.Allocations) == 0 {
+			report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
+				Code:     "split_missing_allocations",
+				Category: "financial",
+				Message:  "Split expense is enabled, but no allocations are specified",
+			})
+			report.HasFinancialMismatch = true
+		} else if facts.TotalMinor != nil && report.AllocatedSumMinor != *facts.TotalMinor {
+			report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
+				Code:     "allocation_total_mismatch",
+				Category: "financial",
+				Message:  "Sum of resolved allocations does not equal document total",
+				Expected: money.FormatMinor(*facts.TotalMinor, facts.Currency),
+				Observed: money.FormatMinor(report.AllocatedSumMinor, facts.Currency),
+			})
+			report.HasFinancialMismatch = true
+		}
+	}
+
+	report.Valid = len(report.BlockingErrors) == 0 && len(report.Discrepancies) == 0
+	return report
+}
+
+func resolveAllocationSlice(targetMinor int64, allocs []domain.Allocation) ([]money.AllocationResult, error) {
+	inputs := make([]money.AllocationInput, len(allocs))
+	for i, a := range allocs {
+		if err := validatePartyRef(a.Participant, false); err != nil {
+			return nil, fmt.Errorf("participant %d: %w", i+1, err)
+		}
+		inputs[i] = money.AllocationInput{
+			PartyKey: partyKey(a.Participant),
+			Method:   money.AllocationMethod(a.Method),
+			Value:    a.Value,
+		}
+	}
+	return money.ResolveAllocations(targetMinor, inputs)
+}
+
+func validatePartyRef(ref domain.PartyRef, allowUnknown bool) error {
+	switch ref.Kind {
+	case domain.PartyMember, domain.PartyContact, domain.PartyGroup:
+		if strings.TrimSpace(ref.ID) == "" {
+			return fmt.Errorf("party kind %q requires non-empty id", ref.Kind)
+		}
+		return nil
+	case domain.PartyUnknown:
+		if !allowUnknown {
+			return fmt.Errorf("party kind 'unknown' is not allowed here")
+		}
+		return nil
+	default:
+		return fmt.Errorf("invalid party kind %q", ref.Kind)
+	}
+}
