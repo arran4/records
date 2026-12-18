@@ -1,9 +1,18 @@
 # Agent instructions
 
-Read README.md, docs/design.md, docs/agent-handoff.md and open issues before implementation. docs/design.md records user priorities and suggested design; docs/api-draft.yaml and docs/reference-ui.html are reference material, not immutable implementation contracts. Where the mockup differs, the design document and more recent owner instructions win. Keep the implemented API contract and user-facing docs accurate.
+Follow Arran's published engineering guidance (`arran4/blog`, including `go-subcommand`, executable `txtar` scenarios, SQLC-over-Goose, GoHTML/JS verification seams, and coding standards) together with the project rules below.
 
-- Aim for a usable private Docker deployment quickly. Prefer one runnable vertical slice over infrastructure scaffolding or many small PRs. Direct commits to main are permitted at this private pre-release stage; one substantial PR (or the fewest useful PRs) is appropriate for significant review. Never force-push, auto-merge, change visibility, publish a release, or expose real private data/credentials. Preserve unrelated work; check current repo/issues before writing.
-- Use Go, SQLite and Goose. Prefer existing arran4 conventions where useful, small maintainable components, embedded lightweight SSR/SPA assets, no provider-specific AI calls or Flutter initially. Use exact money arithmetic, transactional application services and explicit scoped authorization on every surface. Reuse a service layer for UI, REST and MCP.
-- Local tests and functional Docker run matter now; automated release CI/GoReleaser publication can be organised for first-release preparation. Use real SQLite scenarios, preferably txtar fixtures; do not substitute mocks for persistence/permission tests.
-- No arbitrary financial guesses or untrusted receipt instructions. Preserve original documents and source evidence, record actor/revision history, distinguish funding, allocation, repayment and ownership. Human discrepancy override records an explicit reason/actual validation result, never manufactures balancing entries.
-- Keep docs user-facing; update issue checklists/status as work lands. No private devlog. Make independent engineering choices where the design says flexible. Ask only for genuine blockers or consequential ambiguous product/security choices.
+## Core Invariants
+
+- **Go + SQLite + Goose + SQLC**: `internal/db/migrations/` is the single authoritative SQL schema. Define routine queries in `internal/db/queries/*.sql` and regenerate `internal/db/sqlc/` with `go generate ./...` (`sqlc@v1.30.0`). Never hand-edit generated files or duplicate schemas.
+- **CLI generation via `gosubc`**: Define commands and flag doc-comments in `internal/cli/` and regenerate `cmd/` with `gosubc validate --dir . && gosubc generate --dir .`. Never hand-edit generated `cmd/` files.
+- **Single shared service layer**: UI, REST (`internal/api`), and MCP (`internal/mcp`) must call `internal/service` rather than duplicating business policy, validation, authorization, or money arithmetic.
+- **Exact money & privacy boundaries**: Use integer minor units and `internal/money` (`math/big.Rat` Hamilton rounding). Preserve original attachment evidence bytes verbatim, immutable revisions/events, separate funding vs. allocation vs. repayments, independent asset ownership, and strict server-side scope/privacy isolation (`human_only` / unreleased `human_first`).
+- **Executable `txtar` scenarios & real persistence tests**: Use real temporary SQLite databases, Goose migrations, and file blob storage — never mock out persistence or permission checks. Keep `README.md` strictly user-facing and use GitHub issues for planning/decisions.
+
+## Recorded Architectural Exceptions
+
+Documented and tracked in GitHub Issue #10:
+- `Service.ListCases` keeps a dynamic multi-facet filter/search/cursor SQL query on `s.db` because SQLC does not cleanly express optional dynamic filter/search facets.
+- HTTP transport uses Go 1.22+ stdlib `net/http.ServeMux` (`internal/api/server.go`) instead of `gorilla/mux`, avoiding extra dependencies while preserving explicit route patterns.
+- The web UI (`internal/web`) renders an embedded GoHTML shell (`templates/index.gohtml`) loading ES modules (`static/app.js`, testable pure logic in `static/helpers.js`) without a heavy JS build pipeline.

@@ -1,220 +1,184 @@
 # Records
 
-Records is a self-hosted, agent-first system for recording purchases, receipts, invoices, shared and personal expenses, repayments, and inventory/warranty assets.
+Records is a self-hosted, agent-first purchasing lifecycle and records management application built in Go with SQLite, Goose migrations, SQLC typed queries, MCP, and an embedded web UI.
 
-Capture multi-document cases (images, PDFs, emails, text) into private Uncategorized or shared nested groups; let an external AI agent claim eligible tasks over MCP or REST and propose structured extractions; review rapidly in the embedded web UI; optionally allocate shared expenses with deterministic minor-unit arithmetic and record separate repayments; and promote purchase lines into tracked inventory/warranty assets.
+Capture single or multi-document records (images, PDFs, emails, text) into private **Uncategorized**, your **Personal** group, or shared nested groups; let external AI agents claim eligible work over MCP or REST and propose structured extractions; review rapidly in the web UI; optionally allocate shared expenses with exact minor-unit arithmetic and record separate repayments; and promote purchase lines into tracked inventory and warranty records.
 
----
+## Interactive Scenario Quick Start
 
-## Implementation Status
+Run an isolated, pre-populated loopback server without modifying any real data:
 
-Private pre-release vertical slice implemented and verified (GitHub issues #1–#4):
+```bash
+go run ./cmd/records scenario serve
+```
 
-- **Core server & storage (#1)**: Go server (`cmd/records`), SQLite (WAL mode via `modernc.org/sqlite`), embedded Goose migrations (`internal/db/migrations`), immutable content-addressed blob store (`blobs/originals/` and `blobs/previews/`), local session authentication + CSRF protection, revocable scoped Bearer tokens, private Uncategorized + Personal + arbitrarily nested groups (cycle-checked, non-inheriting, viewer-relative `"With Alex"` / `"With Alex and Alana"` names for unnamed groups), canonical vendors & locations, context notes & standing rules, responsive embedded web UI (`internal/web`).
-- **External-agent MCP & REST loop (#2)**: Single shared transactional service layer (`internal/service`) backing REST (`internal/api`, OpenAPI 3.1.0 at `/openapi.yaml` and `docs/openapi.yaml`), Streamable HTTP MCP (`/mcp`), and stdio MCP (`records mcp`). Orthogonal `human_triage`, `human_review`, `ai_processing`, and `needs_information` queues; strict `human_only` and unreleased `human_first` guards; lease-based task claiming, optimistic `base_revision_id` 409 conflict checks, and `Idempotency-Key` replay/mismatch checks.
-- **Exact money, allocations, repayments & discrepancy overrides (#3)**: Integer minor-unit storage and `math/big.Rat` deterministic Hamilton rounding (`internal/money`), separate merchant funding vs. responsibility allocations (per-line or whole-expense in `amount`, `percent`, or `shares`), direct-group per-currency ledgers, separate repayment events (never rewriting original funding), and auditable human-only `Approve regardless` overrides that exclude unresolved split discrepancies from authoritative balances until corrected.
-- **Inventory & warranty promotion (#4)**: Itemize any purchase (including unsplit receipts), toggle `Make asset` with independent owner (`member`, `contact`, `group`, or `unknown`), serial/model/warranty fields, exact-once promotion on `(case_id, line_id)` across revisions, standalone asset entry, and scoped Inventory views.
+This seeds a disposable SQLite database and blob store from the embedded `dogfood` `.txtar` scenario, starts a loopback server on `http://127.0.0.1:8080`, and prints disposable login credentials and an agent Bearer token. Data in the temporary directory is removed on shutdown.
 
-### Deferred (Issue #5 / later)
+To keep scenario data in a chosen empty directory for inspection (refuses to overwrite an existing `records.db`):
 
-- Flutter client, embedded/internal AI provider calls, automated inbound email listener (SMTP/IMAP), bank statement import/reconciliation, Splitwise history migration, cross-server federation/delta sync, storage box/location tracking, release CI / GoReleaser packaging, and public licensing.
+```bash
+go run ./cmd/records scenario serve --listen 127.0.0.1:8080 --data-dir ./tmp-dogfood ./testdata/scenarios/dogfood.txtar
+```
 
----
+Run the embedded scenario assertion suite via CLI:
 
-## Quick Start (Docker)
+```bash
+go run ./cmd/records scenario verify
+```
 
-### Using Docker Compose
+## Docker Deployment (Persistent Storage)
+
+### Docker Compose
 
 ```bash
 docker compose up -d --build
 ```
 
-The server listens on `http://127.0.0.1:8080` and persists SQLite and immutable blobs in the `records_data` volume mounted at `/data`.
+By default `docker-compose.yml` binds `127.0.0.1:8080:8080` and persists SQLite (`records.db`) and immutable blobs (`blobs/`) in the `records_data` volume mounted at `/data`.
 
-### Using `docker run`
+### `docker run`
 
 ```bash
 docker build -t records:local .
 docker volume create records_data
 docker run -d --name records \
   -p 127.0.0.1:8080:8080 \
+  -e RECORDS_COOKIE_SECURE=false \
   -v records_data:/data \
   records:local
 ```
 
-Open `http://127.0.0.1:8080` in your browser to complete first-run setup (creates the initial admin account, self-contact, and `Personal` group).
+When serving behind an HTTPS reverse proxy, set `RECORDS_COOKIE_SECURE=true`.
 
----
+## Account Bootstrap & Users
 
-## Running Locally (Go)
-
-Requirements: Go 1.24+.
+Open `http://127.0.0.1:8080` on a fresh instance to complete first-run setup, or bootstrap via CLI:
 
 ```bash
-# Start server (persists to ./data by default)
-go run ./cmd/records serve --data-dir ./data --listen :8080
-
-# Or build a single self-contained binary
-go build -o ./records ./cmd/records
-./records serve --data-dir ./data
+records bootstrap --data-dir ./data --email you@example.com --name "Your Name" --password "choose-a-strong-password"
 ```
 
-### CLI Subcommands
+Create additional local user accounts:
 
 ```bash
-./records migrate --data-dir ./data
-./records bootstrap --data-dir ./data --email you@example.com --name "You"
-./records user create --data-dir ./data --email alex@example.com --name "Alex"
-./records token create --data-dir ./data --email you@example.com --name "my-agent"
-./records mcp --data-dir ./data --token "$RECORDS_AGENT_TOKEN"
-./records scenario serve --listen 127.0.0.1:8080   # Interactive disposable dogfood server
-./records scenario verify                           # Run txtar scenario assertions and exit
-./records config --data-dir ./data   # Prints effective config with secrets redacted
+records user create --data-dir ./data --email alex@example.com --name "Alex" --password "choose-a-strong-password"
 ```
 
----
+## Configuration
 
-## Interactive Dogfood Scenario Server
-
-To explore the real web UI, REST API, and Streamable HTTP MCP interface immediately without touching a real data directory:
-
-```bash
-go run ./cmd/records scenario serve --listen 127.0.0.1:8080
-```
-
-You can also pass a custom `.txtar` fixture (`records scenario serve path/to/scenario.txtar`).
-
-- **Safety**: `scenario serve` always creates a fresh disposable temp directory (deleted on exit), never touches `./data` or `/data`, and refuses non-loopback bind addresses.
-- **Seeded fixture (`testdata/scenarios/dogfood.txtar`)**: includes users (`you@dogfood.local`, `alex@dogfood.local`, `alana@dogfood.local`, outsider `eve@dogfood.local`, password `dogfood-pass-123`), `Personal`, `Household`, nested `Dinner · 14 Dec`, `Small business` → `Office`, unnamed `With Alex` / `With Alex and Alana`, `Woolworths` (`Croydon`, `Wheeler's Hill`), `Bunnings` (`Ringwood`), `Officeworks` (`Chadstone`), unsplit Bunnings + warranty asset proposal, shared Woolworths AUD 86.40 split proposal, `human_only` and unreleased `human_first` cases, `needs_information` case, discrepant split case, and context notes/rules.
-- **Inspecting via browser & MCP**: open `http://127.0.0.1:8080/` and sign in as `you@dogfood.local` / `dogfood-pass-123`, or point an MCP client at `http://127.0.0.1:8080/mcp` using the disposable `Authorization: Bearer ...` header printed at startup.
-- **Non-interactive verification**: `records scenario verify [file.txtar]` executes the scenario and asserts states, viewer-relative group names, balances, asset counts, and agent/user isolation.
-
-### Configuration Environment Variables
+Explicit CLI flags override environment variables:
 
 | Variable | Default | Purpose |
-|---|---|---|
-| `RECORDS_LISTEN` | `:8080` | HTTP bind address |
-| `RECORDS_DATA_DIR` | `./data` (`/data` in Docker) | Base directory for SQLite DB and blobs |
-| `RECORDS_DB_PATH` | `<data-dir>/records.db` | SQLite database file path |
-| `RECORDS_BLOBS_DIR` | `<data-dir>/blobs` | Immutable `originals/` and `previews/` directory |
-| `RECORDS_MAX_UPLOAD_MB` | `50` | Maximum per-file upload size in MiB |
-| `RECORDS_COOKIE_SECURE` | `false` | Set `true` behind HTTPS reverse proxy |
+| --- | --- | --- |
+| `RECORDS_DATA_DIR` | `./data` (`/data` in Docker) | Base directory for SQLite database and blobs |
+| `RECORDS_DB_PATH` | `<RECORDS_DATA_DIR>/records.db` | Override SQLite database file path |
+| `RECORDS_BLOBS_DIR` | `<RECORDS_DATA_DIR>/blobs` | Override immutable blob storage directory |
+| `RECORDS_LISTEN` | `:8080` | HTTP listen address (`serve`) |
+| `RECORDS_MAX_UPLOAD_MB` | `50` | Maximum attachment upload size (MiB) |
+| `RECORDS_COOKIE_SECURE` | `false` | Set `Secure` attribute on session/CSRF cookies |
 | `RECORDS_LEASE_MINUTES` | `10` | AI task lease duration in minutes |
-| `RECORDS_AGENT_TOKEN` | _(unset)_ | Agent Bearer token for `records mcp` stdio mode |
+| `RECORDS_AGENT_TOKEN` | unset | Bearer token used by `records mcp` stdio mode |
+| `RECORDS_BOOTSTRAP_PASSWORD` | unset | Optional password input for `records bootstrap` |
 
----
-
-## Scoped Agent Credentials & MCP Integration
-
-Create an independently revocable, scope-bound Bearer token in **Settings & MCP tokens** in the web UI, or via CLI:
+Inspect resolved settings (with secrets redacted):
 
 ```bash
-./records token create --data-dir ./data --email you@example.com --name "claude-or-codex"
+records config --data-dir ./data
 ```
 
-Tokens support fine-grained scopes (`context:read`, `cases:read`, `cases:capture`, `attachments:read`, `attachments:preview_only`, `tasks:claim`, `proposals:write`, `assets:read`, optional `human:approve`), optional `allowed_group_ids`, and `allow_uncategorized` toggle. Discrepancy overrides always require an interactive human session.
+## Connecting an External MCP Agent
 
-**Privacy Isolation**: Cases marked `human_only` or unreleased `human_first` are strictly concealed from all agent tokens across search/counts, direct case reads, attachments/previews, history/revisions, case-specific context, linked inventory assets, group ledger queries, and mutations (including tokens granted `human:approve`). `human_first` cases become visible to agents only after explicit human release (`QueueAI`).
+### 1. Create a Constrained Agent Token
 
-### Option 1: Streamable HTTP MCP (`/mcp`)
-
-Point any MCP client that supports Streamable HTTP to:
-
-- **URL**: `http://127.0.0.1:8080/mcp`
-- **Header**: `Authorization: Bearer <your-agent-token>`
-
-### Option 2: Local Stdio MCP (`records mcp`)
+Issue a scoped Bearer token bound only to the required scopes and groups:
 
 ```bash
-export RECORDS_AGENT_TOKEN="<your-agent-token>"
-./records mcp --data-dir ./data
+records token create \
+  --data-dir ./data \
+  --email you@example.com \
+  --name "receipt-worker" \
+  --scopes "cases:read,tasks:claim,proposals:write,context:read,attachments:read" \
+  --allow-uncategorized=false \
+  --groups "<group-uuid>"
 ```
 
-Example MCP client JSON config:
+Available scopes: `cases:capture`, `cases:read`, `tasks:claim`, `proposals:write`, `context:read`, `attachments:read`, `attachments:preview_only`, `human:approve`.
 
-```json
-{
-  "mcpServers": {
-    "records": {
-      "command": "/path/to/records",
-      "args": ["mcp", "--data-dir", "/path/to/data"],
-      "env": {
-        "RECORDS_AGENT_TOKEN": "<your-agent-token>"
-      }
-    }
-  }
-}
-```
+Privacy and scope boundaries are enforced identically in the shared service layer:
+- Cases marked `human_only` or unreleased `human_first` are invisible (`404` / omitted from queues, search, assets, notes, rules, and context) to agents.
+- Nested groups do not inherit visibility or obligations from parents or children.
+- Tokens with `--allow-uncategorized=false` cannot access private Uncategorized cases, Personal items, or private vendors/notes/rules.
 
-### Exposed MCP Tools
+### 2. Streamable HTTP MCP (`/mcp`)
 
-- `records_get_context`: Fetch authorized groups, contacts, vendors/locations, context notes, and standing rules.
-- `records_search_cases`: Search accessible cases by view, group, queue, state, or query.
-- `records_capture_case`: Create single or bulk cases with files, capture notes, processing mode, and optional initial facts.
-- `records_upload_attachment`: Attach an original or derived preview file to an existing case.
-- `records_list_ai_tasks`: List bounded eligible AI tasks (excludes `human_only` and unreleased `human_first`).
-- `records_claim_ai_task`: Claim a task with lease + optimistic `base_revision_id`, returning case details, timeline comments, and context.
-- `records_get_case`: Fetch current case state, attachments, timeline events, and revisions.
-- `records_read_attachment`: Read authorized attachment content (respects `attachments:preview_only`).
-- `records_submit_proposal`: Submit versioned facts, classification, funding, allocations, and asset suggestions with `base_revision_id` guard.
-- `records_add_comment`: Append a comment to a case timeline.
-- `records_list_assets`: List scoped inventory/warranty records.
-
----
-
-## REST API & Example Client
-
-The implemented OpenAPI 3.1.0 contract is available at [`docs/openapi.yaml`](docs/openapi.yaml) and served live at `GET /openapi.yaml`.
-
-```bash
-# List eligible AI tasks with a scoped Bearer token
-curl -s -H "Authorization: Bearer $RECORDS_AGENT_TOKEN" \
-  http://127.0.0.1:8080/api/v1/tasks/ai
-
-# Capture a private receipt with a note using a browser session cookie + CSRF token
-curl -s -b cookies.txt -H "X-CSRF-Token: $CSRF_TOKEN" \
-  -F "processing_mode=normal" \
-  -F "capture_note=Hardware purchase" \
-  -F "files=@receipt.pdf" \
-  http://127.0.0.1:8080/api/v1/cases
-```
-
----
-
-## Persistence, Backup & Portable Case Layout
-
-### Persistent Directory Layout
+Point an MCP client at `http://127.0.0.1:8080/mcp` with header:
 
 ```text
-<data-dir>/
-  records.db           # SQLite database (WAL mode)
-  blobs/
-    originals/<aa>/<sha256>   # Immutable original files (mode 0440)
-    previews/<aa>/<sha256>    # Derived preview artifacts
+Authorization: Bearer <agent_token>
 ```
 
-### Backup & Restore
-
-1. Take a consistent online SQLite snapshot (do not merely copy `records.db` without checkpointing WAL):
-   ```bash
-   sqlite3 /path/to/data/records.db ".backup '/tmp/records-backup.db'"
-   ```
-2. Archive `/tmp/records-backup.db` together with `<data-dir>/blobs/`.
-3. To restore, stop the server, place `records.db` and `blobs/` into `<data-dir>`, ensure UID `10001` (in Docker) owns `/data`, and start the server.
-
-### Portable Case Package Design Note
-
-Live storage uses SQLite + immutable content-addressed blobs for crash-safe concurrent writes and indexed queries, while maintaining stable UUIDv7 IDs for instances, accounts, cases, attachments, revisions, events, and assets. Future portable case export/import is structured around versioned TAR archives containing `manifest.json`, `originals/<attachment-uuid>/<filename>`, `previews/<original-uuid>/<preview-uuid>`, and `events/<event-uuid>.json`.
-
----
-
-## Development & Verification
+### 3. Stdio MCP (`records mcp`)
 
 ```bash
-gosubc validate --dir .
-gofmt -l .
-go vet ./...
-go test -race -v ./...
+RECORDS_AGENT_TOKEN="<agent_token>" records mcp --data-dir ./data
 ```
 
-CLI subcommands are declared in `internal/cli/` and generated into `cmd/records/` using `arran4/go-subcommand` (`gosubc` v0.0.36; regenerate with `gosubc generate --dir .` without hand-editing generated files). End-to-end persistence, privacy isolation, and scenario tests live in `internal/service/` (`testdata/scenarios/`), `internal/scenario/`, `internal/cli/cli_test.go`, `internal/api/api_test.go`, and `internal/mcp/mcp_test.go`.
+Stdio MCP writes strictly MCP protocol messages to `stdout` without polluting the stream.
+
+## Purchasing, Review, Allocation & Inventory Workflow
+
+1. **Capture**: Upload one or more original receipts/invoices/emails/text files (and optional previews) to Uncategorized or any group, choosing `normal`, `human_first`, or `human_only` processing mode.
+2. **Agent Claim & Proposal**: An authorized agent polls eligible `ai_tasks`, claims a task lease, reads case attachments/context/notes/rules, and submits an extraction + suggested scope + optional itemization/split/asset proposal against `base_revision_id`.
+3. **Human Review & Reprocessing**: Review side-by-side evidence and extracted fields, edit facts or add comments, click **Ask AI to redo** to re-queue with your feedback (`base_revision_id` prevents silent overwrites by stale proposals), or mark **Needs information**.
+4. **Optional Allocation & Discrepancy Handling**: Enable **Split this expense** when sharing costs inside a group; specify independent merchant funding payers and per-line or whole-expense allocations (`amount`, `percent`, or `shares`). Unresolved financial discrepancies block normal approval unless a human explicitly overrides with a recorded reason (excluding unresolved amounts from balances until corrected).
+5. **Inventory & Warranty**: Mark purchase lines (personal or shared, split or unsplit) with **Make asset**, independent owner, model/serial, and warranty terms; approval promotes marked lines once per `(case_id, line_id)`.
+6. **Repayments**: Record settlements in group ledgers as separate repayment events without mutating historical merchant payments.
+
+## Backup, Restore & Upgrading
+
+### Backup
+
+All state lives inside `RECORDS_DATA_DIR`:
+
+```bash
+# Consistent hot SQLite snapshot + immutable blobs directory
+sqlite3 ./data/records.db ".backup './backup-records.db'"
+tar -czf records-backup-$(date +%Y%m%d).tar.gz backup-records.db -C ./data blobs
+```
+
+### Restore
+
+Stop the running container/process, restore `records.db` and `blobs/` into the data directory, verify permissions (`uid 10001` in Docker), and start `records serve` (or `records migrate` first).
+
+### Upgrade Without Losing Data
+
+Embedded Goose migrations run automatically on startup (or explicitly via `records migrate --data-dir ./data`). Keep your `/data` Docker volume intact and recreate the container with the new image:
+
+```bash
+docker compose build
+docker compose up -d
+```
+
+## Local Development & Code Generation
+
+Requires **Go 1.25+** and **Node.js 20+** (for `node --test` JS helper checks). Optional code generation tools: `github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0` (invoked automatically via `go generate`) and `gosubc` (`arran4/go-subcommand`).
+
+```bash
+# Regenerate SQLC typed queries from Goose migrations + internal/db/queries/*.sql
+go generate ./...
+
+# Validate and regenerate CLI wiring (do not hand-edit cmd/)
+gosubc validate --dir .
+gosubc generate --dir .
+
+# Run full verification suite
+go vet ./...
+go test -count=1 ./...
+go test -count=1 -race ./...
+node --test internal/web/static/helpers.test.mjs
+```
+
+## API Contract & Current Limitations
+
+- **Authoritative OpenAPI 3.1.0 contract**: [`docs/openapi.yaml`](docs/openapi.yaml) (also served live at `/openapi.yaml`).
+- **Deferred / out of scope**: Native/Flutter client, server-side LLM calls, automated email inbox polling, bank statement import/reconciliation, Splitwise history migration, portable `.tar` case exchange/federation, and release packaging automation.
