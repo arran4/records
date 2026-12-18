@@ -1,10 +1,13 @@
 package mcpserver_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +16,7 @@ import (
 	"github.com/arran4/records/internal/db"
 	"github.com/arran4/records/internal/domain"
 	mcpserver "github.com/arran4/records/internal/mcp"
+	"github.com/arran4/records/internal/scenario"
 	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -294,5 +298,317 @@ func TestMCPStdioInMemoryTransport(t *testing.T) {
 	out := callToolJSON(t, session, "records_get_context", map[string]any{})
 	if len(out["groups"].([]any)) == 0 {
 		t.Fatal("expected groups over stdio/in-memory MCP transport")
+	}
+}
+
+func TestMCPRestRestrictedPagination(t *testing.T) {
+	ctx := context.Background()
+	ar, err := scenario.LoadArchive(filepath.Join("..", "..", "testdata", "scenarios", "05_restricted_pagination_and_ledger.txtar"))
+	if err != nil {
+		t.Fatalf("LoadArchive: %v", err)
+	}
+	loaded, err := scenario.Apply(ctx, ar)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	defer loaded.Cleanup()
+
+	rawTok := loaded.Tokens["restricted_agent"].RawToken
+	srv := httptest.NewServer(api.NewServer(loaded.Service, api.ServerConfig{
+		MaxUploadBytes: 50 << 20,
+		MCPHandler:     mcpserver.NewHTTPHandler(loaded.Service),
+	}))
+	defer srv.Close()
+
+	hc := &http.Client{}
+	cursor := ""
+	restIDs := map[string]bool{}
+	for page := 1; page <= 5; page++ {
+		u := srv.URL + "/api/v1/cases?view=all&limit=2"
+		if cursor != "" {
+			u += "&cursor=" + cursor
+		}
+		req, _ := http.NewRequest("GET", u, nil)
+		req.Header.Set("Authorization", "Bearer "+rawTok)
+		resp, err := hc.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Items      []domain.Case `json:"items"`
+			NextCursor *string       `json:"next_cursor"`
+			Counts     struct {
+				AllActive int `json:"all_active"`
+			} `json:"counts"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			_ = resp.Body.Close()
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if body.Counts.AllActive != 4 {
+			t.Fatalf("REST page %d Counts.AllActive = %d, want 4", page, body.Counts.AllActive)
+		}
+		for _, it := range body.Items {
+			restIDs[it.ID] = true
+		}
+		if body.NextCursor == nil {
+			break
+		}
+		cursor = *body.NextCursor
+	}
+	if len(restIDs) != 4 {
+		t.Fatalf("REST pagination collected %d unique cases, want 4", len(restIDs))
+	}
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "page-client", Version: "1.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   srv.URL + "/mcp",
+		HTTPClient: &http.Client{Transport: &bearerTransport{token: rawTok, base: http.DefaultTransport}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("connect MCP: %v", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	mcpIDs := map[string]bool{}
+	mcpCursor := ""
+	for page := 1; page <= 5; page++ {
+		args := map[string]any{"view": "all", "limit": 2}
+		if mcpCursor != "" {
+			args["cursor"] = mcpCursor
+		}
+		out := callToolJSON(t, session, "records_search_cases", args)
+		items := out["items"].([]any)
+		for _, it := range items {
+			id := it.(map[string]any)["id"].(string)
+			if !restIDs[id] {
+				t.Fatalf("MCP leaked unexpected case %s", id)
+			}
+			mcpIDs[id] = true
+		}
+		nc, hasNC := out["next_cursor"].(string)
+		if !hasNC || nc == "" {
+			break
+		}
+		mcpCursor = nc
+	}
+	if len(mcpIDs) != 4 {
+		t.Fatalf("MCP pagination collected %d cases, want 4", len(mcpIDs))
+	}
+}
+
+func TestMCPSkillResourceAndLargeAttachmentFallback(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "records.db")
+	blobsDir := filepath.Join(tmp, "blobs")
+
+	sqlDB, err := db.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobs, err := storage.New(blobsDir, 50<<20)
+	if err != nil {
+		_ = sqlDB.Close()
+		t.Fatal(err)
+	}
+	svc, err := service.New(ctx, sqlDB, blobs, service.Config{})
+	if err != nil {
+		_ = sqlDB.Close()
+		t.Fatal(err)
+	}
+	defer func() { _ = sqlDB.Close() }()
+
+	acc, err := svc.Bootstrap(ctx, service.BootstrapInput{Email: "owner@phone.test", DisplayName: "Owner", Password: "password123"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	human := &domain.Actor{
+		Kind: domain.ActorHuman, AccountID: acc.ID, DisplayName: acc.DisplayName,
+		Email: acc.Email, SelfContactID: acc.SelfContactID, AllowUncategorized: true, IsAdmin: true,
+	}
+	rawTok, _, err := svc.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{
+		Name:   "gemini-worker",
+		Scopes: service.AllAgentScopes(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevOnlyTok, _, err := svc.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{
+		Name:   "preview-worker",
+		Scopes: []string{domain.ScopeCasesRead, domain.ScopeAttachmentsPreviews},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Capture a realistic >5 MiB phone photograph (6 MiB JPEG header + binary + trailing bytes) + small derived preview.
+	largeOrig := make([]byte, 6*1024*1024)
+	copy(largeOrig, []byte("\xff\xd8\xff\xe0PHONE-JPEG-HEADER"))
+	copy(largeOrig[len(largeOrig)-12:], []byte("TRAILING  \r\n"))
+
+	captured, err := svc.CaptureCases(ctx, human, service.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeNormal,
+		CaptureNote:    "Phone upload from store",
+		Files: []service.CaptureFileInput{
+			{Filename: "phone_receipt.jpg", DeclaredMime: "image/jpeg", Reader: bytes.NewReader(largeOrig)},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := captured[0]
+	origAtt := c.Attachments[0]
+	prevAtt, err := svc.AttachFile(ctx, human, service.AttachFileInput{
+		CaseID:        c.ID,
+		Role:          storage.RolePreview,
+		DerivedFromID: origAtt.ID,
+		Filename:      "phone_receipt_preview.jpg",
+		DeclaredMime:  "image/jpeg",
+		Reader:        bytes.NewReader([]byte("\xff\xd8\xffSMALL-PREVIEW")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(api.NewServer(svc, api.ServerConfig{
+		MaxUploadBytes: 50 << 20,
+		MCPHandler:     mcpserver.NewHTTPHandler(svc),
+	}))
+	defer srv.Close()
+
+	// Unauthenticated & bad Bearer token must fail 401 on /mcp.
+	for _, hdr := range []string{"", "Bearer invalid-token-value"} {
+		req, _ := http.NewRequest("POST", srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}`))
+		req.Header.Set("Content-Type", "application/json")
+		if hdr != "" {
+			req.Header.Set("Authorization", hdr)
+		}
+		resp, err := (&http.Client{}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("auth %q expected 401 on /mcp, got %d", hdr, resp.StatusCode)
+		}
+	}
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "gemini-compatible-mcp", Version: "1.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   srv.URL + "/mcp",
+		HTTPClient: &http.Client{Transport: &bearerTransport{token: rawTok, base: http.DefaultTransport}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("connect MCP: %v", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	// Verify canonical skill resource and tool discovery.
+	toolsRes, err := session.ListTools(ctx, nil)
+	if err != nil || len(toolsRes.Tools) < 11 {
+		t.Fatalf("ListTools failed or incomplete: len=%d err=%v", len(toolsRes.Tools), err)
+	}
+	canonicalSkill, err := os.ReadFile(filepath.Join("..", "..", "skills", "records", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resRead, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: "records://skill/SKILL.md"})
+	if err != nil || len(resRead.Contents) == 0 || resRead.Contents[0].Text != string(canonicalSkill) {
+		t.Fatalf("MCP resource records://skill/SKILL.md mismatch: err=%v", err)
+	}
+
+	// Claim queued phone receipt task.
+	tasksOut := callToolJSON(t, session, "records_list_ai_tasks", map[string]any{"view": "all"})
+	items := tasksOut["items"].([]any)
+	taskID := items[0].(map[string]any)["task"].(map[string]any)["id"].(string)
+	claimed := callToolJSON(t, session, "records_claim_ai_task", map[string]any{"task_id": taskID})
+	leaseID := claimed["task"].(map[string]any)["lease_id"].(string)
+	baseRev := claimed["case"].(map[string]any)["revision_id"].(string)
+
+	// MCP records_read_attachment >5 MiB original MUST return actionable REST + preview fallback error.
+	overRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "records_read_attachment",
+		Arguments: map[string]any{"case_id": c.ID, "attachment_id": origAtt.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !overRes.IsError {
+		t.Fatal("expected error reading >5 MiB attachment via MCP inline tool")
+	}
+	errTxt := overRes.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(errTxt, "/api/v1/cases/"+c.ID+"/attachments/"+origAtt.ID+"/content") || !strings.Contains(errTxt, prevAtt.ID) {
+		t.Fatalf("expected actionable REST fallback + preview hint, got %q", errTxt)
+	}
+
+	// Derived preview (<5 MiB) succeeds via MCP, AND authenticated REST downloads exact 6 MiB original!
+	prevOut := callToolJSON(t, session, "records_read_attachment", map[string]any{"case_id": c.ID, "attachment_id": prevAtt.ID})
+	if prevOut["encoding"] != "base64" {
+		t.Fatalf("unexpected preview encoding: %v", prevOut)
+	}
+	restReq, _ := http.NewRequest("GET", srv.URL+"/api/v1/cases/"+c.ID+"/attachments/"+origAtt.ID+"/content", nil)
+	restReq.Header.Set("Authorization", "Bearer "+rawTok)
+	restResp, err := (&http.Client{}).Do(restReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotLarge, _ := io.ReadAll(restResp.Body)
+	_ = restResp.Body.Close()
+	if restResp.StatusCode != http.StatusOK || !bytes.Equal(gotLarge, largeOrig) {
+		t.Fatalf("REST >5 MiB fallback mismatch: status=%d len=%d want=%d", restResp.StatusCode, len(gotLarge), len(largeOrig))
+	}
+
+	// Preview-only token cannot read the >5 MiB original via REST fallback either (403).
+	prevReq, _ := http.NewRequest("GET", srv.URL+"/api/v1/cases/"+c.ID+"/attachments/"+origAtt.ID+"/content", nil)
+	prevReq.Header.Set("Authorization", "Bearer "+prevOnlyTok)
+	pResp, _ := (&http.Client{}).Do(prevReq)
+	_ = pResp.Body.Close()
+	if pResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for preview-only REST download of original, got %d", pResp.StatusCode)
+	}
+
+	// Agent submits proposal, human approves, and restart preserves the 6 MiB original verbatim.
+	propOut := callToolJSON(t, session, "records_submit_proposal", map[string]any{
+		"case_id":          c.ID,
+		"base_revision_id": baseRev,
+		"lease_id":         leaseID,
+		"facts": map[string]any{
+			"document_kind":  "receipt",
+			"vendor_name":    "Phone Store",
+			"record_date":    "2026-12-18",
+			"currency":       "AUD",
+			"total_minor":    4250,
+			"payment_status": "paid",
+		},
+		"source_attachment_ids": []string{origAtt.ID},
+		"model":                 "gemini-compatible-test",
+	})
+	if _, err := svc.ApproveRevision(ctx, human, c.ID, service.ApproveInput{BaseRevisionID: propOut["revision_id"].(string)}); err != nil {
+		t.Fatal(err)
+	}
+	_ = sqlDB.Close()
+
+	sqlDB2, err := db.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sqlDB2.Close() }()
+	blobs2, _ := storage.New(blobsDir, 50<<20)
+	svc2, _ := service.New(ctx, sqlDB2, blobs2, service.Config{})
+	reloaded, err := svc2.GetCase(ctx, human, c.ID)
+	if err != nil || reloaded.ApprovalState != domain.StateApproved || len(reloaded.Attachments) != 2 {
+		t.Fatalf("unexpected reloaded phone receipt case after restart: %+v (err=%v)", reloaded, err)
+	}
+	_, f2, err := svc2.OpenAttachment(ctx, human, c.ID, origAtt.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloadedBytes, _ := io.ReadAll(f2)
+	_ = f2.Close()
+	if !bytes.Equal(reloadedBytes, largeOrig) {
+		t.Fatalf("reloaded 6 MiB attachment bytes mismatch after restart")
 	}
 }

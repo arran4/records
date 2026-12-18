@@ -16,6 +16,11 @@ Subcommands:
     {{formatHelpRow $maxSize "scenario verify" "Apply a txtar scenario in a disposable database and verify all assertions."}}
 {{- end}}
     {{formatHelpRow $maxSize "serve" "Start the Records HTTP, REST, MCP, and embedded web UI server."}}
+    {{formatHelpRow $maxSize "skill" "Discover, export, or install the bundled Records agent skill."}}
+{{- if .Recursive}}
+    {{formatHelpRow $maxSize "skill export" "Export the canonical Records agent skill to stdout or a directory."}}
+    {{formatHelpRow $maxSize "skill install" "Install the bundled Records agent skill offline without overwriting existing files."}}
+{{- end}}
     {{formatHelpRow $maxSize "token" "Manage scoped agent Bearer tokens."}}
 {{- if .Recursive}}
     {{formatHelpRow $maxSize "token create" "Issue a revocable scoped agent Bearer token."}}

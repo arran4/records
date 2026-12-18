@@ -1,0 +1,45 @@
+---
+name: records
+description: >
+  Interact with a self-hosted Records instance over authenticated MCP or REST to triage uploaded
+  receipts, invoices, and warranties, inspect original or preview attachments (including >5 MiB
+  REST fallbacks), apply household/group rules, and submit structured proposals without bypassing
+  human approval or privacy boundaries.
+---
+
+# Records Agent Skill
+
+Use this skill when connecting an external AI agent to a **Records** server to extract receipts, invoices, emails, and warranty documents, classify expenses, or answer follow-up questions on queued cases.
+
+## Security & Privacy Rules
+
+1. **Authenticate via scoped Bearer tokens**: Supply `Authorization: Bearer <token>` over HTTPS/loopback HTTP (`/mcp` and `/api/v1/...`), or set `RECORDS_AGENT_TOKEN` for stdio `records mcp`. Never paste tokens into source files, prompts, logs, or unrelated services.
+2. **Respect human-only and unreleased human-first boundaries**: Records hides `human_only` cases, unreleased `human_first` cases, and any linked repayments or assets from agent reads. Never attempt to circumvent missing (`404`) records.
+3. **Never auto-approve or invent missing facts**: External proposals always land in human review (`has_pending_proposal: true`). Use empty fields and clear `questions` when receipt text is illegible or ambiguous, and preserve `provenance: "unknown"` / `"inferred"` instead of fabricating merchants, dates, or totals.
+4. **Never auto-enable expense splits**: Leave `split_enabled: false` unless the case's group context, capture note, or standing rules clearly ask for an expense split.
+
+## Core Processing Workflow
+
+1. **Discover authorized context**: Call `records_get_context` to inspect visible groups (with viewer-relative `display_name`s), contacts, canonical vendors + branches (`locations`), context notes, and enabled standing rules.
+2. **Find eligible work**: Call `records_list_ai_tasks` (`view: "all"` or `"group"`) for queued `triage`, `redo`, or `enhance` work, or `records_search_cases` to search accessible cases (pagination cursors apply after token visibility checks).
+3. **Claim a task lease**: Call `records_claim_ai_task` (`task_id`, optional `base_revision_id`) to acquire a time-bounded `lease_id` and read full case details, timeline history, and group context.
+4. **Read all case evidence**:
+   - Inspect `attachments` on the case (`role: "original"` and `"preview"`).
+   - Fetch attachments up to 5 MiB using `records_read_attachment`.
+   - If an attachment exceeds 5 MiB (common for high-resolution phone photos or multi-page PDFs), inspect any derived `preview` attachment via MCP or download the exact original bytes via authenticated REST `GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content` using the same Bearer token.
+5. **Account for human feedback & previous revisions**: Read `capture_note`, `history` comments (especially redo instructions), prior `revisions`, and active `rules`. Preserve existing human-edited fields unless a newer comment explicitly asks to revise them.
+6. **Extract structured facts**:
+   - **Document kind & vendor**: Set `document_kind` (`receipt`, `invoice`, `message`, `document`, `other`), reuse canonical `vendor_id` / `vendor_location_id` when matching known merchants/branches, otherwise provide clean `vendor_name` / `vendor_location_name`.
+   - **Money in exact minor units**: Record `currency` (ISO-4217 uppercase) and integer minor units (`total_minor`, `tax_minor`, `line_total_minor`), respecting zero/two/three-decimal currencies (e.g., `AUD 24.90` -> `2490`, `JPY 1200` -> `1200`).
+   - **Funding vs. Allocations vs. Ownership**: Record who paid the merchant in `funding`, record optional split shares/percentages/fixed amounts in `allocations` or per-line `lines[].allocations` only when splitting applies, and propose tracked inventory items in `asset_proposals` with independent `owner`, `model`, `serial`, and `warranty_until` / `warranty_duration` / `warranty_notes`.
+7. **Suggest scope instead of moving private records**: Set `suggested_scope` when proposing where an uncategorized case belongs. Humans approve scope moves separately.
+8. **Submit & recover from conflicts**: Call `records_submit_proposal` with the exact `base_revision_id` and `lease_id`, plus `source_attachment_ids`, `model`, and any `questions`. If the server returns a `revision_conflict` (`409`), re-fetch `records_get_case`, inspect human changes, and resubmit only if still appropriate.
+
+## Supported Attachment Formats & Bounds
+
+- **Formats**: JPEG, PNG, WebP, HEIC/HEIF photos, PDF, plain text / HTML / Markdown, and RFC-822 `.eml` emails (originals stored verbatim).
+- **Bounds**: MCP inline reads cap at **5 MiB** (`records_read_attachment`); authenticated REST uploads/downloads default to **50 MiB** (`RECORDS_MAX_UPLOAD_MB`).
+
+## Detailed Reference
+
+See [`references/mcp-workflow.md`](references/mcp-workflow.md) for client configuration templates (Gemini CLI / generic MCP HTTP & stdio), tool payloads, and >5 MiB REST download examples.

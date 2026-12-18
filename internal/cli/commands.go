@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,6 +18,7 @@ import (
 	mcpserver "github.com/arran4/records/internal/mcp"
 	"github.com/arran4/records/internal/scenario"
 	"github.com/arran4/records/internal/service"
+	"github.com/arran4/records/internal/skill"
 	"github.com/arran4/records/internal/storage"
 	"github.com/arran4/records/internal/web"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -82,16 +84,25 @@ func Serve(dataDir string, listen string) error {
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	logger.Info("records server starting",
-		"listen", cfg.Listen,
+		"listen", ln.Addr().String(),
 		"data_dir", cfg.DataDir,
 		"instance_id", svc.InstanceID(),
 	)
 
+	return serveListener(ctx, ln, httpSrv, 10*time.Second)
+}
+
+func serveListener(ctx context.Context, ln net.Listener, srv *http.Server, shutdownTimeout time.Duration) error {
 	errCh := make(chan error, 1)
 	go func() {
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
 		close(errCh)
@@ -99,9 +110,9 @@ func Serve(dataDir string, listen string) error {
 
 	select {
 	case <-ctx.Done():
-		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
-		return httpSrv.Shutdown(shutCtx)
+		return srv.Shutdown(shutCtx)
 	case err := <-errCh:
 		return err
 	}
@@ -337,15 +348,21 @@ func ScenarioServe(listen string, dataDir string, files ...string) error {
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		return err
+	}
+	boundAddr := ln.Addr().String()
+
 	fmt.Printf("Records interactive scenario server (%s)\n", loaded.Spec.Name)
 	if strings.TrimSpace(dataDir) == "" {
 		fmt.Printf("Disposable data dir : %s (cleaned up on exit)\n", loaded.TempDir)
 	} else {
 		fmt.Printf("Scenario data dir   : %s\n", loaded.TempDir)
 	}
-	fmt.Printf("Web UI              : http://%s/\n", listen)
-	fmt.Printf("OpenAPI spec        : http://%s/openapi.yaml\n", listen)
-	fmt.Printf("MCP Streamable HTTP : http://%s/mcp\n", listen)
+	fmt.Printf("Web UI              : http://%s/\n", boundAddr)
+	fmt.Printf("OpenAPI spec        : http://%s/openapi.yaml\n", boundAddr)
+	fmt.Printf("MCP Streamable HTTP : http://%s/mcp\n", boundAddr)
 	fmt.Println("Disposable logins   :")
 	for _, u := range loaded.Spec.Users {
 		fmt.Printf("  - %s (%s) / password: %s\n", u.Email, u.DisplayName, u.Password)
@@ -360,22 +377,7 @@ func ScenarioServe(listen string, dataDir string, files ...string) error {
 	}
 	fmt.Println("Press Ctrl-C to stop and remove disposable data.")
 
-	errCh := make(chan error, 1)
-	go func() {
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			errCh <- err
-		}
-		close(errCh)
-	}()
-
-	select {
-	case <-ctx.Done():
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return httpSrv.Shutdown(shutCtx)
-	case err := <-errCh:
-		return err
-	}
+	return serveListener(ctx, ln, httpSrv, 5*time.Second)
 }
 
 // ScenarioApply is a subcommand `records scenario apply` -- Apply a txtar scenario into a fresh disposable database and report seeded entities.
@@ -429,5 +431,40 @@ func ScenarioVerify(files ...string) error {
 		return err
 	}
 	fmt.Printf("verified scenario %q (%d assertions passed)\n", loaded.Spec.Name, len(loaded.Spec.Assertions))
+	return nil
+}
+
+// SkillCmd is a command `records skill` -- Discover, export, or install the bundled Records agent skill.
+type SkillCmd struct{}
+
+// SkillExport is a subcommand `records skill export` -- Export the canonical Records agent skill to stdout or a directory.
+//
+// Flags:
+//
+//	output: --output Optional directory to export complete records/ skill bundle into (defaults to printing SKILL.md to stdout)
+func SkillExport(output string) error {
+	if strings.TrimSpace(output) == "" {
+		return skill.ExportStdout(os.Stdout)
+	}
+	dest, err := skill.ExportDir(output)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("exported skill bundle to %s\n", dest)
+	return nil
+}
+
+// SkillInstall is a subcommand `records skill install` -- Install the bundled Records agent skill offline without overwriting existing files.
+//
+// Flags:
+//
+//	scope: --scope (default: "project") Target installation scope: project or user
+//	agent: --agent (default: "common") Target agent: common, gemini, antigravity, codex, or claude
+func SkillInstall(scope string, agent string) error {
+	dest, err := skill.Install(scope, agent, os.Getwd, os.UserHomeDir)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("installed skill to %s\n", dest)
 	return nil
 }

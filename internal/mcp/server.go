@@ -14,8 +14,11 @@ import (
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
+	"github.com/arran4/records/skills"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+const skillResourceURI = "records://skill/SKILL.md"
 
 // NewServer creates an MCP server exposing deliberate, scoped Records tools
 // backed by the shared application service layer.
@@ -23,10 +26,33 @@ func NewServer(svc *service.Service) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "records",
 		Version: "0.1.0",
-	}, nil)
+	}, &mcp.ServerOptions{
+		Instructions: "Records external-agent MCP server. Workflow: call records_get_context, discover tasks via records_list_ai_tasks, acquire a lease with records_claim_ai_task, inspect attachments (use derived preview or authenticated REST GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content for >5 MiB files), submit proposals with records_submit_proposal using base_revision_id + lease_id, and never fabricate missing data or expect automatic human approval. Full guidance: " + skillResourceURI,
+	})
 
+	registerResources(srv)
 	registerTools(srv, svc)
 	return srv
+}
+
+func registerResources(srv *mcp.Server) {
+	srv.AddResource(&mcp.Resource{
+		URI:         skillResourceURI,
+		Name:        "records-skill",
+		Title:       "Records Agent Skill",
+		Description: "Canonical agent instructions and MCP workflow for Records",
+		MIMEType:    "text/markdown",
+	}, func(_ context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{
+			Contents: []*mcp.ResourceContents{
+				{
+					URI:      skillResourceURI,
+					MIMEType: "text/markdown",
+					Text:     string(skills.RecordsSkillMD),
+				},
+			},
+		}, nil
+	})
 }
 
 // NewHTTPHandler returns a Streamable HTTP MCP handler. The caller must wrap it in
@@ -357,7 +383,16 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 			return nil, nil, err
 		}
 		if len(b) > maxMCPRead {
-			return nil, nil, fmt.Errorf("attachment exceeds 5 MiB MCP read limit; fetch via REST content endpoint")
+			previewHint := ""
+			if c, cErr := svc.GetCase(ctx, actor, in.CaseID); cErr == nil {
+				for _, a := range c.Attachments {
+					if a.Role == string(storage.RolePreview) && (a.DerivedFromID == "" || a.DerivedFromID == att.ID) && a.SizeBytes <= maxMCPRead {
+						previewHint = fmt.Sprintf("; smaller preview attachment available: %s", a.ID)
+						break
+					}
+				}
+			}
+			return nil, nil, fmt.Errorf("attachment %s (%d bytes) exceeds 5 MiB MCP inline read limit; fetch verbatim bytes with your Bearer token via GET /api/v1/cases/%s/attachments/%s/content%s", att.ID, att.SizeBytes, in.CaseID, att.ID, previewHint)
 		}
 		out := &ReadAttachmentOutput{Attachment: *att}
 		if strings.HasPrefix(att.MimeType, "text/") || att.MimeType == "application/json" || att.MimeType == "message/rfc822" {

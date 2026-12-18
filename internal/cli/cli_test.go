@@ -273,10 +273,22 @@ func TestCLIScenarioVerifyApplyAndServe(t *testing.T) {
 	agentTok := mTok[1]
 
 	base := fmt.Sprintf("http://%s", addr)
-	// Web UI + healthz check.
-	resp, err := http.Get(base + "/healthz")
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("healthz failed: resp=%v err=%v", resp, err)
+	// Web UI + healthz check (retry briefly while Accept loop starts).
+	var resp *http.Response
+	var healthErr error
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, healthErr = http.Get(base + "/healthz")
+		if healthErr == nil && resp.StatusCode == http.StatusOK {
+			break
+		}
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if healthErr != nil || resp == nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz failed: resp=%v err=%v", resp, healthErr)
 	}
 	_ = resp.Body.Close()
 
@@ -370,5 +382,54 @@ func TestScenarioServeRefusesExistingDatabase(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "refusing to overwrite") {
 		t.Fatalf("expected refusal message, got:\n%s", out)
+	}
+}
+
+func TestCLISkillDiscoveryExportAndInstall(t *testing.T) {
+	bin := buildRecordsBinary(t)
+	canonical, err := os.ReadFile(filepath.Join("..", "..", "skills", "records", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// `records skill` and `--help` inspect without side effects.
+	workDir := t.TempDir()
+	cmdHelp := exec.Command(bin, "skill")
+	cmdHelp.Dir = workDir
+	helpOut, err := cmdHelp.CombinedOutput()
+	if err != nil || !strings.Contains(string(helpOut), "export") || !strings.Contains(string(helpOut), "install") {
+		t.Fatalf("records skill output unexpected: err=%v\n%s", err, helpOut)
+	}
+	entries, _ := os.ReadDir(workDir)
+	if len(entries) != 0 {
+		t.Fatalf("records skill modified directory: %v", entries)
+	}
+
+	// `records skill export` to stdout matches canonical bytes verbatim and has zero side effects.
+	cmdStdout := exec.Command(bin, "skill", "export")
+	cmdStdout.Dir = workDir
+	stdoutBytes, err := cmdStdout.Output()
+	if err != nil || !bytes.Equal(stdoutBytes, canonical) {
+		t.Fatalf("records skill export stdout mismatch: err=%v", err)
+	}
+	entries, _ = os.ReadDir(workDir)
+	if len(entries) != 0 {
+		t.Fatalf("records skill export stdout modified directory: %v", entries)
+	}
+
+	// `records skill install --scope project --agent gemini` installs safely & refuses second overwrite.
+	cmdInstall := exec.Command(bin, "skill", "install", "--scope", "project", "--agent", "gemini")
+	cmdInstall.Dir = workDir
+	if out, err := cmdInstall.CombinedOutput(); err != nil {
+		t.Fatalf("records skill install failed: %v\n%s", err, out)
+	}
+	installedMD, err := os.ReadFile(filepath.Join(workDir, ".gemini", "skills", "records", "SKILL.md"))
+	if err != nil || !bytes.Equal(installedMD, canonical) {
+		t.Fatalf("installed SKILL.md mismatch: err=%v", err)
+	}
+	cmdDup := exec.Command(bin, "skill", "install", "--scope", "project", "--agent", "gemini")
+	cmdDup.Dir = workDir
+	if out, err := cmdDup.CombinedOutput(); err == nil || !strings.Contains(string(out), "already exists") {
+		t.Fatalf("expected second install to refuse existing destination: err=%v\n%s", err, out)
 	}
 }
