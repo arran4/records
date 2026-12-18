@@ -1,0 +1,79 @@
+version: 2
+project_name: records
+
+builds:
+  - id: records
+    main: ./cmd/records
+    binary: records
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+
+archives:
+  - id: records
+    ids:
+      - records
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    files:
+      - README.md
+      - docs/openapi.yaml
+      - skills/records/**/*
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ .Tag }}-next"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - '^docs:'
+      - '^test:'
+
+dockers_v2:
+  - id: records
+    ids:
+      - records
+    dockerfile: Dockerfile
+    flags:
+      - --target=goreleaser
+      - --pull=true
+    images:
+      - ghcr.io/arran4/records
+    tags:
+      - "{{ .Tag }}"
+      - '{{ if eq .Prerelease "" }}latest{{ end }}'
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    labels:
+      org.opencontainers.image.created: "{{ .Date }}"
+      org.opencontainers.image.title: "{{ .ProjectName }}"
+      org.opencontainers.image.description: "Self-hosted, agent-first purchasing lifecycle and records manager"
+      org.opencontainers.image.url: "https://github.com/arran4/records"
+      org.opencontainers.image.source: "https://github.com/arran4/records"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.version: "{{ .Version }}"
+
+release:
+  github:
+    owner: arran4
+    name: records
+  prerelease: auto

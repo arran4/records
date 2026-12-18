@@ -28,40 +28,54 @@ go run ./cmd/records scenario verify
 
 ## Docker Deployment (Persistent Storage)
 
-### Docker Compose
+### Option A: Local Source Build (`docker-compose.yml`)
 
 ```bash
 docker compose up -d --build
 ```
 
-By default `docker-compose.yml` binds `127.0.0.1:8080:8080` and persists SQLite (`records.db`) and immutable blobs (`blobs/`) in the `records_data` volume mounted at `/data`.
+`docker-compose.yml` builds from source, binds `127.0.0.1:${RECORDS_PORT:-8080}:8080`, and persists SQLite (`records.db`) and immutable blobs (`blobs/`) in the `records_data` volume mounted at `/data` (running as non-root UID `10001`).
 
-### `docker run`
+### Option B: Pinned GHCR Release Image (`docker-compose.ghcr.yml`)
+
+Once a release tag has been published to `ghcr.io/arran4/records`:
 
 ```bash
-docker build -t records:local .
-docker volume create records_data
-docker run -d --name records \
-  -p 127.0.0.1:8080:8080 \
-  -e RECORDS_COOKIE_SECURE=false \
-  -v records_data:/data \
-  records:local
+RECORDS_IMAGE_TAG=v0.1.0 docker compose -f docker-compose.ghcr.yml pull
+RECORDS_IMAGE_TAG=v0.1.0 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-When serving behind an HTTPS reverse proxy, set `RECORDS_COOKIE_SECURE=true`.
+For HTTPS reverse-proxy deployments (recommended outside localhost), keep `RECORDS_COOKIE_SECURE=true` (the default in `docker-compose.ghcr.yml`), keep port `8080` bound to `127.0.0.1`, and forward requests from Caddy or Nginx:
+
+```caddyfile
+records.example.com {
+  reverse_proxy 127.0.0.1:8080
+}
+```
 
 ## Account Bootstrap & Users
 
-Open `http://127.0.0.1:8080` on a fresh instance to complete first-run setup, or bootstrap via CLI:
+- **`records serve`** initializes/migrates the SQLite database automatically and starts the HTTP server. On an uninitialized instance, open `http://127.0.0.1:8080` in your browser to create the first admin account via the web setup screen (no password appears in shell history or process arguments).
+- **`records bootstrap`** is an administrative, non-serving command that creates the first admin account, self-contact, and `Personal` group directly against the database without starting the HTTP server. Prefer setting `RECORDS_BOOTSTRAP_PASSWORD` via environment rather than passing `--password` on a command line:
 
 ```bash
-records bootstrap --data-dir ./data --email you@example.com --name "Your Name" --password "choose-a-strong-password"
+RECORDS_BOOTSTRAP_PASSWORD="choose-a-strong-password" \
+  records bootstrap --data-dir ./data --email you@example.com --name "Your Name"
 ```
 
-Create additional local user accounts:
+Inside Docker Compose (when bootstrapping from CLI instead of the web UI):
 
 ```bash
-records user create --data-dir ./data --email alex@example.com --name "Alex" --password "choose-a-strong-password"
+docker compose exec -T records records migrate
+docker compose exec -T -e RECORDS_BOOTSTRAP_PASSWORD="choose-a-strong-password" \
+  records records bootstrap --email you@example.com --name "Your Name"
+```
+
+Create additional local user accounts (`RECORDS_USER_PASSWORD` overrides `--password`):
+
+```bash
+RECORDS_USER_PASSWORD="choose-a-strong-password" \
+  records user create --data-dir ./data --email alex@example.com --name "Alex"
 ```
 
 ## Configuration
@@ -74,11 +88,14 @@ Explicit CLI flags override environment variables:
 | `RECORDS_DB_PATH` | `<RECORDS_DATA_DIR>/records.db` | Override SQLite database file path |
 | `RECORDS_BLOBS_DIR` | `<RECORDS_DATA_DIR>/blobs` | Override immutable blob storage directory |
 | `RECORDS_LISTEN` | `:8080` | HTTP listen address (`serve`) |
+| `RECORDS_PORT` | `8080` | Loopback host port in Docker Compose |
+| `RECORDS_IMAGE_TAG` | `v0.1.0` | Image tag used by `docker-compose.ghcr.yml` |
 | `RECORDS_MAX_UPLOAD_MB` | `50` | Maximum attachment upload size (MiB) |
-| `RECORDS_COOKIE_SECURE` | `false` | Set `Secure` attribute on session/CSRF cookies |
+| `RECORDS_COOKIE_SECURE` | `false` (`true` in `docker-compose.ghcr.yml`) | Set `Secure` attribute on session/CSRF cookies |
 | `RECORDS_LEASE_MINUTES` | `10` | AI task lease duration in minutes |
 | `RECORDS_AGENT_TOKEN` | unset | Bearer token used by `records mcp` stdio mode |
 | `RECORDS_BOOTSTRAP_PASSWORD` | unset | Optional password input for `records bootstrap` |
+| `RECORDS_USER_PASSWORD` | unset | Optional password input for `records user create` |
 
 Inspect resolved settings (with secrets redacted):
 
@@ -86,11 +103,34 @@ Inspect resolved settings (with secrets redacted):
 records config --data-dir ./data
 ```
 
-## Connecting an External MCP Agent
+## Agent Skill & Connecting an External MCP Agent
+
+### Canonical Agent Skill (`skills/records/SKILL.md`)
+
+Records ships a canonical [Agent Skill (`skills/records/SKILL.md`)](skills/records/SKILL.md) and detailed workflow reference ([`skills/records/references/mcp-workflow.md`](skills/records/references/mcp-workflow.md)). External agents can also read `records://skill/SKILL.md` directly over MCP.
+
+Discover, export, or install the bundled skill from the `records` binary without silently modifying existing agent folders:
+
+```bash
+# Discover skill subcommands without side effects
+records skill
+
+# Print canonical SKILL.md to stdout without touching disk
+records skill export
+
+# Export complete skill bundle to <dir>/records
+records skill export --output ./exported-skills
+
+# Offline create-only install (defaults: --scope project --agent common -> .agents/skills/records)
+records skill install --scope project --agent gemini
+records skill install --scope user --agent antigravity
+```
+
+Supported `--scope`: `project` (default), `user`. Supported `--agent`: `common` (default), `gemini`, `antigravity`, `codex`, `claude`.
 
 ### 1. Create a Constrained Agent Token
 
-Issue a scoped Bearer token bound only to the required scopes and groups:
+Issue a revocable scoped Bearer token bound only to the required scopes and groups:
 
 ```bash
 records token create \
@@ -105,16 +145,26 @@ records token create \
 Available scopes: `cases:capture`, `cases:read`, `tasks:claim`, `proposals:write`, `context:read`, `attachments:read`, `attachments:preview_only`, `human:approve`.
 
 Privacy and scope boundaries are enforced identically in the shared service layer:
-- Cases marked `human_only` or unreleased `human_first` are invisible (`404` / omitted from queues, search, assets, notes, rules, and context) to agents.
+- Cases marked `human_only` or unreleased `human_first`, their linked inventory assets, and repayments linked to them are hidden (`404` / omitted from queues, search, ledger, and context) from agents.
+- Restricted-token group/uncategorized visibility is filtered before `LIMIT` and pagination cursors.
 - Nested groups do not inherit visibility or obligations from parents or children.
 - Tokens with `--allow-uncategorized=false` cannot access private Uncategorized cases, Personal items, or private vendors/notes/rules.
 
-### 2. Streamable HTTP MCP (`/mcp`)
+### 2. Streamable HTTP MCP (`/mcp`) & Gemini Client Configuration
 
-Point an MCP client at `http://127.0.0.1:8080/mcp` with header:
+Point an MCP-capable client (such as Gemini CLI via `~/.gemini/settings.json` or `.gemini/settings.json`) at your Records endpoint using HTTPS behind a reverse proxy or loopback HTTP, keeping the token in an environment variable rather than committed files:
 
-```text
-Authorization: Bearer <agent_token>
+```json
+{
+  "mcpServers": {
+    "records": {
+      "httpUrl": "http://127.0.0.1:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer ${RECORDS_AGENT_TOKEN}"
+      }
+    }
+  }
+}
 ```
 
 ### 3. Stdio MCP (`records mcp`)
@@ -123,45 +173,87 @@ Authorization: Bearer <agent_token>
 RECORDS_AGENT_TOKEN="<agent_token>" records mcp --data-dir ./data
 ```
 
-Stdio MCP writes strictly MCP protocol messages to `stdout` without polluting the stream.
+Stdio MCP writes strictly MCP protocol messages to `stdout`.
+
+### 4. Attachment Formats & >5 MiB Fallback
+
+- **Supported attachments**: JPEG, PNG, WebP, HEIC/HEIF photos, PDF, plain text / HTML / Markdown, and `.eml` emails (original evidence bytes are stored verbatim).
+- **MCP 5 MiB bound**: `records_read_attachment` inline reads are capped at **5 MiB**. For larger phone photographs or multi-page PDFs (up to `RECORDS_MAX_UPLOAD_MB`, default **50 MiB**), either read an attached smaller `preview` via MCP or fetch the exact original bytes over authenticated REST with the same Bearer token:
+
+```bash
+curl -fsSL \
+  -H "Authorization: Bearer ${RECORDS_AGENT_TOKEN}" \
+  "http://127.0.0.1:8080/api/v1/cases/${CASE_ID}/attachments/${ATTACHMENT_ID}/content" \
+  -o receipt-original.bin
+```
 
 ## Purchasing, Review, Allocation & Inventory Workflow
 
-1. **Capture**: Upload one or more original receipts/invoices/emails/text files (and optional previews) to Uncategorized or any group, choosing `normal`, `human_first`, or `human_only` processing mode.
-2. **Agent Claim & Proposal**: An authorized agent polls eligible `ai_tasks`, claims a task lease, reads case attachments/context/notes/rules, and submits an extraction + suggested scope + optional itemization/split/asset proposal against `base_revision_id`.
-3. **Human Review & Reprocessing**: Review side-by-side evidence and extracted fields, edit facts or add comments, click **Ask AI to redo** to re-queue with your feedback (`base_revision_id` prevents silent overwrites by stale proposals), or mark **Needs information**.
-4. **Optional Allocation & Discrepancy Handling**: Enable **Split this expense** when sharing costs inside a group; specify independent merchant funding payers and per-line or whole-expense allocations (`amount`, `percent`, or `shares`). Unresolved financial discrepancies block normal approval unless a human explicitly overrides with a recorded reason (excluding unresolved amounts from balances until corrected).
+1. **Capture**: Upload one or more original receipts/invoices/emails/text files (and optional previews) from mobile or desktop into Uncategorized or an authorized group (`normal`, `human_first`, or `human_only`).
+2. **Triage & AI Processing**:
+   - `normal` uploads without extraction enter initial AI processing (`ai_status: "queued"`), showing **"Awaiting initial AI processing."** (no duplicate queueing or premature redo prompt) and an explicit audited **"Approve & skip AI"** action if you choose to file immediately.
+   - `human_first` uploads stay concealed from AI until you choose **"Release to AI & next"** (or explicitly bypass with **"Approve & skip AI"**).
+   - `human_only` uploads are never exposed to AI tools and offer ordinary **"Approve & next"**.
+3. **Agent Proposal & Redo**: Authorized agents claim task leases, read evidence/context/notes/rules, submit proposals against `base_revision_id`, and only once an actual `ai_proposal` revision exists does the UI switch to ordinary **"Approve & next"** + **"Request AI redo"** (or post-filing **"Request AI enhancement"**).
+4. **Optional Allocation & Discrepancy Handling**: Enable **Split expense** inside a group to track separate merchant payers and per-line or whole-expense allocations (`amount`, `percent`, or `shares`). Unresolved financial discrepancies block normal approval unless explicitly overridden with an audited reason.
 5. **Inventory & Warranty**: Mark purchase lines (personal or shared, split or unsplit) with **Make asset**, independent owner, model/serial, and warranty terms; approval promotes marked lines once per `(case_id, line_id)`.
-6. **Repayments**: Record settlements in group ledgers as separate repayment events without mutating historical merchant payments.
+6. **Repayments**: Record settlements in group ledgers as separate repayment events without modifying historical merchant payments.
 
-## Backup, Restore & Upgrading
+## Docker Volume Backup, Restore & Upgrading
 
-### Backup
+### Backing Up a Named Docker Volume
 
-All state lives inside `RECORDS_DATA_DIR`:
-
-```bash
-# Consistent hot SQLite snapshot + immutable blobs directory
-sqlite3 ./data/records.db ".backup './backup-records.db'"
-tar -czf records-backup-$(date +%Y%m%d).tar.gz backup-records.db -C ./data blobs
-```
-
-### Restore
-
-Stop the running container/process, restore `records.db` and `blobs/` into the data directory, verify permissions (`uid 10001` in Docker), and start `records serve` (or `records migrate` first).
-
-### Upgrade Without Losing Data
-
-Embedded Goose migrations run automatically on startup (or explicitly via `records migrate --data-dir ./data`). Keep your `/data` Docker volume intact and recreate the container with the new image:
+Replace `<project>_records_data` with your Compose volume name (`docker volume ls`, e.g. `records_records_data`). Stopping the container ensures zero stale SQLite `-wal`/`-shm` files, or create a hot SQLite `.backup` first:
 
 ```bash
-docker compose build
-docker compose up -d
+# Stop the service briefly for a clean point-in-time archive of records.db + blobs/
+docker compose stop records
+docker run --rm \
+  -v records_records_data:/data:ro \
+  -v "$PWD/backups:/backup" \
+  alpine:3.21 \
+  sh -c 'tar -czf /backup/records-$(date +%Y%m%d-%H%M%S).tar.gz -C /data records.db blobs'
+docker compose start records
 ```
+
+### Restoring into a Fresh Isolated Docker Volume
+
+Restore into a brand-new volume (never copy stale `-wal` or `-shm` sidecar files alongside `records.db`):
+
+```bash
+docker volume create records_data_restored
+docker run --rm \
+  -v records_data_restored:/data \
+  -v "$PWD/backups:/backup:ro" \
+  alpine:3.21 \
+  sh -c 'rm -f /data/records.db-wal /data/records.db-shm && tar -xzf /backup/records-YYYYMMDD-HHMMSS.tar.gz -C /data && chown -R 10001:10001 /data'
+```
+
+You can then run `records migrate` against `/data` or start a container with `-v records_data_restored:/data`.
+
+### Upgrading Without Losing Data
+
+Embedded Goose migrations run automatically on `records serve` startup. Keep the `/data` volume mounted and recreate the container against the new source build or pinned GHCR tag:
+
+```bash
+# Local Compose:
+docker compose up -d --build
+
+# Pinned GHCR Compose:
+RECORDS_IMAGE_TAG=v0.1.1 docker compose -f docker-compose.ghcr.yml up -d
+```
+
+## Releases & First Tag Prerequisites
+
+Before making the repository public and cutting the first release tag (e.g. `v0.1.0`):
+
+1. Add an explicit `LICENSE` file approved by the repository owner.
+2. Confirm repository visibility and GitHub Actions package write permissions (`contents: write`, `packages: write` on tag builds).
+3. Run the release checklist (`go test -race ./...`, `node --test`, `go run ./cmd/records scenario verify`, `goreleaser check`), create an annotated or lightweight SemVer tag (`git tag v0.1.0 && git push origin v0.1.0`) or dispatch `ci.yml`, and allow the tag pipeline to publish `ghcr.io/arran4/records:v0.1.0` and `latest`.
 
 ## Local Development & Code Generation
 
-Requires **Go 1.25+** and **Node.js 20+** (for `node --test` JS helper checks). Optional code generation tools: `github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0` (invoked automatically via `go generate`) and `gosubc` (`arran4/go-subcommand`).
+Requires **Go 1.25+** and **Node.js 20+** (for `node --test` JS helper checks). Generation tools: `github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0` (invoked via `go generate`) and `gosubc` (`arran4/go-subcommand`).
 
 ```bash
 # Regenerate SQLC typed queries from Goose migrations + internal/db/queries/*.sql
@@ -181,4 +273,4 @@ node --test internal/web/static/helpers.test.mjs
 ## API Contract & Current Limitations
 
 - **Authoritative OpenAPI 3.1.0 contract**: [`docs/openapi.yaml`](docs/openapi.yaml) (also served live at `/openapi.yaml`).
-- **Deferred / out of scope**: Native/Flutter client, server-side LLM calls, automated email inbox polling, bank statement import/reconciliation, Splitwise history migration, portable `.tar` case exchange/federation, and release packaging automation.
+- **Deferred / out of scope**: Native/Flutter client, server-side LLM calls, automated email inbox polling, bank statement import/reconciliation, Splitwise history migration, portable `.tar` case exchange/federation, and native OS/pull-packager distribution.

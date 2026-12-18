@@ -1,0 +1,28 @@
+# Local runtime data & SQLite files
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# Local backups & archives
+backups/
+*.tar.gz
+*.tgz
+*.bak
+
+# Local secrets & environment overrides
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Build, release, and temporary artifacts
+dist/
+/records
+/tmp-*
+.playwright-cli/
+.DS_Store

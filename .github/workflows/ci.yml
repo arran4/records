@@ -1,0 +1,328 @@
+# Generated using:
+# https://arran4.github.io/blog/post/2026/043-canonical-github-actions-ci-cd-super-reference/
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize]
+  schedule:
+    - cron: '0 19 1 * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        required: true
+        default: build
+        options:
+          - build
+          - release-major
+          - release-minor
+          - release-patch
+          - release-rc
+          - publish-tag
+      release_version_override:
+        description: Optional explicit tag/version override (e.g., v0.1.0)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  route:
+    name: Route Event
+    runs-on: ubuntu-latest
+    outputs:
+      validation: ${{ steps.route.outputs.validation }}
+      build: ${{ steps.route.outputs.build }}
+      snapshot: ${{ steps.route.outputs.snapshot }}
+      release: ${{ steps.route.outputs.release }}
+      publisher: ${{ steps.route.outputs.publisher }}
+    steps:
+      - id: route
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          FULL_REF: ${{ github.ref }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+
+          validation=false
+          build=false
+          snapshot=false
+          release=false
+          publisher=false
+
+          case "$EVENT_NAME" in
+            pull_request)
+              validation=true
+              build=true
+              snapshot=true
+              ;;
+            push)
+              validation=true
+              build=true
+              if [[ "$REF_TYPE" == "tag" ]]; then
+                if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+                  echo "Invalid release tag: $REF_NAME" >&2
+                  exit 1
+                fi
+                publisher=true
+              elif [[ "$GITHUB_REPOSITORY_OWNER" == "arran4" ]]; then
+                snapshot=true
+              fi
+              ;;
+            schedule)
+              validation=true
+              build=true
+              snapshot=true
+              ;;
+            workflow_dispatch)
+              case "$INPUT_MODE" in
+                build)
+                  validation=true
+                  build=true
+                  snapshot=true
+                  ;;
+                release-major|release-minor|release-patch|release-rc)
+                  [[ "$FULL_REF" == "refs/heads/main" ]] || { echo "Release preparation must run on main" >&2; exit 1; }
+                  validation=true
+                  build=true
+                  snapshot=true
+                  release=true
+                  ;;
+                publish-tag)
+                  [[ "$REF_TYPE" == "tag" && "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]] || {
+                    echo "publish-tag requires a valid v* tag ref; got $FULL_REF" >&2
+                    exit 1
+                  }
+                  validation=true
+                  build=true
+                  publisher=true
+                  ;;
+                *)
+                  echo "Unsupported workflow_dispatch mode: $INPUT_MODE" >&2
+                  exit 1
+                  ;;
+              esac
+              ;;
+            *)
+              echo "Unsupported event: $EVENT_NAME" >&2
+              exit 1
+              ;;
+          esac
+
+          echo "validation=$validation" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "snapshot=$snapshot" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "publisher=$publisher" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify Code, Generation, Tests & Contract
+    needs: [route]
+    if: ${{ needs.route.outputs.validation == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Verify go.mod and go.sum hygiene
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+      - name: Check Go formatting
+        run: |
+          files=$(git ls-files -z '*.go' | xargs -0 -r gofmt -l)
+          if [[ -n "$files" ]]; then
+            printf '%s\n' "$files"
+            exit 1
+          fi
+      - name: Verify deterministic SQLC generation
+        run: |
+          go generate ./...
+          git diff --exit-code -- internal/db/sqlc/
+      - name: Validate and verify go-subcommand CLI generation
+        run: |
+          go run github.com/arran4/go-subcommand/cmd/gosubc@v0.0.36 validate --dir .
+          go run github.com/arran4/go-subcommand/cmd/gosubc@v0.0.36 generate --dir .
+          git diff --exit-code -- cmd/ ':!cmd/records/main.go'
+      - name: Run go vet
+        run: go vet ./...
+      - name: Run Go tests (non-race and race)
+        run: |
+          go test -count=1 ./...
+          go test -count=1 -race ./...
+      - name: Run JavaScript helper tests
+        run: node --test internal/web/static/helpers.test.mjs
+      - name: Run executable scenario verification
+        run: go run ./cmd/records scenario verify
+      - name: Check GoReleaser configuration
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: check
+
+  docker-smoke:
+    name: Docker & Release Snapshot Smoke
+    needs: [route, verify]
+    if: ${{ needs.route.outputs.build == 'true' && needs.verify.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build local runtime image and verify scenario
+        run: |
+          docker build -t records:ci-smoke .
+          docker run --rm records:ci-smoke scenario verify
+      - name: Smoke test container startup and health endpoint
+        run: |
+          cid=$(docker run -d -p 127.0.0.1:18089:8080 records:ci-smoke)
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18089/healthz >/dev/null; then
+              exit 0
+            fi
+            sleep 0.5
+          done
+          docker logs "$cid"
+          exit 1
+      - name: Non-publishing GoReleaser snapshot build
+        if: ${{ needs.route.outputs.snapshot == 'true' }}
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: release --snapshot --clean --skip=docker
+
+  release-ready:
+    name: Release Quality Gates Passed
+    needs: [route, verify, docker-smoke]
+    if: ${{ always() && (needs.route.outputs.release == 'true' || needs.route.outputs.publisher == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require release gates
+        env:
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          DOCKER_RESULT: ${{ needs.docker-smoke.result }}
+        run: |
+          set -euo pipefail
+          [[ "$VERIFY_RESULT" == "success" ]]
+          [[ "$DOCKER_RESULT" == "success" ]]
+
+  prepare-release-tag:
+    name: Prepare Release Tag
+    needs: [route, release-ready]
+    if: ${{ needs.route.outputs.release == 'true' && needs.release-ready.result == 'success' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-release-preparation
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install git-tag-inc
+        run: go install github.com/arran4/git-tag-inc/cmd/git-tag-inc@v1.0.0
+      - name: Verify authoritative main commit and tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MODE: ${{ inputs.mode }}
+          RELEASE_VERSION_OVERRIDE: ${{ inputs.release_version_override }}
+        run: |
+          set -euo pipefail
+          export PATH="$(go env GOPATH)/bin:$PATH"
+
+          git fetch origin main --tags
+          ORIGIN_SHA="$(git rev-parse origin/main)"
+          if [[ "$ORIGIN_SHA" != "$GITHUB_SHA" ]]; then
+            echo "origin/main ($ORIGIN_SHA) != GITHUB_SHA ($GITHUB_SHA)" >&2
+            exit 1
+          fi
+
+          if [[ -n "$RELEASE_VERSION_OVERRIDE" ]]; then
+            TAG="v${RELEASE_VERSION_OVERRIDE#v}"
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]
+          else
+            case "$RELEASE_MODE" in
+              release-major) args=(--print-version-only major) ;;
+              release-minor) args=(--print-version-only minor) ;;
+              release-patch) args=(--print-version-only patch) ;;
+              release-rc)    args=(--print-version-only patch rc) ;;
+              *) echo "Unsupported release mode: $RELEASE_MODE" >&2; exit 1 ;;
+            esac
+            TAG="$(git-tag-inc "${args[@]}")"
+          fi
+
+          REMOTE_SHA="$(git ls-remote --tags origin "refs/tags/$TAG^{}" | awk '{print $1}' || true)"
+          [[ -n "$REMOTE_SHA" ]] || REMOTE_SHA="$(git ls-remote --tags origin "refs/tags/$TAG" | awk '{print $1}' || true)"
+          if [[ -n "$REMOTE_SHA" ]]; then
+            [[ "$REMOTE_SHA" == "$GITHUB_SHA" ]] || { echo "Tag $TAG already points elsewhere" >&2; exit 1; }
+          else
+            git tag "$TAG"
+            git push origin "$TAG"
+          fi
+          gh workflow run ci.yml --ref "$TAG" -f mode=publish-tag
+
+  publisher:
+    name: Publish With GoReleaser
+    needs: [route, release-ready]
+    if: ${{ needs.route.outputs.publisher == 'true' && needs.release-ready.result == 'success' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-publish-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

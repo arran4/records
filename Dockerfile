@@ -1,21 +1,11 @@
-FROM golang:1.25-alpine AS builder
+# syntax=docker/dockerfile:1
 
-WORKDIR /src
-COPY go.mod go.sum ./
-RUN go mod download
-
-COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/records ./cmd/records
-
-FROM alpine:3.21
-
+FROM alpine:3.21 AS runtime-base
 RUN apk add --no-cache ca-certificates wget \
     && addgroup -g 10001 -S records \
     && adduser -u 10001 -S -G records -H -s /sbin/nologin records \
     && mkdir -p /data \
     && chown -R records:records /data
-
-COPY --from=builder /out/records /usr/local/bin/records
 
 ENV RECORDS_DATA_DIR=/data \
     RECORDS_LISTEN=:8080
@@ -30,3 +20,20 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
 
 ENTRYPOINT ["/usr/local/bin/records"]
 CMD ["serve"]
+
+# Stage used by GoReleaser dockers_v2 (pre-built multi-arch binaries in build context)
+FROM runtime-base AS goreleaser
+ARG TARGETPLATFORM
+COPY --chmod=755 $TARGETPLATFORM/records /usr/local/bin/records
+
+# Source builder for local Docker and Compose builds
+FROM golang:1.25-alpine AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/records ./cmd/records
+
+# Default target for local `docker build` and `docker compose up --build`
+FROM runtime-base AS local
+COPY --from=builder --chmod=755 /out/records /usr/local/bin/records
