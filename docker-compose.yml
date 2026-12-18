@@ -1,0 +1,17 @@
+services:
+  records:
+    build: .
+    image: records:local
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      RECORDS_DATA_DIR: /data
+      RECORDS_LISTEN: ":8080"
+      RECORDS_MAX_UPLOAD_MB: "50"
+      RECORDS_COOKIE_SECURE: "false"
+    volumes:
+      - records_data:/data
+    restart: unless-stopped
+
+volumes:
+  records_data:

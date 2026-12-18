@@ -1,0 +1,25 @@
+Scenario 01: Private capture, explicit group capture, cross-account isolation,
+nested non-inheriting groups, and viewer-relative unnamed group names.
+
+-- receipt_private.txt --
+PRIVATE RECEIPT: Secret Pharmacy 19.95 AUD
+
+-- receipt_shared.txt --
+WOOLWORTHS CROYDON 42.00 AUD
+
+-- note_private.txt --
+Private note: do not share medical receipts.
+
+-- specs.json --
+{
+  "alice_email": "alice@example.test",
+  "alice_name": "Alice",
+  "alex_email": "alex@example.test",
+  "alex_name": "Alex",
+  "alana_email": "alana@example.test",
+  "alana_name": "Alana",
+  "outsider_email": "eve@example.test",
+  "outsider_name": "Eve",
+  "private_vendor_name": "Secret Pharmacy",
+  "private_vendor_alias": "SecPharm SecretAlias"
+}

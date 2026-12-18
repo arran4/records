@@ -1,0 +1,40 @@
+Scenario 03: Unsplit Bunnings Ringwood receipt with PDF and warranty email,
+itemized line marked as Make asset with independent owner & warranty before approval,
+exact-once asset creation across approval and post-approval correction, and inventory search.
+
+-- bunnings_receipt.pdf --
+%PDF-1.4
+% Synthetic Bunnings Ringwood Receipt INV-8827 Total 249.00 AUD
+
+-- warranty_email.eml --
+From: warranties@example.invalid
+Subject: Cordless Drill Kit 5 Year Warranty Confirmation
+Date: Sun, 13 Dec 2026 10:00:00 +1100
+
+Serial: DRILL-9921-XYZ
+Model: Brushless 18V Kit
+Warranty Until: 2031-12-13
+
+-- facts.json --
+{
+  "document_kind": "receipt",
+  "vendor_name": "Bunnings",
+  "vendor_location_name": "Ringwood",
+  "record_date": "2026-12-13",
+  "payment_date": "2026-12-13",
+  "currency": "AUD",
+  "total_minor": 24900,
+  "payment_status": "paid",
+  "reference": "INV-8827",
+  "labels": ["Tools", "Warranty"],
+  "lines": [
+    {
+      "id": "drill-line-1",
+      "description": "Cordless drill kit",
+      "quantity": "1",
+      "sku": "BDK-18V",
+      "line_total_minor": 24900
+    }
+  ],
+  "split_enabled": false
+}

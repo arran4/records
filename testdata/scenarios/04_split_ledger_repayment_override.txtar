@@ -1,0 +1,47 @@
+Scenario 04: Canonical AUD 86.40 split (You 60.00 + Alex 26.40; allocated You 53.30 + Alex 33.10),
+Alex owes You 6.70, separate 6.70 repayment returns net 0 without modifying funding,
+deterministic rounding, discrepancy override exclusion from ledger, and post-approval correction.
+
+-- receipt.jpg --
+SYNTHETIC JPEG HEADER WOOLWORTHS CROYDON TXN-018261 86.40 AUD
+
+-- order_confirmation.pdf --
+%PDF-1.4
+% Synthetic Woolworths Croydon Order Confirmation 86.40 AUD
+
+-- woolworths_8640.json --
+{
+  "document_kind": "receipt",
+  "vendor_name": "Woolies",
+  "vendor_location_name": "Croydon",
+  "record_date": "2026-12-14",
+  "payment_date": "2026-12-14",
+  "currency": "AUD",
+  "total_minor": 8640,
+  "payment_status": "paid",
+  "reference": "TXN-018261",
+  "labels": ["Groceries", "Shared expense"],
+  "split_enabled": true,
+  "lines": [
+    {
+      "id": "l1",
+      "description": "Chicken breast",
+      "line_total_minor": 2450
+    },
+    {
+      "id": "l2",
+      "description": "Fresh produce",
+      "line_total_minor": 1820
+    },
+    {
+      "id": "l3",
+      "description": "Household supplies",
+      "line_total_minor": 2350
+    },
+    {
+      "id": "l4",
+      "description": "Personal toiletries",
+      "line_total_minor": 2020
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+Scenario 02: AI queue isolation (human_only, human_first), task lease,
+proposal submission, human edits + redo with comment, stale revision 409,
+resubmission without clobbering human edits, and filed enhancement reject.
+
+-- invoice.pdf --
+%PDF-1.4
+% Synthetic Officeworks Chadstone Invoice INV-1001 289.00 AUD
+
+-- proposal_v1.json --
+{
+  "model": "external-vision-v1",
+  "facts": {
+    "document_kind": "invoice",
+    "vendor_name": "Officeworks",
+    "vendor_location_name": "Chadstone",
+    "record_date": "2026-12-10",
+    "currency": "AUD",
+    "total_minor": 28900,
+    "payment_status": "paid",
+    "reference": "INV-1001",
+    "labels": ["Equipment", "Warranty"],
+    "lines": [
+      {
+        "id": "line-monitor",
+        "description": "27-inch Display",
+        "quantity": "1",
+        "line_total_minor": 28900
+      }
+    ],
+    "funding": [
+      {
+        "payer": { "kind": "unknown" },
+        "amount_minor": 28900,
+        "provenance": "inferred"
+      }
+    ],
+    "split_enabled": false
+  },
+  "questions": ["Please confirm whether warranty is 36 months."],
+  "comment": "Extracted invoice details; payer inferred as unknown."
+}
+
+-- proposal_v2.json --
+{
+  "model": "external-vision-v1",
+  "facts": {
+    "document_kind": "invoice",
+    "vendor_name": "Officeworks",
+    "vendor_location_name": "Chadstone",
+    "record_date": "2026-12-10",
+    "currency": "AUD",
+    "total_minor": 28900,
+    "payment_status": "paid",
+    "reference": "INV-1001-CORRECTED",
+    "labels": ["Equipment", "Warranty", "Office"],
+    "lines": [
+      {
+        "id": "line-monitor",
+        "description": "27-inch Display",
+        "quantity": "1",
+        "line_total_minor": 28900
+      }
+    ],
+    "funding": [
+      {
+        "payer": { "kind": "unknown" },
+        "amount_minor": 28900,
+        "provenance": "explicit"
+      }
+    ],
+    "split_enabled": false
+  },
+  "comment": "Updated reference and added Office label per human redo comment."
+}
