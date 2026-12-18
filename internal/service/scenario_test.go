@@ -743,3 +743,92 @@ func TestScenario04_SplitLedgerRepaymentAndOverride(t *testing.T) {
 	_ = io.EOF
 	_ = ptrBool
 }
+
+// Exercise the queue action used by Save draft & next against real storage.
+// An unchanged draft must not disturb a worker; editing a draft must not
+// leave the task's base revision stale.
+func TestSaveDraftAndNextPreservesInitialAIWork(t *testing.T) {
+	ctx := context.Background()
+	files := loadTxtar(t, "02_ai_queue_and_redo.txtar")
+	svc := newTestService(t)
+
+	acc, err := svc.Bootstrap(ctx, service.BootstrapInput{
+		Email: "review@example.test", DisplayName: "Owner", Password: "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	human := humanActor(acc)
+	raw, _, err := svc.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{Name: "test-agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := svc.AuthenticateBearerToken(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases, err := svc.CaptureCases(ctx, human, service.CaptureCaseInput{
+		ProcessingMode: domain.ModeNormal,
+		Files: []service.CaptureFileInput{
+			{Filename: "invoice.pdf", Reader: bytes.NewReader(files["invoice.pdf"])},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cases[0]
+	if c.PendingAITask == nil {
+		t.Fatal("normal capture should already have an initial AI task")
+	}
+	taskID := c.PendingAITask.ID
+
+	unchanged, err := svc.QueueAI(ctx, human, c.ID, service.RevisionActionInput{BaseRevisionID: c.RevisionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.RevisionID != c.RevisionID || unchanged.PendingAITask == nil || unchanged.PendingAITask.ID != taskID {
+		t.Fatal("unchanged draft unexpectedly replaced the initial revision or task")
+	}
+
+	claimed, err := svc.ClaimAITask(ctx, agent, taskID, service.ClaimAITaskInput{BaseRevisionID: c.RevisionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stillLeased, err := svc.QueueAI(ctx, human, c.ID, service.RevisionActionInput{BaseRevisionID: c.RevisionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stillLeased.PendingAITask == nil || stillLeased.PendingAITask.ID != taskID ||
+		stillLeased.PendingAITask.LeaseID != claimed.Task.LeaseID {
+		t.Fatal("unchanged draft unexpectedly replaced the active worker's lease")
+	}
+
+	facts := stillLeased.Facts
+	facts.Reference = "Human-supplied invoice reference"
+	edited, err := svc.QueueAI(ctx, human, c.ID, service.RevisionActionInput{
+		BaseRevisionID: stillLeased.RevisionID,
+		Facts:          &facts,
+		Comment:        "Please confirm the reference",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edited.RevisionID == c.RevisionID || edited.Facts.Reference != facts.Reference {
+		t.Fatal("edited draft was not saved")
+	}
+	if edited.PendingAITask == nil || edited.PendingAITask.ID == taskID ||
+		edited.PendingAITask.BaseRevisionID != edited.RevisionID ||
+		edited.PendingAITask.Kind != "triage" || edited.PendingAITask.State != "queued" {
+		t.Fatalf("expected a fresh initial task against edited revision, got %+v", edited.PendingAITask)
+	}
+	tasks, err := svc.ListAITasks(ctx, agent, service.ListAITasksFilter{View: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 || tasks[0].Task.ID != edited.PendingAITask.ID {
+		t.Fatalf("expected exactly one eligible task for edited draft, got %+v", tasks)
+	}
+	if _, err := svc.ClaimAITask(ctx, agent, edited.PendingAITask.ID, service.ClaimAITaskInput{BaseRevisionID: edited.RevisionID}); err != nil {
+		t.Fatalf("task for the edited draft is not claimable: %v", err)
+	}
+}
