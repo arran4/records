@@ -59,6 +59,11 @@ func (s *Service) GetGroupLedger(ctx context.Context, actor *domain.Actor, group
 		return b
 	}
 
+	extraWhere := ""
+	if actor.Kind == domain.ActorAgent {
+		extraWhere = ` AND ` + agentCaseEligibilitySQL
+	}
+
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT c.id, c.vendor_name, c.record_date, c.currency, c.total_minor, c.financial_unresolved, c.discrepancy_summary_json,
 		       r.facts_json, r.validation_json
@@ -68,7 +73,7 @@ func (s *Service) GetGroupLedger(ctx context.Context, actor *domain.Actor, group
 		  AND c.group_id = ?
 		  AND c.approved_revision_id IS NOT NULL
 		  AND c.approval_state IN ('approved', 'approved_with_discrepancy')
-		  AND c.split_enabled = 1
+		  AND c.split_enabled = 1`+extraWhere+`
 		ORDER BY c.record_date ASC, c.created_at ASC
 	`, groupID)
 	if err != nil {

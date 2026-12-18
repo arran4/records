@@ -450,6 +450,10 @@ func (s *Service) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 		return nil, domain.ValidationError("invalid_view", fmt.Sprintf("invalid view %q", f.View), nil)
 	}
 
+	if actor.Kind == domain.ActorAgent {
+		scopeWhere = `(` + scopeWhere + `) AND ` + agentCaseEligibilitySQL
+	}
+
 	// Compute independent, non-mutually-exclusive queue counts for the active view.
 	counts, err := s.computeQueueCounts(ctx, actor, f.View, scopeWhere, scopeArgs)
 	if err != nil {

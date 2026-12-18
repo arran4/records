@@ -294,18 +294,18 @@ func TestScenario02_AIQueueRedoAndStaleConflict(t *testing.T) {
 		t.Fatalf("expected 0 eligible AI tasks for human_only/unreleased human_first, got %d", len(tasks))
 	}
 
-	// Direct proposal against human_only must fail with Forbidden.
+	// Direct proposal against human_only or unreleased human_first must conceal existence (ErrNotFound).
 	var prop1 service.SubmitProposalInput
 	if err := json.Unmarshal(files["proposal_v1.json"], &prop1); err != nil {
 		t.Fatal(err)
 	}
 	prop1.BaseRevisionID = hoCase.RevisionID
-	if _, err := svc.SubmitProposal(ctx, agent, hoCase.ID, prop1); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden on human_only SubmitProposal, got %v", err)
+	if _, err := svc.SubmitProposal(ctx, agent, hoCase.ID, prop1); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound on human_only SubmitProposal, got %v", err)
 	}
 	prop1.BaseRevisionID = hfCase.RevisionID
-	if _, err := svc.SubmitProposal(ctx, agent, hfCase.ID, prop1); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("expected ErrForbidden on unreleased human_first SubmitProposal, got %v", err)
+	if _, err := svc.SubmitProposal(ctx, agent, hfCase.ID, prop1); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound on unreleased human_first SubmitProposal, got %v", err)
 	}
 
 	// Release human_first to AI -> now appears in AI queue!

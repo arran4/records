@@ -150,16 +150,31 @@ func requireScopeAccess(ctx context.Context, q queryable, actor *domain.Actor, s
 	}
 }
 
+const agentCaseEligibilitySQL = `(c.processing_mode = 'normal' OR (c.processing_mode = 'human_first' AND c.ai_released = 1))`
+
+func isCaseAgentEligible(mode domain.ProcessingMode, aiReleased bool) bool {
+	switch mode {
+	case domain.ModeNormal:
+		return true
+	case domain.ModeHumanFirst:
+		return aiReleased
+	default:
+		// human_only and any unknown mode are never exposed to agents.
+		return false
+	}
+}
+
 func requireCaseVisible(ctx context.Context, q queryable, actor *domain.Actor, caseID string) (ownerAccountID string, scope domain.Scope, err error) {
 	if actor == nil {
 		return "", domain.Scope{}, domain.UnauthorizedError("authentication required")
 	}
-	var scopeKind string
+	var scopeKind, processingMode string
 	var groupID sql.NullString
+	var aiReleased int
 	err = q.QueryRowContext(ctx, `
-		SELECT owner_account_id, scope_kind, group_id
+		SELECT owner_account_id, scope_kind, group_id, processing_mode, ai_released
 		FROM cases WHERE id = ?
-	`, caseID).Scan(&ownerAccountID, &scopeKind, &groupID)
+	`, caseID).Scan(&ownerAccountID, &scopeKind, &groupID, &processingMode, &aiReleased)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", domain.Scope{}, domain.NotFoundError("case not found")
 	}
@@ -172,9 +187,11 @@ func requireCaseVisible(ctx context.Context, q queryable, actor *domain.Actor, c
 		if ownerAccountID != actor.AccountID || !actor.CanAccessUncategorized() {
 			return "", domain.Scope{}, domain.NotFoundError("case not found")
 		}
-		return ownerAccountID, scope, nil
+	} else if err := requireGroupAccess(ctx, q, actor, scope.GroupID); err != nil {
+		return "", domain.Scope{}, domain.NotFoundError("case not found")
 	}
-	if err := requireGroupAccess(ctx, q, actor, scope.GroupID); err != nil {
+
+	if actor.Kind == domain.ActorAgent && !isCaseAgentEligible(domain.ProcessingMode(processingMode), aiReleased != 0) {
 		return "", domain.Scope{}, domain.NotFoundError("case not found")
 	}
 	return ownerAccountID, scope, nil

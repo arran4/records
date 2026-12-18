@@ -238,20 +238,32 @@ func TestMCPStreamableHTTPFullLoop(t *testing.T) {
 		t.Fatalf("expected 1 asset via MCP, got %v", assetsOut)
 	}
 
-	// 9. Submitting proposal on human_only case returns tool error.
-	hoRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "records_submit_proposal",
-		Arguments: map[string]any{
+	// 9. Verify human_only case cannot be searched, read, or proposed via MCP.
+	searchOut := callToolJSON(t, session, "records_search_cases", map[string]any{"view": "all"})
+	for _, item := range searchOut["items"].([]any) {
+		if item.(map[string]any)["id"] == hoCase.ID {
+			t.Fatal("MCP records_search_cases leaked human_only case")
+		}
+	}
+	for _, check := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"records_get_case", map[string]any{"case_id": hoCase.ID}},
+		{"records_get_context", map[string]any{"case_id": hoCase.ID}},
+		{"records_submit_proposal", map[string]any{
 			"case_id":          hoCase.ID,
 			"base_revision_id": hoCase.RevisionID,
 			"facts":            map[string]any{"document_kind": "document"},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !hoRes.IsError {
-		t.Fatal("expected tool error when MCP agent targets human_only case")
+		}},
+	} {
+		hoRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: check.tool, Arguments: check.args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hoRes.IsError {
+			t.Fatalf("expected tool error when MCP agent calls %s on human_only case", check.tool)
+		}
 	}
 }
 

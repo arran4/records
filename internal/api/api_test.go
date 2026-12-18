@@ -245,7 +245,44 @@ func TestAPIAuthCSRFTokensUploadAndSecurityHeaders(t *testing.T) {
 		t.Fatalf("expected 409 idempotency payload mismatch, got %d", resp3.StatusCode)
 	}
 
-	// 7. Revoke agent token -> subsequent requests fail 401.
+	// 7. Create human_only & unreleased human_first cases via human session, verify agent Bearer gets 404 & hidden counts.
+	resp, fullTokOut := doJSON(t, humanClient, "POST", ts.URL+"/api/v1/tokens", csrf, "", "", map[string]any{
+		"name":   "full-read-agent",
+		"scopes": service.AllAgentScopes(),
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create full agent token status = %d", resp.StatusCode)
+	}
+	fullAgentToken := fullTokOut["token"].(string)
+
+	resp, hoCreated := doJSON(t, humanClient, "POST", ts.URL+"/api/v1/cases", csrf, "", "", map[string]any{
+		"processing_mode": "human_only",
+		"capture_note":    "REST secret human_only",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create human_only status = %d", resp.StatusCode)
+	}
+	hoID := hoCreated["id"].(string)
+
+	resp, listOut := doJSON(t, bareClient, "GET", ts.URL+"/api/v1/cases?view=all", "", fullAgentToken, "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("agent list cases status = %d", resp.StatusCode)
+	}
+	for _, it := range listOut["items"].([]any) {
+		if it.(map[string]any)["id"] == hoID {
+			t.Fatal("agent REST list leaked human_only case")
+		}
+	}
+	resp, _ = doJSON(t, bareClient, "GET", ts.URL+"/api/v1/cases/"+hoID, "", fullAgentToken, "", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for agent GET human_only case, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, bareClient, "GET", ts.URL+"/api/v1/cases/"+hoID+"/history", "", fullAgentToken, "", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for agent GET human_only history, got %d", resp.StatusCode)
+	}
+
+	// 8. Revoke agent token -> subsequent requests fail 401.
 	resp, _ = doJSON(t, humanClient, "DELETE", ts.URL+"/api/v1/tokens/"+tokenID, csrf, "", "", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("revoke status = %d", resp.StatusCode)

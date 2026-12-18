@@ -57,6 +57,9 @@ func (s *Service) ListAssets(ctx context.Context, actor *domain.Actor, f ListAss
 	}
 
 	where := []string{scopeWhere}
+	if actor.Kind == domain.ActorAgent {
+		where = append(where, `(a.case_id IS NULL OR EXISTS (SELECT 1 FROM cases c WHERE c.id = a.case_id AND `+agentCaseEligibilitySQL+`))`)
+	}
 	if f.VendorID != "" {
 		where = append(where, `a.vendor_id = ?`)
 		args = append(args, f.VendorID)

@@ -46,8 +46,7 @@ func (s *Service) ListAITasks(ctx context.Context, actor *domain.Actor, f ListAI
 		FROM ai_tasks t
 		JOIN cases c ON c.id = t.case_id
 		WHERE (t.state = 'queued' OR (t.state = 'leased' AND t.lease_expires_at < ?))
-		  AND c.processing_mode != 'human_only'
-		  AND (c.processing_mode = 'normal' OR c.ai_released = 1)
+		  AND `+agentCaseEligibilitySQL+`
 		  AND c.approval_state != 'archived'
 		ORDER BY t.created_at ASC
 		LIMIT 200
