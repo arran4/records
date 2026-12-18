@@ -122,6 +122,18 @@ export function upsertAllocationList(allocs, partyKey, method, value, lineId = n
   return next;
 }
 
+// A queue request includes only changed facts. With no changes or feedback, QueueAI
+// keeps the existing initial task (including a worker's current lease).
+export function buildAIQueueRequest(c, draftFacts, comment = '') {
+  const request = { base_revision_id: c.revision_id };
+  if (draftFacts != null && JSON.stringify(draftFacts) !== JSON.stringify(c.facts)) {
+    request.facts = draftFacts;
+  }
+  const feedback = comment.trim();
+  if (feedback) request.comment = feedback;
+  return request;
+}
+
 export function deriveReviewActions(c) {
   if (!c) {
     return {
@@ -196,7 +208,7 @@ export function deriveReviewActions(c) {
           : 'Awaiting initial AI processing.';
       return {
         statusBanner: waitMsg,
-        primaryAction: null,
+        primaryAction: { id: 'saveDraftNextBtn', label: 'Save draft & next', kind: 'save_draft_next' },
         secondaryActions: [{ id: 'approveSkipAIBtn', label: 'Approve & skip AI', kind: 'approve_skip_ai' }],
         showOverride: hasDiscrepancies,
         requiresSkipAIOnApprove: true,
