@@ -158,13 +158,16 @@ jobs:
           fi
       - name: Verify deterministic SQLC generation
         run: |
-          go generate ./...
+          go generate ./internal/db/...
           git diff --exit-code -- internal/db/sqlc/
       - name: Validate and verify go-subcommand CLI generation
+        env:
+          GOTOOLCHAIN: auto
         run: |
           go run github.com/arran4/go-subcommand/cmd/gosubc@v0.0.36 validate --dir .
           go run github.com/arran4/go-subcommand/cmd/gosubc@v0.0.36 generate --dir .
           git diff --exit-code -- cmd/ ':!cmd/records/main.go'
+          git checkout -- cmd/records/main.go
       - name: Run go vet
         run: go vet ./...
       - name: Run Go tests (non-race and race)
@@ -253,7 +256,9 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Install git-tag-inc
-        run: go install github.com/arran4/git-tag-inc/cmd/git-tag-inc@v1.0.0
+        env:
+          GOTOOLCHAIN: auto
+        run: go install github.com/arran4/git-tag-inc/cmd/git-tag-inc@v1.3.10
       - name: Verify authoritative main commit and tag
         env:
           GH_TOKEN: ${{ github.token }}
