@@ -67,8 +67,27 @@ go build -o ./records ./cmd/records
 ./records user create --data-dir ./data --email alex@example.com --name "Alex"
 ./records token create --data-dir ./data --email you@example.com --name "my-agent"
 ./records mcp --data-dir ./data --token "$RECORDS_AGENT_TOKEN"
+./records scenario serve --listen 127.0.0.1:8080   # Interactive disposable dogfood server
+./records scenario verify                           # Run txtar scenario assertions and exit
 ./records config --data-dir ./data   # Prints effective config with secrets redacted
 ```
+
+---
+
+## Interactive Dogfood Scenario Server
+
+To explore the real web UI, REST API, and Streamable HTTP MCP interface immediately without touching a real data directory:
+
+```bash
+go run ./cmd/records scenario serve --listen 127.0.0.1:8080
+```
+
+You can also pass a custom `.txtar` fixture (`records scenario serve path/to/scenario.txtar`).
+
+- **Safety**: `scenario serve` always creates a fresh disposable temp directory (deleted on exit), never touches `./data` or `/data`, and refuses non-loopback bind addresses.
+- **Seeded fixture (`testdata/scenarios/dogfood.txtar`)**: includes users (`you@dogfood.local`, `alex@dogfood.local`, `alana@dogfood.local`, outsider `eve@dogfood.local`, password `dogfood-pass-123`), `Personal`, `Household`, nested `Dinner · 14 Dec`, `Small business` → `Office`, unnamed `With Alex` / `With Alex and Alana`, `Woolworths` (`Croydon`, `Wheeler's Hill`), `Bunnings` (`Ringwood`), `Officeworks` (`Chadstone`), unsplit Bunnings + warranty asset proposal, shared Woolworths AUD 86.40 split proposal, `human_only` and unreleased `human_first` cases, `needs_information` case, discrepant split case, and context notes/rules.
+- **Inspecting via browser & MCP**: open `http://127.0.0.1:8080/` and sign in as `you@dogfood.local` / `dogfood-pass-123`, or point an MCP client at `http://127.0.0.1:8080/mcp` using the disposable `Authorization: Bearer ...` header printed at startup.
+- **Non-interactive verification**: `records scenario verify [file.txtar]` executes the scenario and asserts states, viewer-relative group names, balances, asset counts, and agent/user isolation.
 
 ### Configuration Environment Variables
 
@@ -94,6 +113,8 @@ Create an independently revocable, scope-bound Bearer token in **Settings & MCP 
 ```
 
 Tokens support fine-grained scopes (`context:read`, `cases:read`, `cases:capture`, `attachments:read`, `attachments:preview_only`, `tasks:claim`, `proposals:write`, `assets:read`, optional `human:approve`), optional `allowed_group_ids`, and `allow_uncategorized` toggle. Discrepancy overrides always require an interactive human session.
+
+**Privacy Isolation**: Cases marked `human_only` or unreleased `human_first` are strictly concealed from all agent tokens across search/counts, direct case reads, attachments/previews, history/revisions, case-specific context, linked inventory assets, group ledger queries, and mutations (including tokens granted `human:approve`). `human_first` cases become visible to agents only after explicit human release (`QueueAI`).
 
 ### Option 1: Streamable HTTP MCP (`/mcp`)
 
@@ -190,9 +211,10 @@ Live storage uses SQLite + immutable content-addressed blobs for crash-safe conc
 ## Development & Verification
 
 ```bash
+gosubc validate --dir .
 gofmt -l .
 go vet ./...
 go test -race -v ./...
 ```
 
-End-to-end persistence and domain tests are defined in `internal/service/scenario_test.go` using `txtar` fixtures in `testdata/scenarios/`, alongside HTTP/OpenAPI tests in `internal/api/api_test.go` and real Streamable HTTP + in-memory MCP client tests in `internal/mcp/mcp_test.go`.
+CLI subcommands are declared in `internal/cli/` and generated into `cmd/records/` using `arran4/go-subcommand` (`gosubc` v0.0.36; regenerate with `gosubc generate --dir .` without hand-editing generated files). End-to-end persistence, privacy isolation, and scenario tests live in `internal/service/` (`testdata/scenarios/`), `internal/scenario/`, `internal/cli/cli_test.go`, `internal/api/api_test.go`, and `internal/mcp/mcp_test.go`.

@@ -1,0 +1,505 @@
+Interactive dogfood fixture for `records scenario serve` and `records scenario verify`.
+Contains zero real credentials or financial data.
+
+-- receipt_woolworths.png.b64 --
+iVBORw0KGgoAAAANSUhEUgAAAEAAAAAwCAIAAAAuKetIAAAAdElEQVR4nO3VsQ2AQAwEwS+HmojpPwURfRmjl1dyATvJeV3PffSt9/uPvgD6AugLoG/xIe8P6IIAuiCALhgP4EPeH9AFAXRBAF0wHsCHvD+gCwLoggC6YDyAD3l/QBcE0AUBdMF4AB/y/oAuCKALAuiC6YANa3HpUu8nQlsAAAAASUVORK5CYII=
+
+-- receipt_bunnings.pdf --
+%PDF-1.4
+% Synthetic Bunnings Ringwood Receipt INV-8827 Total 249.00 AUD
+
+-- warranty_drill.eml --
+From: warranties@example.invalid
+Subject: Cordless Drill Kit 5 Year Warranty
+Date: Sun, 13 Dec 2026 10:00:00 +1100
+
+Model: Brushless 18V Kit
+Serial: DRILL-9921-XYZ
+Warranty Until: 2031-12-13
+
+-- officeworks_invoice.pdf --
+%PDF-1.4
+% Synthetic Officeworks Chadstone Invoice INV-1001 289.00 AUD
+
+-- dinner_bill.txt --
+EXAMPLE BISTRO MELBOURNE
+Date: 2026-12-14
+Ref: R-942
+Total: AUD 96.00 (Paid by You)
+
+-- private_tax.txt --
+CONFIDENTIAL TAX RECEIPT
+Human-only case: must never be visible to external agents.
+
+-- triage_intake.txt --
+FRESH HARDWARE RECEIPT
+Pending AI extraction in normal mode.
+
+-- scenario.json --
+{
+  "name": "Records Dogfood Scenario",
+  "description": "Populated personal, shared, nested group, AI queue, human_only privacy, split ledger, and warranty asset scenario.",
+  "users": [
+    {
+      "ref": "you",
+      "email": "you@dogfood.local",
+      "display_name": "You",
+      "password": "dogfood-pass-123",
+      "is_admin": true
+    },
+    {
+      "ref": "alex",
+      "email": "alex@dogfood.local",
+      "display_name": "Alex",
+      "password": "dogfood-pass-123"
+    },
+    {
+      "ref": "alana",
+      "email": "alana@dogfood.local",
+      "display_name": "Alana",
+      "password": "dogfood-pass-123"
+    },
+    {
+      "ref": "eve",
+      "email": "eve@dogfood.local",
+      "display_name": "Eve",
+      "password": "dogfood-pass-123"
+    }
+  ],
+  "contacts": [
+    {
+      "ref": "jamie",
+      "user_ref": "you",
+      "display_name": "Jamie",
+      "email": "jamie@example.invalid",
+      "notes": "External owner of shared workshop tools"
+    }
+  ],
+  "groups": [
+    {
+      "ref": "household",
+      "owner_ref": "you",
+      "name": "Household",
+      "default_currency": "AUD",
+      "members": [
+        { "party_kind": "member", "ref": "alex", "role": "member" }
+      ]
+    },
+    {
+      "ref": "dinner",
+      "owner_ref": "you",
+      "name": "Dinner · 14 Dec",
+      "parent_ref": "household",
+      "default_currency": "AUD",
+      "members": [
+        { "party_kind": "member", "ref": "alex", "role": "member" }
+      ]
+    },
+    {
+      "ref": "with_alex",
+      "owner_ref": "you",
+      "default_currency": "AUD",
+      "members": [
+        { "party_kind": "member", "ref": "alex", "role": "member" }
+      ]
+    },
+    {
+      "ref": "with_alex_alana",
+      "owner_ref": "you",
+      "default_currency": "AUD",
+      "members": [
+        { "party_kind": "member", "ref": "alex", "role": "member" },
+        { "party_kind": "member", "ref": "alana", "role": "member" }
+      ]
+    },
+    {
+      "ref": "business",
+      "owner_ref": "you",
+      "name": "Small business",
+      "default_currency": "AUD"
+    },
+    {
+      "ref": "office",
+      "owner_ref": "you",
+      "name": "Office",
+      "parent_ref": "business",
+      "default_currency": "AUD"
+    }
+  ],
+  "tokens": [
+    {
+      "ref": "agent",
+      "user_ref": "you",
+      "name": "dogfood-mcp-agent",
+      "allow_uncategorized": true
+    },
+    {
+      "ref": "preview_agent",
+      "user_ref": "you",
+      "name": "dogfood-preview-only",
+      "scopes": ["context:read", "cases:read", "attachments:preview_only", "assets:read"],
+      "allow_uncategorized": true
+    }
+  ],
+  "vendors": [
+    {
+      "ref": "woolworths",
+      "owner_ref": "you",
+      "canonical_name": "Woolworths",
+      "aliases": ["Woolies", "Woolworths Supermarket"],
+      "locations": [
+        { "ref": "woolworths_croydon", "display_name": "Croydon", "locality": "Croydon", "country": "AU" },
+        { "ref": "woolworths_wheelers", "display_name": "Wheeler's Hill", "locality": "Wheelers Hill", "country": "AU" }
+      ]
+    },
+    {
+      "ref": "bunnings",
+      "owner_ref": "you",
+      "canonical_name": "Bunnings",
+      "aliases": ["Bunnings Warehouse"],
+      "locations": [
+        { "ref": "bunnings_ringwood", "display_name": "Ringwood", "locality": "Ringwood", "country": "AU" }
+      ]
+    },
+    {
+      "ref": "officeworks",
+      "owner_ref": "you",
+      "canonical_name": "Officeworks",
+      "locations": [
+        { "ref": "officeworks_chadstone", "display_name": "Chadstone", "locality": "Chadstone", "country": "AU" }
+      ]
+    }
+  ],
+  "notes": [
+    {
+      "owner_ref": "you",
+      "title": "Personal intake preference",
+      "body": "Personal receipts stay in Personal or Uncategorized unless shared explicitly."
+    },
+    {
+      "owner_ref": "you",
+      "group_ref": "household",
+      "title": "Household groceries",
+      "body": "Share household groceries equally; keep personal toiletries allocated to purchaser."
+    }
+  ],
+  "rules": [
+    {
+      "owner_ref": "you",
+      "title": "Warranty evidence",
+      "body": "Flag power tools and electronics over AUD 150 for inventory warranty promotion."
+    }
+  ],
+  "cases": [
+    {
+      "ref": "case_triage_ai",
+      "actor_ref": "you",
+      "scope_kind": "uncategorized",
+      "processing_mode": "normal",
+      "capture_note": "Unclassified hardware scan awaiting MCP extraction",
+      "files": [
+        { "archive_name": "triage_intake.txt", "filename": "triage_intake.txt", "mime_type": "text/plain" }
+      ]
+    },
+    {
+      "ref": "case_human_only",
+      "actor_ref": "you",
+      "scope_kind": "uncategorized",
+      "processing_mode": "human_only",
+      "capture_note": "Private tax statement (human-only, hidden from external agents)",
+      "files": [
+        { "archive_name": "private_tax.txt", "filename": "private_tax.txt", "mime_type": "text/plain" }
+      ]
+    },
+    {
+      "ref": "case_human_first",
+      "actor_ref": "you",
+      "scope_kind": "uncategorized",
+      "processing_mode": "human_first",
+      "capture_note": "Hold for human triage before releasing to AI",
+      "files": [
+        { "archive_name": "dinner_bill.txt", "filename": "draft_note.txt", "mime_type": "text/plain" }
+      ]
+    },
+    {
+      "ref": "case_bunnings",
+      "actor_ref": "you",
+      "scope_kind": "group",
+      "group_ref": "personal:you",
+      "processing_mode": "normal",
+      "capture_note": "Bunnings cordless drill kit with warranty email",
+      "files": [
+        { "archive_name": "receipt_bunnings.pdf", "filename": "receipt_bunnings.pdf", "mime_type": "application/pdf" },
+        { "archive_name": "warranty_drill.eml", "filename": "warranty_drill.eml", "mime_type": "message/rfc822" }
+      ]
+    },
+    {
+      "ref": "case_woolworths",
+      "actor_ref": "you",
+      "scope_kind": "group",
+      "group_ref": "household",
+      "processing_mode": "normal",
+      "capture_note": "Woolworths Croydon grocery shop + receipt photo",
+      "files": [
+        { "archive_name": "receipt_woolworths.png.b64", "filename": "receipt_woolworths.png", "mime_type": "image/png", "base64": true }
+      ]
+    },
+    {
+      "ref": "case_officeworks",
+      "actor_ref": "you",
+      "scope_kind": "group",
+      "group_ref": "office",
+      "processing_mode": "human_only",
+      "capture_note": "Office monitor purchase",
+      "files": [
+        { "archive_name": "officeworks_invoice.pdf", "filename": "officeworks_invoice.pdf", "mime_type": "application/pdf" }
+      ],
+      "facts": {
+        "document_kind": "invoice",
+        "vendor_name": "Officeworks",
+        "vendor_location_name": "Chadstone",
+        "record_date": "2026-12-10",
+        "currency": "AUD",
+        "total_minor": 28900,
+        "payment_status": "paid",
+        "reference": "INV-1001",
+        "labels": ["Equipment", "Warranty"],
+        "lines": [
+          { "id": "ow-monitor", "description": "27-inch Display", "quantity": "1", "line_total_minor": 28900 }
+        ],
+        "funding": [
+          { "payer": { "kind": "group", "id": "@office" }, "amount_minor": 28900, "provenance": "explicit" }
+        ],
+        "asset_proposals": [
+          {
+            "line_id": "ow-monitor",
+            "promote": true,
+            "name": "27-inch Display",
+            "owner": { "kind": "group", "id": "@office" },
+            "model": "Example 27-inch IPS",
+            "warranty_until": "2029-12-10"
+          }
+        ]
+      }
+    },
+    {
+      "ref": "case_dinner",
+      "actor_ref": "you",
+      "scope_kind": "group",
+      "group_ref": "dinner",
+      "processing_mode": "human_only",
+      "capture_note": "Dinner at Example Bistro",
+      "files": [
+        { "archive_name": "dinner_bill.txt", "filename": "dinner_bill.txt", "mime_type": "text/plain" }
+      ],
+      "facts": {
+        "document_kind": "receipt",
+        "vendor_name": "Example Bistro",
+        "vendor_location_name": "Melbourne",
+        "record_date": "2026-12-14",
+        "currency": "AUD",
+        "total_minor": 9600,
+        "payment_status": "paid",
+        "reference": "R-942",
+        "labels": ["Dining", "Shared expense"],
+        "split_enabled": true,
+        "lines": [
+          {
+            "id": "din-1",
+            "description": "Shared dinner",
+            "line_total_minor": 9600,
+            "allocations": [
+              { "participant": { "kind": "member", "id": "@you" }, "method": "percent", "value": "50" },
+              { "participant": { "kind": "member", "id": "@alex" }, "method": "percent", "value": "50" }
+            ]
+          }
+        ],
+        "funding": [
+          { "payer": { "kind": "member", "id": "@you" }, "amount_minor": 9600, "provenance": "explicit" }
+        ]
+      }
+    },
+    {
+      "ref": "case_needs_info",
+      "actor_ref": "you",
+      "scope_kind": "uncategorized",
+      "processing_mode": "human_first",
+      "capture_note": "Unknown bank charge awaiting receipt upload",
+      "files": [
+        { "archive_name": "triage_intake.txt", "filename": "bank_memo.txt", "mime_type": "text/plain" }
+      ],
+      "facts": {
+        "document_kind": "receipt",
+        "vendor_name": "Local Hardware",
+        "record_date": "2026-12-15",
+        "currency": "AUD",
+        "total_minor": 4500,
+        "payment_status": "unknown"
+      }
+    },
+    {
+      "ref": "case_discrepant_split",
+      "actor_ref": "you",
+      "scope_kind": "group",
+      "group_ref": "household",
+      "processing_mode": "human_only",
+      "capture_note": "Partial payer info: 50.00 recorded of 100.00 total (test Approve regardless)",
+      "files": [
+        { "archive_name": "dinner_bill.txt", "filename": "partial_receipt.txt", "mime_type": "text/plain" }
+      ],
+      "facts": {
+        "document_kind": "receipt",
+        "vendor_name": "Fresh Market",
+        "record_date": "2026-12-16",
+        "currency": "AUD",
+        "total_minor": 10000,
+        "payment_status": "paid",
+        "split_enabled": true,
+        "lines": [
+          {
+            "id": "fm-1",
+            "description": "Shared groceries",
+            "line_total_minor": 10000,
+            "allocations": [
+              { "participant": { "kind": "member", "id": "@you" }, "method": "percent", "value": "50" },
+              { "participant": { "kind": "member", "id": "@alex" }, "method": "percent", "value": "50" }
+            ]
+          }
+        ],
+        "funding": [
+          { "payer": { "kind": "member", "id": "@you" }, "amount_minor": 5000, "provenance": "explicit" }
+        ]
+      }
+    }
+  ],
+  "actions": [
+    {
+      "kind": "submit_proposal",
+      "actor_ref": "agent",
+      "case_ref": "case_bunnings",
+      "model": "dogfood-extractor-v1",
+      "comment": "Extracted unsplit Bunnings receipt and proposed warranty asset owned by Jamie.",
+      "facts": {
+        "document_kind": "receipt",
+        "vendor_name": "Bunnings",
+        "vendor_location_name": "Ringwood",
+        "record_date": "2026-12-13",
+        "currency": "AUD",
+        "total_minor": 24900,
+        "payment_status": "paid",
+        "reference": "INV-8827",
+        "labels": ["Tools", "Warranty"],
+        "lines": [
+          { "id": "drill-1", "description": "Cordless drill kit", "quantity": "1", "sku": "BDK-18V", "line_total_minor": 24900 }
+        ],
+        "funding": [
+          { "payer": { "kind": "member", "id": "@you" }, "amount_minor": 24900, "provenance": "inferred" }
+        ],
+        "asset_proposals": [
+          {
+            "line_id": "drill-1",
+            "promote": true,
+            "name": "Cordless drill kit",
+            "owner": { "kind": "contact", "id": "@jamie" },
+            "model": "Brushless 18V Kit",
+            "serial": "DRILL-9921-XYZ",
+            "warranty_until": "2031-12-13",
+            "warranty_notes": "5-year warranty email attached"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "submit_proposal",
+      "actor_ref": "agent",
+      "case_ref": "case_woolworths",
+      "model": "dogfood-extractor-v1",
+      "comment": "Canonicalized Woolies -> Woolworths (Croydon). Check mixed payer funding and personal toiletries line.",
+      "questions": ["Confirm personal toiletries ($20.20) are allocated 100% to You."],
+      "facts": {
+        "document_kind": "receipt",
+        "vendor_name": "Woolies",
+        "vendor_location_name": "Croydon",
+        "record_date": "2026-12-14",
+        "currency": "AUD",
+        "total_minor": 8640,
+        "payment_status": "paid",
+        "reference": "TXN-018261",
+        "labels": ["Groceries", "Shared expense"],
+        "split_enabled": true,
+        "lines": [
+          {
+            "id": "w1",
+            "description": "Chicken breast",
+            "line_total_minor": 2450,
+            "allocations": [
+              { "participant": { "kind": "member", "id": "@you" }, "method": "shares", "value": "1" },
+              { "participant": { "kind": "member", "id": "@alex" }, "method": "shares", "value": "1" }
+            ]
+          },
+          {
+            "id": "w2",
+            "description": "Fresh produce",
+            "line_total_minor": 1820,
+            "allocations": [
+              { "participant": { "kind": "member", "id": "@you" }, "method": "shares", "value": "1" },
+              { "participant": { "kind": "member", "id": "@alex" }, "method": "shares", "value": "1" }
+            ]
+          },
+          {
+            "id": "w3",
+            "description": "Household supplies",
+            "line_total_minor": 2350,
+            "allocations": [
+              { "participant": { "kind": "member", "id": "@you" }, "method": "percent", "value": "50" },
+              { "participant": { "kind": "member", "id": "@alex" }, "method": "percent", "value": "50" }
+            ]
+          },
+          {
+            "id": "w4",
+            "description": "Personal toiletries",
+            "line_total_minor": 2020,
+            "allocations": [
+              { "participant": { "kind": "member", "id": "@you" }, "method": "amount", "value": "2020" },
+              { "participant": { "kind": "member", "id": "@alex" }, "method": "amount", "value": "0" }
+            ]
+          }
+        ],
+        "funding": [
+          { "payer": { "kind": "member", "id": "@you" }, "amount_minor": 6000, "provenance": "explicit" },
+          { "payer": { "kind": "member", "id": "@alex" }, "amount_minor": 2640, "provenance": "explicit" }
+        ]
+      }
+    },
+    {
+      "kind": "approve",
+      "actor_ref": "you",
+      "case_ref": "case_officeworks"
+    },
+    {
+      "kind": "approve",
+      "actor_ref": "you",
+      "case_ref": "case_dinner"
+    },
+    {
+      "kind": "needs_information",
+      "actor_ref": "you",
+      "case_ref": "case_needs_info",
+      "comment": "Need itemized PDF before filing or splitting."
+    }
+  ],
+  "assertions": [
+    { "kind": "case_state", "actor_ref": "you", "case_ref": "case_bunnings", "expected_state": "pending_review" },
+    { "kind": "case_state", "actor_ref": "you", "case_ref": "case_woolworths", "expected_state": "pending_review" },
+    { "kind": "case_state", "actor_ref": "you", "case_ref": "case_officeworks", "expected_state": "approved" },
+    { "kind": "case_state", "actor_ref": "you", "case_ref": "case_dinner", "expected_state": "approved" },
+    { "kind": "group_display_name", "actor_ref": "you", "group_ref": "with_alex", "expected_name": "With Alex" },
+    { "kind": "group_display_name", "actor_ref": "alex", "group_ref": "with_alex", "expected_name": "With You" },
+    { "kind": "group_display_name", "actor_ref": "you", "group_ref": "with_alex_alana", "expected_name": "With Alex and Alana" },
+    { "kind": "assets_count", "actor_ref": "you", "group_ref": "office", "expected_count": 1 },
+    { "kind": "ledger", "actor_ref": "you", "group_ref": "dinner", "expected_currency": "AUD", "expected_debtor_ref": "alex", "expected_creditor_ref": "you", "expected_amount_minor": 4800 },
+    { "kind": "agent_cannot_see_case", "actor_ref": "agent", "case_ref": "case_human_only" },
+    { "kind": "agent_cannot_see_case", "actor_ref": "agent", "case_ref": "case_human_first" },
+    { "kind": "user_cannot_see_case", "actor_ref": "eve", "case_ref": "case_woolworths" }
+  ]
+}

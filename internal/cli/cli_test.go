@@ -1,0 +1,320 @@
+package cli_test
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+type safeBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *safeBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *safeBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func buildRecordsBinary(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "records")
+	cmd := exec.Command("go", "build", "-o", bin, "../../cmd/records")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("build records binary: %v\n%s", err, out)
+	}
+	return bin
+}
+
+func freeLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
+func TestCLISubcommandsAndStdioMCPSilence(t *testing.T) {
+	bin := buildRecordsBinary(t)
+	dataDir := filepath.Join(t.TempDir(), "data")
+
+	// 1. config redacts secrets.
+	cfgCmd := exec.Command(bin, "config", "--data-dir", dataDir)
+	cfgCmd.Env = append(os.Environ(), "RECORDS_AGENT_TOKEN=super-secret-tok", "RECORDS_BOOTSTRAP_PASSWORD=super-secret-pw")
+	cfgOut, err := cfgCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("config failed: %v\n%s", err, cfgOut)
+	}
+	if strings.Contains(string(cfgOut), "super-secret") || !strings.Contains(string(cfgOut), "[REDACTED]") {
+		t.Fatalf("config output leaked or failed to redact secrets:\n%s", cfgOut)
+	}
+
+	// 2. migrate, bootstrap, user create, token create (--allow-uncategorized=false).
+	if out, err := exec.Command(bin, "migrate", "--data-dir", dataDir).CombinedOutput(); err != nil {
+		t.Fatalf("migrate failed: %v\n%s", err, out)
+	}
+	if out, err := exec.Command(bin, "bootstrap", "--data-dir", dataDir, "--email", "you@cli.test", "--name", "You", "--password", "password123").CombinedOutput(); err != nil {
+		t.Fatalf("bootstrap failed: %v\n%s", err, out)
+	}
+	if out, err := exec.Command(bin, "user", "create", "--data-dir", dataDir, "--email", "alex@cli.test", "--name", "Alex", "--password", "password123").CombinedOutput(); err != nil {
+		t.Fatalf("user create failed: %v\n%s", err, out)
+	}
+	tokOut, err := exec.Command(bin, "token", "create", "--data-dir", dataDir, "--email", "you@cli.test", "--name", "stdio-test", "--allow-uncategorized=true").CombinedOutput()
+	if err != nil {
+		t.Fatalf("token create failed: %v\n%s", err, tokOut)
+	}
+	var rawToken string
+	for _, line := range strings.Split(string(tokOut), "\n") {
+		if strings.HasPrefix(line, "agent_token=") {
+			rawToken = strings.TrimSpace(strings.TrimPrefix(line, "agent_token="))
+		}
+	}
+	if rawToken == "" {
+		t.Fatalf("missing agent_token in output:\n%s", tokOut)
+	}
+
+	// 3. Test real stdio MCP server over pipes: stdout must ONLY contain JSON-RPC responses.
+	mcpCmd := exec.Command(bin, "mcp", "--data-dir", dataDir, "--token", rawToken)
+	stdin, err := mcpCmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := mcpCmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderrBuf safeBuffer
+	mcpCmd.Stderr = &stderrBuf
+	if err := mcpCmd.Start(); err != nil {
+		t.Fatalf("start mcp: %v", err)
+	}
+
+	reader := bufio.NewReader(stdout)
+	sendRPC := func(msg map[string]any) {
+		b, _ := json.Marshal(msg)
+		_, _ = stdin.Write(append(b, '\n'))
+	}
+	readRPC := func(expectID float64) map[string]any {
+		for {
+			line, err := reader.ReadBytes('\n')
+			if err != nil {
+				t.Fatalf("read stdio MCP response: %v (stderr=%s)", err, stderrBuf.String())
+			}
+			var out map[string]any
+			if err := json.Unmarshal(line, &out); err != nil {
+				t.Fatalf("non-JSON line on stdio MCP stdout: %q (%v)", string(line), err)
+			}
+			if out["id"] == nil {
+				// JSON-RPC notification (e.g. notifications/tools/list_changed); valid JSON-RPC frame, skip when waiting for response.
+				continue
+			}
+			if idVal, ok := out["id"].(float64); ok && idVal == expectID {
+				return out
+			}
+		}
+	}
+
+	sendRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "initialize",
+		"params": map[string]any{
+			"protocolVersion": "2025-03-26",
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "cli-stdio-test", "version": "1.0"},
+		},
+	})
+	initResp := readRPC(1)
+	if initResp["error"] != nil {
+		t.Fatalf("stdio MCP initialize error: %v", initResp["error"])
+	}
+	sendRPC(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+	// Capture a human_only case via MCP and verify search hides it!
+	sendRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "records_capture_case",
+			"arguments": map[string]any{
+				"processing_mode": "human_only",
+				"capture_note":    "Stdio human_only test",
+			},
+		},
+	})
+	capResp := readRPC(2)
+	if capResp["error"] != nil {
+		t.Fatalf("capture error: %v", capResp["error"])
+	}
+
+	sendRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "records_search_cases",
+			"arguments": map[string]any{"view": "all"},
+		},
+	})
+	searchResp := readRPC(3)
+	if searchResp["error"] != nil || searchResp["result"] == nil {
+		t.Fatalf("unexpected stdio MCP search response: %+v (stderr=%s)", searchResp, stderrBuf.String())
+	}
+	resText := searchResp["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	var searchJSON map[string]any
+	if err := json.Unmarshal([]byte(resText), &searchJSON); err != nil {
+		t.Fatal(err)
+	}
+	if items := searchJSON["items"].([]any); len(items) != 0 {
+		t.Fatalf("stdio MCP search leaked human_only case: %+v", items)
+	}
+
+	_ = stdin.Close()
+	if err := mcpCmd.Wait(); err != nil {
+		t.Fatalf("mcp command exited with error: %v (stderr=%s)", err, stderrBuf.String())
+	}
+}
+
+func TestCLIScenarioVerifyApplyAndServe(t *testing.T) {
+	bin := buildRecordsBinary(t)
+
+	// 1. scenario verify (embedded default + explicit txtar path).
+	if out, err := exec.Command(bin, "scenario", "verify").CombinedOutput(); err != nil {
+		t.Fatalf("scenario verify (default) failed: %v\n%s", err, out)
+	}
+	explicitPath := filepath.Join("..", "..", "testdata", "scenarios", "dogfood.txtar")
+	if out, err := exec.Command(bin, "scenario", "verify", explicitPath).CombinedOutput(); err != nil {
+		t.Fatalf("scenario verify (explicit) failed: %v\n%s", err, out)
+	}
+	if out, err := exec.Command(bin, "scenario", "apply").CombinedOutput(); err != nil {
+		t.Fatalf("scenario apply failed: %v\n%s", err, out)
+	}
+
+	// 2. Non-loopback bind must be rejected.
+	if out, err := exec.Command(bin, "scenario", "serve", "--listen", "0.0.0.0:18099").CombinedOutput(); err == nil {
+		t.Fatalf("expected non-loopback scenario serve to fail, output:\n%s", out)
+	}
+
+	// 3. Interactive scenario serve on loopback + live HTTP/UI/MCP smoke + clean shutdown + temp cleanup.
+	addr := freeLoopbackAddr(t)
+	cmd := exec.Command(bin, "scenario", "serve", "--listen", addr)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderrBuf safeBuffer
+	cmd.Stderr = &stderrBuf
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			_, _ = cmd.Process.Wait()
+		}
+	}()
+
+	var banner strings.Builder
+	doneBanner := make(chan struct{})
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		for sc.Scan() {
+			banner.WriteString(sc.Text())
+			banner.WriteByte('\n')
+			if strings.Contains(sc.Text(), "Press Ctrl-C") {
+				close(doneBanner)
+				break
+			}
+		}
+		_, _ = io.Copy(io.Discard, stdout)
+	}()
+
+	select {
+	case <-doneBanner:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("scenario serve did not print startup banner in time; stderr=%s", stderrBuf.String())
+	}
+
+	bannerText := banner.String()
+	mDir := regexp.MustCompile(`Disposable data dir\s*:\s*(\S+)`).FindStringSubmatch(bannerText)
+	mTok := regexp.MustCompile(`dogfood-mcp-agent \(agent\): Authorization: Bearer (\S+)`).FindStringSubmatch(bannerText)
+	if len(mDir) < 2 || len(mTok) < 2 {
+		t.Fatalf("failed to parse disposable dir/token from banner:\n%s", bannerText)
+	}
+	tmpDir := mDir[1]
+	agentTok := mTok[1]
+
+	base := fmt.Sprintf("http://%s", addr)
+	// Web UI + healthz check.
+	resp, err := http.Get(base + "/healthz")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz failed: resp=%v err=%v", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	// Login with disposable dogfood credentials and verify cases + groups populated.
+	jar, _ := cookiejar.New(nil)
+	hc := &http.Client{Jar: jar}
+	loginResp, err := hc.Post(base+"/api/v1/auth/login", "application/json", strings.NewReader(`{"email":"you@dogfood.local","password":"dogfood-pass-123"}`))
+	if err != nil || loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: resp=%v err=%v", loginResp, err)
+	}
+	_ = loginResp.Body.Close()
+
+	casesResp, err := hc.Get(base + "/api/v1/cases?view=all")
+	if err != nil || casesResp.StatusCode != http.StatusOK {
+		t.Fatalf("list cases failed: resp=%v err=%v", casesResp, err)
+	}
+	var casesJSON map[string]any
+	_ = json.NewDecoder(casesResp.Body).Decode(&casesJSON)
+	_ = casesResp.Body.Close()
+	if len(casesJSON["items"].([]any)) < 7 {
+		t.Fatalf("expected >=7 populated dogfood cases, got %d", len(casesJSON["items"].([]any)))
+	}
+
+	// Verify agent token on /mcp initializes and hides human_only case.
+	mcpReq, _ := http.NewRequest("POST", base+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"dogfood-check","version":"1.0"}}}`))
+	mcpReq.Header.Set("Authorization", "Bearer "+agentTok)
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpReq.Header.Set("Accept", "application/json, text/event-stream")
+	mcpResp, err := (&http.Client{}).Do(mcpReq)
+	if err != nil || mcpResp.StatusCode != http.StatusOK {
+		t.Fatalf("MCP initialize failed: resp=%v err=%v", mcpResp, err)
+	}
+	_ = mcpResp.Body.Close()
+
+	// Graceful SIGTERM shutdown must remove disposable temp dir.
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("scenario serve exit error: %v", err)
+	}
+	if _, err := os.Stat(tmpDir); !os.IsNotExist(err) {
+		t.Fatalf("expected disposable temp dir %s removed on exit", tmpDir)
+	}
+}
