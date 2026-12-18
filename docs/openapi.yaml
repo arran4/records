@@ -1,0 +1,573 @@
+openapi: 3.1.0
+info:
+  title: Records API
+  version: 0.1.0
+  description: >
+    Self-hosted, agent-first purchasing record, evidence, shared expense allocation,
+    repayment, and warranty/inventory API. All endpoints enforce scoped authorization
+    and deterministic minor-unit arithmetic.
+servers:
+  - url: /api/v1
+security:
+  - agentBearer: []
+  - browserSession: []
+paths:
+  /auth/status:
+    get:
+      operationId: authStatus
+      summary: Check bootstrap state and active session/actor
+      security: []
+      responses:
+        '200':
+          description: Auth status
+          content:
+            application/json:
+              schema:
+                type: object
+  /auth/bootstrap:
+    post:
+      operationId: bootstrap
+      summary: Create initial admin account, self-contact, and Personal group
+      security: []
+      responses:
+        '201':
+          description: Bootstrapped and logged in
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /auth/login:
+    post:
+      operationId: login
+      summary: Authenticate with email and password
+      security: []
+      responses:
+        '200':
+          description: Session established
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /auth/logout:
+    post:
+      operationId: logout
+      summary: End active browser session
+      responses:
+        '200':
+          description: Logged out
+  /auth/users:
+    get:
+      operationId: listUsers
+      summary: List local accounts (admin sees all; others see self)
+      responses:
+        '200':
+          description: Account list
+    post:
+      operationId: createUser
+      summary: Create a new local account (admin only)
+      responses:
+        '201':
+          description: Account created
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /tokens:
+    get:
+      operationId: listAgentTokens
+      summary: List agent tokens for current account
+      responses:
+        '200':
+          description: Token list
+    post:
+      operationId: createAgentToken
+      summary: Issue a revocable, scope-bound agent Bearer token
+      responses:
+        '201':
+          description: Token issued (secret returned once)
+  /tokens/{token_id}:
+    delete:
+      operationId: revokeAgentToken
+      summary: Revoke an agent Bearer token
+      parameters:
+        - name: token_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Token revoked
+  /context:
+    get:
+      operationId: getContext
+      summary: Get authorized groups, contacts, vendors, locations, notes, and standing rules
+      parameters:
+        - name: case_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: group_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Authorized context payload
+  /groups:
+    get:
+      operationId: listGroups
+      summary: List accessible nested groups with viewer-relative unnamed display names
+      responses:
+        '200':
+          description: Groups list
+    post:
+      operationId: createGroup
+      summary: Create a named or unnamed group with explicit memberships
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Created group
+  /groups/{group_id}:
+    get:
+      operationId: getGroup
+      summary: Get a single accessible group
+      parameters:
+        - $ref: '#/components/parameters/GroupID'
+      responses:
+        '200':
+          description: Group details
+    patch:
+      operationId: updateGroup
+      summary: Update group name, parent (cycle-checked), policy, or currency
+      parameters:
+        - $ref: '#/components/parameters/GroupID'
+      responses:
+        '200':
+          description: Updated group
+  /groups/{group_id}/members:
+    post:
+      operationId: addGroupMember
+      summary: Add an explicit member or contact to a shared group
+      parameters:
+        - $ref: '#/components/parameters/GroupID'
+      responses:
+        '200':
+          description: Updated group
+  /groups/{group_id}/ledger:
+    get:
+      operationId: getGroupLedger
+      summary: Read direct-group per-currency balances; unresolved discrepant cases excluded
+      parameters:
+        - $ref: '#/components/parameters/GroupID'
+      responses:
+        '200':
+          description: Group ledger
+  /groups/{group_id}/repayments:
+    post:
+      operationId: recordRepayment
+      summary: Record a separate repayment event without altering original merchant funding
+      parameters:
+        - $ref: '#/components/parameters/GroupID'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Repayment recorded
+  /contacts:
+    get:
+      operationId: listContacts
+      summary: List account-owned contacts
+      responses:
+        '200':
+          description: Contact list
+    post:
+      operationId: createContact
+      summary: Create a contact
+      responses:
+        '201':
+          description: Created contact
+  /vendors:
+    get:
+      operationId: listVendors
+      summary: Search visible canonical vendors, aliases, and locations
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: group_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Vendor list
+    post:
+      operationId: createVendor
+      summary: Create a canonical vendor with aliases
+      responses:
+        '201':
+          description: Created vendor
+  /vendors/{vendor_id}/locations:
+    get:
+      operationId: listVendorLocations
+      summary: List branches/locations for a vendor
+      parameters:
+        - name: vendor_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Vendor locations
+    post:
+      operationId: createVendorLocation
+      summary: Add a vendor branch/location
+      parameters:
+        - name: vendor_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '201':
+          description: Created vendor location
+  /notes:
+    get:
+      operationId: listNotes
+      summary: List accessible account or group context notes
+      parameters:
+        - name: group_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Notes list
+    post:
+      operationId: upsertNote
+      summary: Create or update an account or group context note
+      responses:
+        '200':
+          description: Saved note
+  /rules:
+    get:
+      operationId: listRules
+      summary: List accessible account or group standing rules
+      parameters:
+        - name: group_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Rules list
+    post:
+      operationId: upsertRule
+      summary: Create or update an account or group standing rule
+      responses:
+        '200':
+          description: Saved rule
+  /cases:
+    get:
+      operationId: listCases
+      summary: Search accessible cases by view, group, queue facet, state, vendor, date, or query
+      parameters:
+        - name: view
+          in: query
+          schema: { type: string, enum: [all, uncategorized, group] }
+        - name: group_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: queue
+          in: query
+          schema: { type: string, enum: [all, all_active, human_triage, human_review, ai_processing, needs_information, history] }
+        - name: approval_state
+          in: query
+          schema: { type: string }
+        - name: document_kind
+          in: query
+          schema: { type: string }
+        - name: split
+          in: query
+          schema: { type: string }
+        - name: warranty
+          in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: cursor
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        '200':
+          description: Paged cases with queue counts
+    post:
+      operationId: captureCase
+      summary: Capture single or bulk cases via JSON or multipart/form-data with optional initial facts
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Captured case(s)
+  /cases/{case_id}:
+    get:
+      operationId: getCase
+      summary: Get full case details, attachments, current draft/facts, validation, and linked assets
+      parameters:
+        - $ref: '#/components/parameters/CaseID'
+      responses:
+        '200':
+          description: Case details
+  /cases/{case_id}/history:
+    get:
+      operationId: getCaseHistory
+      summary: List append-only case events and comments
+      parameters:
+        - $ref: '#/components/parameters/CaseID'
+      responses:
+        '200':
+          description: Case events
+  /cases/{case_id}/revisions:
+    get:
+      operationId: listCaseRevisions
+      summary: List immutable revisions and raw extraction provenance for a case
+      parameters:
+        - $ref: '#/components/parameters/CaseID'
+      responses:
+        '200':
+          description: Case revisions
+  /cases/{case_id}/attachments:
+    post:
+      operationId: attachFile
+      summary: Upload an immutable original or derived preview attachment (multipart/form-data)
+      parameters:
+        - $ref: '#/components/parameters/CaseID'
+      responses:
+        '201':
+          description: Uploaded attachment
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /cases/{case_id}/attachments/{attachment_id}/content:
+    get:
+      operationId: readAttachment
+      summary: Stream authorized original or preview attachment with sandboxed security headers
+      parameters:
+        - $ref: '#/components/parameters/CaseID'
+        - name: attachment_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: download
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Binary attachment stream
+  /cases/{case_id}/comments:
+    post:
+      operationId: addComment
+      summary: Append an authored comment event to a case
+      parameters:
+        - $ref: '#/components/parameters/CaseID'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Created comment event
+  /cases/{case_id}/draft:
+    patch:
+      operationId: saveDraft
+      summary: Save human draft edits with optimistic base_revision_id guard
+      parameters:
+        - $ref: '#/components/parameters/CaseID'
+      responses:
+        '200':
+          description: Updated case
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /cases/{case_id}/scope:
+    post:
+      operationId: moveCaseScope
+      summary: Explicitly move/file a case between Uncategorized and an authorized group (human only)
+      parameters:
+        - $ref: '#/components/parameters/CaseID'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Updated case
+  /cases/{case_id}/processing-mode:
+    post:
+      operationId: setProcessingMode
+      summary: Change case processing mode (normal, human_first, human_only)
+      parameters:
+        - $ref: '#/components/parameters/CaseID'
+      responses:
+        '200':
+          description: Updated case
+  /cases/{case_id}/queue-ai:
+    post:
+      operationId: queueAI
+      summary: Save edits/comment and release or enqueue case for AI triage/redo/enhancement
+      parameters:
+        - $ref: '#/components/parameters/CaseID'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Updated case
+  /cases/{case_id}/needs-information:
+    post:
+      operationId: needsInformation
+      summary: Save edits/comment and mark case as needing information
+      parameters:
+        - $ref: '#/components/parameters/CaseID'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Updated case
+  /cases/{case_id}/proposals:
+    post:
+      operationId: submitProposal
+      summary: Submit a versioned AI extraction/classification/allocation/asset proposal
+      parameters:
+        - $ref: '#/components/parameters/CaseID'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Proposal recorded for human review
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /cases/{case_id}/approve:
+    post:
+      operationId: approveRevision
+      summary: Approve exact revision, promoting marked assets once; discrepancy override is human-only and audited
+      parameters:
+        - $ref: '#/components/parameters/CaseID'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Approved case
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /cases/{case_id}/archive:
+    post:
+      operationId: archiveOrReject
+      summary: Archive case or reject pending proposal without destroying evidence
+      parameters:
+        - $ref: '#/components/parameters/CaseID'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Updated case
+  /tasks/ai:
+    get:
+      operationId: listAITasks
+      summary: List bounded eligible AI triage/redo/enhancement tasks
+      parameters:
+        - name: view
+          in: query
+          schema: { type: string, enum: [all, uncategorized, group] }
+        - name: group_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer }
+      responses:
+        '200':
+          description: Eligible AI tasks
+  /tasks/ai/{task_id}/claim:
+    post:
+      operationId: claimAITask
+      summary: Claim an AI task with lease and optimistic revision guard
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Claimed task with case, history, and authorized context
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /assets:
+    get:
+      operationId: listAssets
+      summary: List scoped inventory and warranty assets
+      parameters:
+        - name: view
+          in: query
+          schema: { type: string, enum: [all, uncategorized, group] }
+        - name: group_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: vendor_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: owner_id
+          in: query
+          schema: { type: string }
+        - name: warranty_active
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Assets list
+    post:
+      operationId: createAsset
+      summary: Create a standalone or purchase-linked inventory/warranty asset
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Created asset
+components:
+  securitySchemes:
+    agentBearer:
+      type: http
+      scheme: bearer
+    browserSession:
+      type: apiKey
+      in: cookie
+      name: records_session
+  parameters:
+    CaseID:
+      name: case_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    GroupID:
+      name: group_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string }
+  schemas:
+    Error:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string }
+        details: { type: object }
+      required: [code, message]
+  responses:
+    InvalidInput:
+      description: Validation or malformed input error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthenticated:
+      description: Authentication required
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Insufficient scope or human-only privilege required
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Optimistic revision, lease, or idempotency conflict
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }

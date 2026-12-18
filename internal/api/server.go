@@ -1,0 +1,299 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/arran4/records/internal/domain"
+	"github.com/arran4/records/internal/service"
+)
+
+type contextKey string
+
+const actorContextKey contextKey = "records_actor"
+
+// ActorFromContext retrieves the authenticated Actor from ctx.
+func ActorFromContext(ctx context.Context) *domain.Actor {
+	if a, ok := ctx.Value(actorContextKey).(*domain.Actor); ok {
+		return a
+	}
+	return nil
+}
+
+// WithActor attaches an authenticated Actor to ctx (also used by stdio MCP transport).
+func WithActor(ctx context.Context, actor *domain.Actor) context.Context {
+	return context.WithValue(ctx, actorContextKey, actor)
+}
+
+type ServerConfig struct {
+	MaxUploadBytes int64
+	CookieSecure   bool
+	OpenAPISpec    []byte
+	MCPHandler     http.Handler
+	WebHandler     http.Handler
+}
+
+type Server struct {
+	svc     *service.Service
+	cfg     ServerConfig
+	mux     *http.ServeMux
+	handler http.Handler
+}
+
+func NewServer(svc *service.Service, cfg ServerConfig) *Server {
+	if cfg.MaxUploadBytes <= 0 {
+		cfg.MaxUploadBytes = 50 << 20
+	}
+	s := &Server{
+		svc: svc,
+		cfg: cfg,
+		mux: http.NewServeMux(),
+	}
+	s.registerRoutes()
+	s.handler = s.securityHeadersMiddleware(s.mux)
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.handler.ServeHTTP(w, r)
+}
+
+func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("GET /healthz", s.handleHealth)
+	s.mux.HandleFunc("GET /openapi.yaml", s.handleOpenAPI)
+
+	// Auth & tokens
+	s.mux.HandleFunc("GET /api/v1/auth/status", s.handleAuthStatus)
+	s.mux.HandleFunc("POST /api/v1/auth/bootstrap", s.handleBootstrap)
+	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	s.mux.HandleFunc("POST /api/v1/auth/logout", s.withAuth(s.handleLogout))
+	s.mux.HandleFunc("GET /api/v1/auth/users", s.withAuth(s.handleListUsers))
+	s.mux.HandleFunc("POST /api/v1/auth/users", s.withAuth(s.handleCreateUser))
+	s.mux.HandleFunc("GET /api/v1/tokens", s.withAuth(s.handleListTokens))
+	s.mux.HandleFunc("POST /api/v1/tokens", s.withAuth(s.handleCreateToken))
+	s.mux.HandleFunc("DELETE /api/v1/tokens/{token_id}", s.withAuth(s.handleRevokeToken))
+
+	// Context, groups, contacts, vendors, notes, rules
+	s.mux.HandleFunc("GET /api/v1/context", s.withAuth(s.handleGetContext))
+	s.mux.HandleFunc("GET /api/v1/groups", s.withAuth(s.handleListGroups))
+	s.mux.HandleFunc("POST /api/v1/groups", s.withAuth(s.handleCreateGroup))
+	s.mux.HandleFunc("GET /api/v1/groups/{group_id}", s.withAuth(s.handleGetGroup))
+	s.mux.HandleFunc("PATCH /api/v1/groups/{group_id}", s.withAuth(s.handleUpdateGroup))
+	s.mux.HandleFunc("POST /api/v1/groups/{group_id}/members", s.withAuth(s.handleAddGroupMember))
+	s.mux.HandleFunc("GET /api/v1/groups/{group_id}/ledger", s.withAuth(s.handleGetLedger))
+	s.mux.HandleFunc("POST /api/v1/groups/{group_id}/repayments", s.withAuth(s.handleRecordRepayment))
+
+	s.mux.HandleFunc("GET /api/v1/contacts", s.withAuth(s.handleListContacts))
+	s.mux.HandleFunc("POST /api/v1/contacts", s.withAuth(s.handleCreateContact))
+
+	s.mux.HandleFunc("GET /api/v1/vendors", s.withAuth(s.handleListVendors))
+	s.mux.HandleFunc("POST /api/v1/vendors", s.withAuth(s.handleCreateVendor))
+	s.mux.HandleFunc("GET /api/v1/vendors/{vendor_id}/locations", s.withAuth(s.handleListVendorLocations))
+	s.mux.HandleFunc("POST /api/v1/vendors/{vendor_id}/locations", s.withAuth(s.handleCreateVendorLocation))
+
+	s.mux.HandleFunc("GET /api/v1/notes", s.withAuth(s.handleListNotes))
+	s.mux.HandleFunc("POST /api/v1/notes", s.withAuth(s.handleUpsertNote))
+	s.mux.HandleFunc("GET /api/v1/rules", s.withAuth(s.handleListRules))
+	s.mux.HandleFunc("POST /api/v1/rules", s.withAuth(s.handleUpsertRule))
+
+	// Cases, attachments, workflow, tasks, assets
+	s.mux.HandleFunc("GET /api/v1/cases", s.withAuth(s.handleListCases))
+	s.mux.HandleFunc("POST /api/v1/cases", s.withAuth(s.handleCaptureCases))
+	s.mux.HandleFunc("GET /api/v1/cases/{case_id}", s.withAuth(s.handleGetCase))
+	s.mux.HandleFunc("GET /api/v1/cases/{case_id}/history", s.withAuth(s.handleCaseHistory))
+	s.mux.HandleFunc("GET /api/v1/cases/{case_id}/revisions", s.withAuth(s.handleCaseRevisions))
+	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/attachments", s.withAuth(s.handleAttachFile))
+	s.mux.HandleFunc("GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content", s.withAuth(s.handleReadAttachment))
+	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/comments", s.withAuth(s.handleAddComment))
+	s.mux.HandleFunc("PATCH /api/v1/cases/{case_id}/draft", s.withAuth(s.handleSaveDraft))
+	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/scope", s.withAuth(s.handleMoveScope))
+	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/processing-mode", s.withAuth(s.handleSetProcessingMode))
+	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/queue-ai", s.withAuth(s.handleQueueAI))
+	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/needs-information", s.withAuth(s.handleNeedsInfo))
+	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/proposals", s.withAuth(s.handleSubmitProposal))
+	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/approve", s.withAuth(s.handleApprove))
+	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/archive", s.withAuth(s.handleArchive))
+
+	s.mux.HandleFunc("GET /api/v1/tasks/ai", s.withAuth(s.handleListAITasks))
+	s.mux.HandleFunc("POST /api/v1/tasks/ai/{task_id}/claim", s.withAuth(s.handleClaimAITask))
+
+	s.mux.HandleFunc("GET /api/v1/assets", s.withAuth(s.handleListAssets))
+	s.mux.HandleFunc("POST /api/v1/assets", s.withAuth(s.handleCreateAsset))
+
+	if s.cfg.MCPHandler != nil {
+		s.mux.Handle("/mcp", s.authMiddleware(s.cfg.MCPHandler))
+	}
+	if s.cfg.WebHandler != nil {
+		s.mux.Handle("/", s.cfg.WebHandler)
+	}
+}
+
+type authedHandler func(w http.ResponseWriter, r *http.Request, actor *domain.Actor)
+
+func (s *Server) authenticateRequest(r *http.Request) (*domain.Actor, *domain.Session, error) {
+	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	if strings.HasPrefix(strings.ToLower(authHdr), "bearer ") {
+		raw := strings.TrimSpace(authHdr[7:])
+		actor, err := s.svc.AuthenticateBearerToken(r.Context(), raw)
+		return actor, nil, err
+	}
+	cookie, err := r.Cookie("records_session")
+	if err == nil && cookie.Value != "" {
+		actor, sess, err := s.svc.AuthenticateSession(r.Context(), cookie.Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			csrf := r.Header.Get("X-CSRF-Token")
+			if csrf == "" || csrf != sess.CSRFToken {
+				return nil, nil, domain.ForbiddenError("invalid or missing CSRF token")
+			}
+		}
+		return actor, sess, nil
+	}
+	return nil, nil, domain.UnauthorizedError("authentication required")
+}
+
+func (s *Server) withAuth(next authedHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, _, err := s.authenticateRequest(r)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		next(w, r, actor)
+	}
+}
+
+func (s *Server) authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		actor, _, err := s.authenticateRequest(r)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(WithActor(r.Context(), actor)))
+	})
+}
+
+func decodeJSONBody(r *http.Request, dst any, maxBytes int64) error {
+	if maxBytes <= 0 {
+		maxBytes = 2 << 20
+	}
+	limited := io.LimitReader(r.Body, maxBytes+1)
+	b, err := io.ReadAll(limited)
+	if err != nil {
+		return domain.ValidationError("invalid_body", "failed to read request body", nil)
+	}
+	if int64(len(b)) > maxBytes {
+		return domain.ValidationError("body_too_large", "request body exceeds limit", nil)
+	}
+	if len(strings.TrimSpace(string(b))) == 0 {
+		return domain.ValidationError("empty_body", "request body is required", nil)
+	}
+	if err := json.Unmarshal(b, dst); err != nil {
+		return domain.ValidationError("invalid_json", "malformed JSON request body", map[string]any{"detail": err.Error()})
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeServiceError(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	code := "internal_error"
+	msg := "internal server error"
+	var details map[string]any
+
+	var apiErr *domain.APIError
+	if errors.As(err, &apiErr) {
+		code = apiErr.Code
+		msg = apiErr.Message
+		details = apiErr.Details
+	}
+
+	switch {
+	case errors.Is(err, domain.ErrUnauthorized):
+		status = http.StatusUnauthorized
+		if code == "internal_error" {
+			code = "unauthenticated"
+		}
+	case errors.Is(err, domain.ErrForbidden):
+		status = http.StatusForbidden
+		if code == "internal_error" {
+			code = "forbidden"
+		}
+	case errors.Is(err, domain.ErrNotFound):
+		status = http.StatusNotFound
+		if code == "internal_error" {
+			code = "not_found"
+		}
+	case errors.Is(err, domain.ErrIdempotencyConflict), errors.Is(err, domain.ErrConflict):
+		status = http.StatusConflict
+		if code == "internal_error" {
+			code = "conflict"
+		}
+	case errors.Is(err, domain.ErrValidation):
+		status = http.StatusBadRequest
+		if code == "internal_error" {
+			code = "invalid_input"
+		}
+	}
+
+	writeJSON(w, status, map[string]any{
+		"code":    code,
+		"message": msg,
+		"details": details,
+	})
+}
+
+func runIdempotent(w http.ResponseWriter, r *http.Request, svc *service.Service, actor *domain.Actor, operation string, reqPayload any, statusCode int, fn func() (any, error)) {
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if key != "" && actor != nil {
+		reqHash := service.HashIdempotencyPayload(reqPayload)
+		hit, code, respJSON, err := svc.CheckIdempotency(r.Context(), actor.AccountID, operation, key, reqHash)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		if hit {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("Idempotency-Replayed", "true")
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(respJSON))
+			return
+		}
+		res, err := fn()
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		_ = svc.SaveIdempotency(r.Context(), actor.AccountID, operation, key, reqHash, statusCode, res)
+		writeJSON(w, statusCode, res)
+		return
+	}
+
+	res, err := fn()
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, statusCode, res)
+}
