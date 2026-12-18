@@ -9,6 +9,7 @@ import {
   buildSplitMembers,
   upsertAllocationList,
   deriveReviewActions,
+  buildAIQueueRequest,
 } from './helpers.js';
 
 const $ = (s) => document.querySelector(s);
@@ -1213,14 +1214,31 @@ document.addEventListener('click', async (e) => {
         toast('Comment added');
         break;
       }
-      case 'saveDraftBtn': {
-        const updated = await api.saveDraft(state.activeCase.id, {
-          base_revision_id: state.activeCase.revision_id,
-          comment: $('#commentInput')?.value || '',
-          facts: state.draftFacts,
-        });
-        await openCase(updated.id);
-        toast('Draft saved');
+      case 'saveDraftBtn':
+      case 'saveDraftNextBtn': {
+        const c = state.activeCase;
+        const awaitingAI = deriveReviewActions(c).primaryAction?.id === 'saveDraftNextBtn';
+        const comment = $('#commentInput')?.value || '';
+        const advance = btn.id === 'saveDraftNextBtn';
+        // QueueAI atomically saves edited facts/feedback and updates the task's
+        // base revision. Saving via the plain draft endpoint would strand it.
+        // With no edits or comment, the idempotent initial queue request keeps
+        // an existing queued or leased task intact.
+        btn.disabled = true;
+        try {
+          const updated = awaitingAI
+            ? await api.queueAI(c.id, buildAIQueueRequest(c, state.draftFacts, comment))
+            : await api.saveDraft(c.id, {
+              base_revision_id: c.revision_id,
+              comment,
+              facts: state.draftFacts,
+            });
+          if (advance) await openNextOrInbox(updated.id);
+          else await openCase(updated.id);
+          toast(awaitingAI ? 'Draft saved — AI pending' : 'Draft saved');
+        } finally {
+          btn.disabled = false;
+        }
         break;
       }
       case 'needsInfoBtn': {
