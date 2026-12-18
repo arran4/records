@@ -158,7 +158,7 @@ jobs:
           fi
       - name: Verify deterministic SQLC generation
         run: |
-          go generate ./...
+          go generate ./internal/db
           git diff --exit-code -- internal/db/sqlc/
       - name: Validate and verify go-subcommand CLI generation
         run: |
