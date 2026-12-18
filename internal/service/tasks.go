@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/id"
 )
@@ -32,29 +33,16 @@ func (s *Service) ListAITasks(ctx context.Context, actor *domain.Actor, f ListAI
 		f.Limit = 50
 	}
 	if f.View == "group" {
-		if err := requireGroupAccess(ctx, s.db, actor, f.GroupID); err != nil {
+		if err := requireGroupAccess(ctx, s.q, actor, f.GroupID); err != nil {
 			return nil, err
 		}
 	}
 
 	now := nowUTC()
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT t.id, t.case_id, t.kind, t.state, t.base_revision_id, t.reason, t.requested_by_actor_id,
-		       COALESCE(t.lease_id, ''), COALESCE(t.leased_by_actor_id, ''), COALESCE(t.lease_expires_at, ''),
-		       COALESCE(t.completed_revision_id, ''), t.error_message, t.created_at, t.updated_at,
-		       c.owner_account_id, c.scope_kind, COALESCE(c.group_id, ''), c.processing_mode, c.ai_released
-		FROM ai_tasks t
-		JOIN cases c ON c.id = t.case_id
-		WHERE (t.state = 'queued' OR (t.state = 'leased' AND t.lease_expires_at < ?))
-		  AND `+agentCaseEligibilitySQL+`
-		  AND c.approval_state != 'archived'
-		ORDER BY t.created_at ASC
-		LIMIT 200
-	`, now)
+	rows, err := s.q.ListEligibleAITasks(ctx, nullStr(now))
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
 	type candidate struct {
 		task      domain.AITask
@@ -63,18 +51,27 @@ func (s *Service) ListAITasks(ctx context.Context, actor *domain.Actor, f ListAI
 		groupID   string
 	}
 	var cands []candidate
-	for rows.Next() {
-		var item candidate
-		var pm string
-		var rel int
-		if err := rows.Scan(
-			&item.task.ID, &item.task.CaseID, &item.task.Kind, &item.task.State, &item.task.BaseRevisionID,
-			&item.task.Reason, &item.task.RequestedByActorID, &item.task.LeaseID, &item.task.LeasedByActorID,
-			&item.task.LeaseExpiresAt, &item.task.CompletedRevisionID, &item.task.ErrorMessage,
-			&item.task.CreatedAt, &item.task.UpdatedAt,
-			&item.ownerID, &item.scopeKind, &item.groupID, &pm, &rel,
-		); err != nil {
-			return nil, err
+	for _, r := range rows {
+		item := candidate{
+			task: domain.AITask{
+				ID:                  r.ID,
+				CaseID:              r.CaseID,
+				Kind:                r.Kind,
+				State:               r.State,
+				BaseRevisionID:      r.BaseRevisionID,
+				Reason:              r.Reason,
+				RequestedByActorID:  r.RequestedByActorID,
+				LeaseID:             r.LeaseID,
+				LeasedByActorID:     r.LeasedByActorID,
+				LeaseExpiresAt:      r.LeaseExpiresAt,
+				CompletedRevisionID: r.CompletedRevisionID,
+				ErrorMessage:        r.ErrorMessage,
+				CreatedAt:           r.CreatedAt,
+				UpdatedAt:           r.UpdatedAt,
+			},
+			ownerID:   r.OwnerAccountID,
+			scopeKind: r.ScopeKind,
+			groupID:   r.GroupID,
 		}
 		if item.scopeKind == string(domain.ScopeUncategorized) {
 			if item.ownerID != actor.AccountID || !actor.CanAccessUncategorized() {
@@ -96,20 +93,18 @@ func (s *Service) ListAITasks(ctx context.Context, actor *domain.Actor, f ListAI
 		}
 		cands = append(cands, item)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	_ = rows.Close()
 
 	out := make([]AITaskView, 0, len(cands))
 	for _, cand := range cands {
 		if cand.scopeKind == string(domain.ScopeGroup) {
-			var member int
-			if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM group_members WHERE group_id = ? AND account_id = ? LIMIT 1`, cand.groupID, actor.AccountID).Scan(&member); err != nil {
+			if _, err := s.q.CheckGroupMembership(ctx, sqlc.CheckGroupMembershipParams{
+				GroupID:   cand.groupID,
+				AccountID: nullStr(actor.AccountID),
+			}); err != nil {
 				continue
 			}
 		}
-		c, err := s.loadCaseTx(ctx, s.db, actor, cand.task.CaseID)
+		c, err := s.loadCaseTx(ctx, s.q, actor, cand.task.CaseID)
 		if err != nil {
 			continue
 		}
@@ -138,60 +133,61 @@ func (s *Service) ClaimAITask(ctx context.Context, actor *domain.Actor, taskID s
 	}
 
 	var result *ClaimedTaskResult
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		var t domain.AITask
-		var leaseID, leasedBy, leaseExp, compRev sql.NullString
-		var pm, appState, curRev string
-		var rel int
-		err := tx.QueryRowContext(ctx, `
-			SELECT t.id, t.case_id, t.kind, t.state, t.base_revision_id, t.reason, t.requested_by_actor_id,
-			       t.lease_id, t.leased_by_actor_id, t.lease_expires_at, t.completed_revision_id, t.error_message, t.created_at, t.updated_at,
-			       c.processing_mode, c.ai_released, c.approval_state, c.current_revision_id
-			FROM ai_tasks t
-			JOIN cases c ON c.id = t.case_id
-			WHERE t.id = ?
-		`, taskID).Scan(
-			&t.ID, &t.CaseID, &t.Kind, &t.State, &t.BaseRevisionID, &t.Reason, &t.RequestedByActorID,
-			&leaseID, &leasedBy, &leaseExp, &compRev, &t.ErrorMessage, &t.CreatedAt, &t.UpdatedAt,
-			&pm, &rel, &appState, &curRev,
-		)
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		row, err := q.GetAITaskForClaim(ctx, taskID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return domain.NotFoundError("ai task not found")
 		}
 		if err != nil {
 			return err
 		}
+		t := domain.AITask{
+			ID:                  row.ID,
+			CaseID:              row.CaseID,
+			Kind:                row.Kind,
+			State:               row.State,
+			BaseRevisionID:      row.BaseRevisionID,
+			Reason:              row.Reason,
+			RequestedByActorID:  row.RequestedByActorID,
+			LeaseID:             row.LeaseID.String,
+			LeasedByActorID:     row.LeasedByActorID.String,
+			LeaseExpiresAt:      row.LeaseExpiresAt.String,
+			CompletedRevisionID: row.CompletedRevisionID.String,
+			ErrorMessage:        row.ErrorMessage,
+			CreatedAt:           row.CreatedAt,
+			UpdatedAt:           row.UpdatedAt,
+		}
 
-		_, scope, err := requireCaseVisible(ctx, tx, actor, t.CaseID)
+		_, scope, err := requireCaseVisible(ctx, q, actor, t.CaseID)
 		if err != nil {
 			return err
 		}
-		if pm == string(domain.ModeHumanOnly) {
+		if row.ProcessingMode == string(domain.ModeHumanOnly) {
 			return domain.ForbiddenError("case is marked human_only and cannot be claimed by AI")
 		}
-		if pm == string(domain.ModeHumanFirst) && rel == 0 {
+		if row.ProcessingMode == string(domain.ModeHumanFirst) && row.AiReleased == 0 {
 			return domain.ForbiddenError("case is human_first and has not been released to AI")
 		}
-		if appState == string(domain.StateArchived) {
+		if row.ApprovalState == string(domain.StateArchived) {
 			return domain.ConflictError("case_archived", "case is archived", nil)
 		}
-		if in.BaseRevisionID != "" && in.BaseRevisionID != curRev {
+		if in.BaseRevisionID != "" && in.BaseRevisionID != row.CurrentRevisionID {
 			return domain.ConflictError("revision_conflict", "case revision changed before claim", map[string]any{
-				"current_revision_id": curRev,
+				"current_revision_id": row.CurrentRevisionID,
 			})
 		}
-		if t.BaseRevisionID != curRev {
+		if t.BaseRevisionID != row.CurrentRevisionID {
 			return domain.ConflictError("revision_conflict", "task base_revision_id is stale", map[string]any{
-				"current_revision_id": curRev,
+				"current_revision_id": row.CurrentRevisionID,
 			})
 		}
 
 		nowTime := time.Now().UTC()
 		now := nowTime.Format(time.RFC3339Nano)
-		if t.State == "leased" && leaseExp.Valid {
-			if expT, pErr := time.Parse(time.RFC3339Nano, leaseExp.String); pErr == nil && expT.After(nowTime) {
+		if t.State == "leased" && row.LeaseExpiresAt.Valid {
+			if expT, pErr := time.Parse(time.RFC3339Nano, row.LeaseExpiresAt.String); pErr == nil && expT.After(nowTime) {
 				return domain.ConflictError("task_already_leased", "task is currently leased by another worker", map[string]any{
-					"lease_expires_at": leaseExp.String,
+					"lease_expires_at": row.LeaseExpiresAt.String,
 				})
 			}
 		} else if t.State != "queued" && t.State != "leased" {
@@ -200,18 +196,18 @@ func (s *Service) ClaimAITask(ctx context.Context, actor *domain.Actor, taskID s
 
 		newLeaseID := id.New()
 		newExp := nowTime.Add(s.cfg.LeaseDuration).Format(time.RFC3339Nano)
-		var tokArg any = nil
-		if actor.TokenID != "" {
-			tokArg = actor.TokenID
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE ai_tasks SET state = 'leased', lease_id = ?, leased_by_token_id = ?, leased_by_actor_id = ?, lease_expires_at = ?, updated_at = ?
-			WHERE id = ?
-		`, newLeaseID, tokArg, actor.AccountID, newExp, now, t.ID); err != nil {
+		if err := q.LeaseAITask(ctx, sqlc.LeaseAITaskParams{
+			LeaseID:         nullStr(newLeaseID),
+			LeasedByTokenID: nullStr(actor.TokenID),
+			LeasedByActorID: nullStr(actor.AccountID),
+			LeaseExpiresAt:  nullStr(newExp),
+			UpdatedAt:       now,
+			ID:              t.ID,
+		}); err != nil {
 			return err
 		}
 
-		if err := s.appendEventTx(ctx, tx, t.CaseID, curRev, curRev, actor, "ai_task_claimed", "", map[string]any{
+		if err := s.appendEventTx(ctx, q, t.CaseID, row.CurrentRevisionID, row.CurrentRevisionID, actor, "ai_task_claimed", "", map[string]any{
 			"task_id":          t.ID,
 			"lease_id":         newLeaseID,
 			"lease_expires_at": newExp,
@@ -225,7 +221,7 @@ func (s *Service) ClaimAITask(ctx context.Context, actor *domain.Actor, taskID s
 		t.LeaseExpiresAt = newExp
 		t.UpdatedAt = now
 
-		c, err := s.loadCaseTx(ctx, tx, actor, t.CaseID)
+		c, err := s.loadCaseTx(ctx, q, actor, t.CaseID)
 		if err != nil {
 			return err
 		}
@@ -282,12 +278,12 @@ func (s *Service) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 	}
 
 	var updated *domain.Case
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		_, scope, err := requireCaseVisible(ctx, tx, actor, caseID)
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		_, scope, err := requireCaseVisible(ctx, q, actor, caseID)
 		if err != nil {
 			return err
 		}
-		state, err := s.loadCaseRevisionStateTx(ctx, tx, caseID)
+		state, err := s.loadCaseRevisionStateTx(ctx, q, caseID)
 		if err != nil {
 			return err
 		}
@@ -307,29 +303,29 @@ func (s *Service) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 		}
 
 		if in.LeaseID != "" {
-			var taskID, tState string
-			err := tx.QueryRowContext(ctx, `
-				SELECT id, state FROM ai_tasks WHERE case_id = ? AND lease_id = ?
-			`, caseID, in.LeaseID).Scan(&taskID, &tState)
+			leaseRow, err := q.GetAITaskLeaseState(ctx, sqlc.GetAITaskLeaseStateParams{
+				CaseID:  caseID,
+				LeaseID: nullStr(in.LeaseID),
+			})
 			if errors.Is(err, sql.ErrNoRows) {
 				return domain.ConflictError("invalid_lease", "lease_id does not match an active task on this case", nil)
 			}
 			if err != nil {
 				return err
 			}
-			if tState != "leased" {
-				return domain.ConflictError("lease_not_active", fmt.Sprintf("lease is in state %q", tState), nil)
+			if leaseRow.State != "leased" {
+				return domain.ConflictError("lease_not_active", fmt.Sprintf("lease is in state %q", leaseRow.State), nil)
 			}
 		}
 
 		if in.SuggestedScope != nil {
-			if err := requireScopeAccess(ctx, tx, actor, *in.SuggestedScope); err != nil {
+			if err := requireScopeAccess(ctx, q, actor, *in.SuggestedScope); err != nil {
 				return domain.ForbiddenError("suggested_scope is not accessible to this credential")
 			}
 		}
 
 		facts := in.Facts
-		if err := s.canonicalizeFactsVendorTx(ctx, tx, actor, scope, &facts); err != nil {
+		if err := s.canonicalizeFactsVendorTx(ctx, q, actor, scope, &facts); err != nil {
 			return err
 		}
 		// Keep split_enabled valid for current scope during proposal; if agent proposed split on uncategorized,
@@ -347,7 +343,7 @@ func (s *Service) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 
 		now := nowUTC()
 		newRevID, err := s.insertRevisionTx(
-			ctx, tx, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "ai_proposal", actor,
+			ctx, q, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "ai_proposal", actor,
 			facts, in.SuggestedScope, in.RawExtraction, strings.TrimSpace(in.Model), in.SourceAttachmentIDs, in.Questions, validation, now,
 		)
 		if err != nil {
@@ -356,17 +352,21 @@ func (s *Service) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 
 		// Complete matching leased/queued AI task(s) for this base revision.
 		if in.LeaseID != "" {
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE ai_tasks SET state = 'complete', completed_revision_id = ?, updated_at = ?
-				WHERE case_id = ? AND lease_id = ?
-			`, newRevID, now, caseID, in.LeaseID); err != nil {
+			if err := q.CompleteAITaskByLease(ctx, sqlc.CompleteAITaskByLeaseParams{
+				CompletedRevisionID: nullStr(newRevID),
+				UpdatedAt:           now,
+				CaseID:              caseID,
+				LeaseID:             nullStr(in.LeaseID),
+			}); err != nil {
 				return err
 			}
 		} else {
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE ai_tasks SET state = 'complete', completed_revision_id = ?, updated_at = ?
-				WHERE case_id = ? AND base_revision_id = ? AND state IN ('queued', 'leased')
-			`, newRevID, now, caseID, in.BaseRevisionID); err != nil {
+			if err := q.CompleteAITaskByBaseRevision(ctx, sqlc.CompleteAITaskByBaseRevisionParams{
+				CompletedRevisionID: nullStr(newRevID),
+				UpdatedAt:           now,
+				CaseID:              caseID,
+				BaseRevisionID:      in.BaseRevisionID,
+			}); err != nil {
 				return err
 			}
 		}
@@ -376,10 +376,10 @@ func (s *Service) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 		if newAppState == domain.StateDraft {
 			newAppState = domain.StatePendingReview
 		}
-		if err := s.updateCaseFactsAndStateTx(ctx, tx, caseID, newRevID, newAppState, true, 0, 1, 0, state.InNeedsInfo, facts, now); err != nil {
+		if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, newRevID, newAppState, true, 0, 1, 0, state.InNeedsInfo, facts, now); err != nil {
 			return err
 		}
-		if err := s.appendEventTx(ctx, tx, caseID, newRevID, state.CurrentRevisionID, actor, "proposal_submitted", in.Comment, map[string]any{
+		if err := s.appendEventTx(ctx, q, caseID, newRevID, state.CurrentRevisionID, actor, "proposal_submitted", in.Comment, map[string]any{
 			"model":           in.Model,
 			"suggested_scope": in.SuggestedScope,
 			"questions":       in.Questions,
@@ -387,7 +387,7 @@ func (s *Service) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 			return err
 		}
 
-		updated, err = s.loadCaseTx(ctx, tx, actor, caseID)
+		updated, err = s.loadCaseTx(ctx, q, actor, caseID)
 		return err
 	})
 	return updated, err

@@ -5,8 +5,9 @@ Start an interactive loopback server seeded with a disposable txtar scenario.
 
 
 Flags:
-    {{formatFlagRow 17 29 "--listen string" "(default: \"127.0.0.1:8080\")" "Loopback HTTP listen address"}}
-    {{formatFlagRow 17 29 "-h, --help" "" "Print this help message"}}
+    {{formatFlagRow 19 29 "--listen string" "(default: \"127.0.0.1:8080\")" "Loopback HTTP listen address"}}
+    {{formatFlagRow 19 29 "--data-dir string" "" "Optional directory for scenario database/blobs (refuses if records.db exists; temp dir cleaned on exit when unset)"}}
+    {{formatFlagRow 19 29 "-h, --help" "" "Print this help message"}}
 
 Positional Arguments:
     {{formatHelpRow 10 "[files...]" "(min: 0, max: 1) Optional path to a .txtar scenario file (defaults to embedded dogfood fixture)"}}

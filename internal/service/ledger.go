@@ -2,12 +2,12 @@ package service
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 
+	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/id"
 	"github.com/arran4/records/internal/money"
@@ -17,10 +17,10 @@ func (s *Service) GetGroupLedger(ctx context.Context, actor *domain.Actor, group
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
-	if err := requireGroupAccess(ctx, s.db, actor, groupID); err != nil {
+	if err := requireGroupAccess(ctx, s.q, actor, groupID); err != nil {
 		return nil, err
 	}
-	g, err := s.loadGroupByID(ctx, s.db, groupID, actor.AccountID)
+	g, err := s.loadGroupByID(ctx, s.q, groupID, actor.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -59,49 +59,33 @@ func (s *Service) GetGroupLedger(ctx context.Context, actor *domain.Actor, group
 		return b
 	}
 
-	extraWhere := ""
+	var agentOnly int64
 	if actor.Kind == domain.ActorAgent {
-		extraWhere = ` AND ` + agentCaseEligibilitySQL
+		agentOnly = 1
 	}
-
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT c.id, c.vendor_name, c.record_date, c.currency, c.total_minor, c.financial_unresolved, c.discrepancy_summary_json,
-		       r.facts_json, r.validation_json
-		FROM cases c
-		JOIN case_revisions r ON r.id = c.approved_revision_id
-		WHERE c.scope_kind = 'group'
-		  AND c.group_id = ?
-		  AND c.approved_revision_id IS NOT NULL
-		  AND c.approval_state IN ('approved', 'approved_with_discrepancy')
-		  AND c.split_enabled = 1`+extraWhere+`
-		ORDER BY c.record_date ASC, c.created_at ASC
-	`, groupID)
+	splitRows, err := s.q.ListApprovedSplitCasesForGroup(ctx, sqlc.ListApprovedSplitCasesForGroupParams{
+		GroupID:   nullStr(groupID),
+		AgentOnly: agentOnly,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("query group ledger cases: %w", err)
 	}
-	defer rows.Close()
 
-	for rows.Next() {
-		var caseID, vendorName, recDate, currency, discJSON, factsJSON, valJSON string
-		var total sql.NullInt64
-		var finUnres int
-		if err := rows.Scan(&caseID, &vendorName, &recDate, &currency, &total, &finUnres, &discJSON, &factsJSON, &valJSON); err != nil {
-			return nil, err
-		}
-		if finUnres != 0 {
+	for _, r := range splitRows {
+		if r.FinancialUnresolved != 0 {
 			var discs []domain.Discrepancy
-			_ = json.Unmarshal([]byte(discJSON), &discs)
+			_ = json.Unmarshal([]byte(r.DiscrepancySummaryJson), &discs)
 			var totPtr *int64
-			if total.Valid {
-				v := total.Int64
+			if r.TotalMinor.Valid {
+				v := r.TotalMinor.Int64
 				totPtr = &v
 			}
-			ledger.UnresolvedCaseIDs = append(ledger.UnresolvedCaseIDs, caseID)
+			ledger.UnresolvedCaseIDs = append(ledger.UnresolvedCaseIDs, r.ID)
 			ledger.UnresolvedCases = append(ledger.UnresolvedCases, domain.UnresolvedLedgerCase{
-				CaseID:        caseID,
-				VendorName:    vendorName,
-				RecordDate:    recDate,
-				Currency:      currency,
+				CaseID:        r.ID,
+				VendorName:    r.VendorName,
+				RecordDate:    r.RecordDate,
+				Currency:      r.Currency,
 				TotalMinor:    totPtr,
 				Discrepancies: discs,
 			})
@@ -110,8 +94,9 @@ func (s *Service) GetGroupLedger(ctx context.Context, actor *domain.Actor, group
 
 		var facts domain.RecordFacts
 		var val domain.ValidationReport
-		_ = json.Unmarshal([]byte(factsJSON), &facts)
-		_ = json.Unmarshal([]byte(valJSON), &val)
+		_ = json.Unmarshal([]byte(r.FactsJson), &facts)
+		_ = json.Unmarshal([]byte(r.ValidationJson), &val)
+		currency := r.Currency
 		if facts.Currency != "" {
 			currency = facts.Currency
 		}
@@ -141,37 +126,28 @@ func (s *Service) GetGroupLedger(ctx context.Context, actor *domain.Actor, group
 			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
 
-	// Apply group repayments.
-	repRows, err := s.db.QueryContext(ctx, `
-		SELECT id, group_id, from_party_kind, from_party_id, to_party_kind, to_party_id,
-		       currency, amount_minor, COALESCE(linked_case_id, ''), repaid_at, reference, note,
-		       recorded_by_actor_id, origin_instance_id, created_at
-		FROM repayments
-		WHERE group_id = ?
-		ORDER BY repaid_at DESC, created_at DESC
-	`, groupID)
+	repRows, err := s.q.ListRepaymentsForGroup(ctx, groupID)
 	if err != nil {
 		return nil, fmt.Errorf("query repayments: %w", err)
 	}
-	defer repRows.Close()
 
-	for repRows.Next() {
-		var rep domain.Repayment
-		var fpk, fpid, tpk, tpid string
-		if err := repRows.Scan(
-			&rep.ID, &rep.GroupID, &fpk, &fpid, &tpk, &tpid,
-			&rep.Currency, &rep.AmountMinor, &rep.LinkedCaseID, &rep.RepaidAt, &rep.Reference, &rep.Note,
-			&rep.RecordedByID, &rep.OriginInstanceID, &rep.CreatedAt,
-		); err != nil {
-			return nil, err
+	for _, r := range repRows {
+		rep := domain.Repayment{
+			ID:               r.ID,
+			GroupID:          r.GroupID,
+			From:             s.resolvePartyLabel(ctx, s.q, domain.PartyRef{Kind: domain.PartyKind(r.FromPartyKind), ID: r.FromPartyID}),
+			To:               s.resolvePartyLabel(ctx, s.q, domain.PartyRef{Kind: domain.PartyKind(r.ToPartyKind), ID: r.ToPartyID}),
+			Currency:         r.Currency,
+			AmountMinor:      r.AmountMinor,
+			LinkedCaseID:     r.LinkedCaseID,
+			RepaidAt:         r.RepaidAt,
+			Reference:        r.Reference,
+			Note:             r.Note,
+			RecordedByID:     r.RecordedByActorID,
+			OriginInstanceID: r.OriginInstanceID,
+			CreatedAt:        r.CreatedAt,
 		}
-		rep.From = domain.PartyRef{Kind: domain.PartyKind(fpk), ID: fpid}
-		rep.To = domain.PartyRef{Kind: domain.PartyKind(tpk), ID: tpid}
 		ledger.Repayments = append(ledger.Repayments, rep)
 
 		fb := getBucket(rep.Currency, rep.From)
@@ -180,19 +156,10 @@ func (s *Service) GetGroupLedger(ctx context.Context, actor *domain.Actor, group
 		tb := getBucket(rep.Currency, rep.To)
 		tb.RepaidInMinor += rep.AmountMinor
 	}
-	if err := repRows.Err(); err != nil {
-		return nil, err
-	}
-	_ = repRows.Close()
-
-	for i := range ledger.Repayments {
-		ledger.Repayments[i].From = s.resolvePartyLabel(ctx, s.db, ledger.Repayments[i].From)
-		ledger.Repayments[i].To = s.resolvePartyLabel(ctx, s.db, ledger.Repayments[i].To)
-	}
 
 	byCur := map[string][]domain.PartyBalance{}
 	for _, b := range acc {
-		b.Party = s.resolvePartyLabel(ctx, s.db, b.Party)
+		b.Party = s.resolvePartyLabel(ctx, s.q, b.Party)
 		b.NetMinor = b.ContributedMinor - b.AllocatedMinor + b.RepaidOutMinor - b.RepaidInMinor
 		ledger.Balances = append(ledger.Balances, *b)
 		byCur[b.Currency] = append(byCur[b.Currency], *b)
@@ -269,18 +236,15 @@ func (s *Service) RecordRepayment(ctx context.Context, actor *domain.Actor, grou
 	}
 
 	var rep *domain.Repayment
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		if err := requireGroupAccess(ctx, tx, actor, groupID); err != nil {
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		if err := requireGroupAccess(ctx, q, actor, groupID); err != nil {
 			return err
 		}
-		var linkedArg any = nil
 		if strings.TrimSpace(in.LinkedCaseID) != "" {
-			var cScope, cGid string
-			err := tx.QueryRowContext(ctx, `SELECT scope_kind, COALESCE(group_id, '') FROM cases WHERE id = ?`, in.LinkedCaseID).Scan(&cScope, &cGid)
-			if err != nil || cScope != string(domain.ScopeGroup) || cGid != groupID {
+			cs, err := q.GetCaseScopeByID(ctx, in.LinkedCaseID)
+			if err != nil || cs.ScopeKind != string(domain.ScopeGroup) || cs.GroupID != groupID {
 				return domain.ValidationError("invalid_linked_case", "linked case does not belong to this group", nil)
 			}
-			linkedArg = in.LinkedCaseID
 		}
 
 		now := nowUTC()
@@ -289,21 +253,28 @@ func (s *Service) RecordRepayment(ctx context.Context, actor *domain.Actor, grou
 			repaidAt = now[:10]
 		}
 		repID := id.New()
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO repayments (
-				id, group_id, from_party_kind, from_party_id, to_party_kind, to_party_id,
-				currency, amount_minor, linked_case_id, repaid_at, reference, note,
-				recorded_by_actor_id, origin_instance_id, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, repID, groupID, string(in.From.Kind), in.From.ID, string(in.To.Kind), in.To.ID,
-			cur, in.AmountMinor, linkedArg, repaidAt, strings.TrimSpace(in.Reference), strings.TrimSpace(in.Note),
-			actor.AccountID, s.instanceID, now,
-		); err != nil {
+		if err := q.InsertRepayment(ctx, sqlc.InsertRepaymentParams{
+			ID:                repID,
+			GroupID:           groupID,
+			FromPartyKind:     string(in.From.Kind),
+			FromPartyID:       in.From.ID,
+			ToPartyKind:       string(in.To.Kind),
+			ToPartyID:         in.To.ID,
+			Currency:          cur,
+			AmountMinor:       in.AmountMinor,
+			LinkedCaseID:      nullStr(in.LinkedCaseID),
+			RepaidAt:          repaidAt,
+			Reference:         strings.TrimSpace(in.Reference),
+			Note:              strings.TrimSpace(in.Note),
+			RecordedByActorID: actor.AccountID,
+			OriginInstanceID:  s.instanceID,
+			CreatedAt:         now,
+		}); err != nil {
 			return fmt.Errorf("insert repayment: %w", err)
 		}
 
 		if in.LinkedCaseID != "" {
-			if err := s.appendEventTx(ctx, tx, in.LinkedCaseID, "", "", actor, "repayment_recorded", in.Note, map[string]any{
+			if err := s.appendEventTx(ctx, q, in.LinkedCaseID, "", "", actor, "repayment_recorded", in.Note, map[string]any{
 				"repayment_id": repID,
 				"currency":     cur,
 				"amount_minor": in.AmountMinor,
@@ -317,8 +288,8 @@ func (s *Service) RecordRepayment(ctx context.Context, actor *domain.Actor, grou
 		rep = &domain.Repayment{
 			ID:               repID,
 			GroupID:          groupID,
-			From:             s.resolvePartyLabel(ctx, tx, in.From),
-			To:               s.resolvePartyLabel(ctx, tx, in.To),
+			From:             s.resolvePartyLabel(ctx, q, in.From),
+			To:               s.resolvePartyLabel(ctx, q, in.To),
 			Currency:         cur,
 			AmountMinor:      in.AmountMinor,
 			LinkedCaseID:     in.LinkedCaseID,

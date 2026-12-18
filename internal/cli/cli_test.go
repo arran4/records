@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/arran4/records/internal/cli"
 )
 
 type safeBuffer struct {
@@ -316,5 +318,57 @@ func TestCLIScenarioVerifyApplyAndServe(t *testing.T) {
 	}
 	if _, err := os.Stat(tmpDir); !os.IsNotExist(err) {
 		t.Fatalf("expected disposable temp dir %s removed on exit", tmpDir)
+	}
+}
+
+func TestLoadConfigPrecedenceAndRedaction(t *testing.T) {
+	env := map[string]string{
+		"RECORDS_DATA_DIR":           "/env/data",
+		"RECORDS_LISTEN":             "127.0.0.1:9090",
+		"RECORDS_MAX_UPLOAD_MB":      "25",
+		"RECORDS_COOKIE_SECURE":      "true",
+		"RECORDS_LEASE_MINUTES":      "15",
+		"RECORDS_AGENT_TOKEN":        "rec_secret_123",
+		"RECORDS_BOOTSTRAP_PASSWORD": "secret-password",
+	}
+	getenv := func(k string) string { return env[k] }
+
+	cfgEnv := cli.LoadConfig("", getenv)
+	if cfgEnv.DataDir != "/env/data" || cfgEnv.DBPath != "/env/data/records.db" || cfgEnv.BlobsDir != "/env/data/blobs" {
+		t.Fatalf("unexpected env config paths: %+v", cfgEnv)
+	}
+	if cfgEnv.Listen != "127.0.0.1:9090" || cfgEnv.MaxUploadMB != 25 || !cfgEnv.CookieSecure || cfgEnv.LeaseMinutes != 15 {
+		t.Fatalf("unexpected env config values: %+v", cfgEnv)
+	}
+
+	// Explicit --data-dir overrides RECORDS_DATA_DIR while preserving other env overrides.
+	cfgFlag := cli.LoadConfig("/flag/data", getenv)
+	if cfgFlag.DataDir != "/flag/data" || cfgFlag.DBPath != "/flag/data/records.db" || cfgFlag.BlobsDir != "/flag/data/blobs" {
+		t.Fatalf("flag override failed: %+v", cfgFlag)
+	}
+
+	redacted := cli.FormatRedactedConfig(cfgFlag, getenv)
+	if strings.Contains(redacted, "rec_secret_123") || strings.Contains(redacted, "secret-password") {
+		t.Fatalf("secrets leaked in FormatRedactedConfig:\n%s", redacted)
+	}
+	if !strings.Contains(redacted, "RECORDS_AGENT_TOKEN=[REDACTED]") || !strings.Contains(redacted, "RECORDS_BOOTSTRAP_PASSWORD=[REDACTED]") {
+		t.Fatalf("expected [REDACTED] markers:\n%s", redacted)
+	}
+}
+
+func TestScenarioServeRefusesExistingDatabase(t *testing.T) {
+	bin := buildRecordsBinary(t)
+	existingDir := t.TempDir()
+	// Pre-populate an existing records.db via migrate.
+	if out, err := exec.Command(bin, "migrate", "--data-dir", existingDir).CombinedOutput(); err != nil {
+		t.Fatalf("migrate failed: %v\n%s", err, out)
+	}
+	addr := freeLoopbackAddr(t)
+	out, err := exec.Command(bin, "scenario", "serve", "--listen", addr, "--data-dir", existingDir).CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected scenario serve --data-dir on existing database to fail; output:\n%s", out)
+	}
+	if !strings.Contains(string(out), "refusing to overwrite") {
+		t.Fatalf("expected refusal message, got:\n%s", out)
 	}
 }

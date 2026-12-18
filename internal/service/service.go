@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/storage"
 )
@@ -22,6 +23,7 @@ type Config struct {
 // Service implements the shared transactional application layer for UI, REST, MCP, and CLI.
 type Service struct {
 	db         *sql.DB
+	q          *sqlc.Queries
 	blobs      *storage.Store
 	instanceID string
 	cfg        Config
@@ -35,12 +37,14 @@ func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Se
 	if cfg.SessionTTL <= 0 {
 		cfg.SessionTTL = 14 * 24 * time.Hour
 	}
-	var instID string
-	if err := db.QueryRowContext(ctx, `SELECT instance_id FROM instance_meta WHERE id = 1`).Scan(&instID); err != nil {
+	q := sqlc.New(db)
+	instID, err := q.GetInstanceID(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("read instance_id: %w", err)
 	}
 	return &Service{
 		db:         db,
+		q:          q,
 		blobs:      blobs,
 		instanceID: instID,
 		cfg:        cfg,
@@ -61,7 +65,7 @@ func nowUTC() string {
 	return time.Now().UTC().Format(time.RFC3339Nano)
 }
 
-func (s *Service) withTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+func (s *Service) withTx(ctx context.Context, fn func(q *sqlc.Queries) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -72,7 +76,7 @@ func (s *Service) withTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 			panic(p)
 		}
 	}()
-	if err := fn(tx); err != nil {
+	if err := fn(s.q.WithTx(tx)); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
@@ -82,10 +86,25 @@ func (s *Service) withTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return nil
 }
 
-type queryable interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+func nullStr(s string) sql.NullString {
+	if s == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: s, Valid: true}
+}
+
+func nullStrPtr(p *string) sql.NullString {
+	if p == nil || *p == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: *p, Valid: true}
+}
+
+func nullInt64Ptr(p *int64) sql.NullInt64 {
+	if p == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: *p, Valid: true}
 }
 
 func requireHuman(actor *domain.Actor) error {
@@ -108,7 +127,7 @@ func requireScope(actor *domain.Actor, scope string) error {
 	return nil
 }
 
-func requireGroupAccess(ctx context.Context, q queryable, actor *domain.Actor, groupID string) error {
+func requireGroupAccess(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, groupID string) error {
 	if actor == nil {
 		return domain.UnauthorizedError("authentication required")
 	}
@@ -118,12 +137,10 @@ func requireGroupAccess(ctx context.Context, q queryable, actor *domain.Actor, g
 	if !actor.CanAccessGroup(groupID) {
 		return domain.NotFoundError("group not found")
 	}
-	var exists int
-	err := q.QueryRowContext(ctx, `
-		SELECT 1 FROM group_members
-		WHERE group_id = ? AND account_id = ?
-		LIMIT 1
-	`, groupID, actor.AccountID).Scan(&exists)
+	_, err := q.CheckGroupMembership(ctx, sqlc.CheckGroupMembershipParams{
+		GroupID:   groupID,
+		AccountID: nullStr(actor.AccountID),
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.NotFoundError("group not found")
 	}
@@ -133,7 +150,7 @@ func requireGroupAccess(ctx context.Context, q queryable, actor *domain.Actor, g
 	return nil
 }
 
-func requireScopeAccess(ctx context.Context, q queryable, actor *domain.Actor, scope domain.Scope) error {
+func requireScopeAccess(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, scope domain.Scope) error {
 	if actor == nil {
 		return domain.UnauthorizedError("authentication required")
 	}
@@ -164,17 +181,11 @@ func isCaseAgentEligible(mode domain.ProcessingMode, aiReleased bool) bool {
 	}
 }
 
-func requireCaseVisible(ctx context.Context, q queryable, actor *domain.Actor, caseID string) (ownerAccountID string, scope domain.Scope, err error) {
+func requireCaseVisible(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, caseID string) (ownerAccountID string, scope domain.Scope, err error) {
 	if actor == nil {
 		return "", domain.Scope{}, domain.UnauthorizedError("authentication required")
 	}
-	var scopeKind, processingMode string
-	var groupID sql.NullString
-	var aiReleased int
-	err = q.QueryRowContext(ctx, `
-		SELECT owner_account_id, scope_kind, group_id, processing_mode, ai_released
-		FROM cases WHERE id = ?
-	`, caseID).Scan(&ownerAccountID, &scopeKind, &groupID, &processingMode, &aiReleased)
+	row, err := q.GetCaseVisibility(ctx, caseID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", domain.Scope{}, domain.NotFoundError("case not found")
 	}
@@ -182,7 +193,8 @@ func requireCaseVisible(ctx context.Context, q queryable, actor *domain.Actor, c
 		return "", domain.Scope{}, fmt.Errorf("load case visibility: %w", err)
 	}
 
-	scope = domain.Scope{Kind: domain.ScopeKind(scopeKind), GroupID: groupID.String}
+	ownerAccountID = row.OwnerAccountID
+	scope = domain.Scope{Kind: domain.ScopeKind(row.ScopeKind), GroupID: row.GroupID.String}
 	if scope.Kind == domain.ScopeUncategorized {
 		if ownerAccountID != actor.AccountID || !actor.CanAccessUncategorized() {
 			return "", domain.Scope{}, domain.NotFoundError("case not found")
@@ -191,7 +203,7 @@ func requireCaseVisible(ctx context.Context, q queryable, actor *domain.Actor, c
 		return "", domain.Scope{}, domain.NotFoundError("case not found")
 	}
 
-	if actor.Kind == domain.ActorAgent && !isCaseAgentEligible(domain.ProcessingMode(processingMode), aiReleased != 0) {
+	if actor.Kind == domain.ActorAgent && !isCaseAgentEligible(domain.ProcessingMode(row.ProcessingMode), row.AiReleased != 0) {
 		return "", domain.Scope{}, domain.NotFoundError("case not found")
 	}
 	return ownerAccountID, scope, nil

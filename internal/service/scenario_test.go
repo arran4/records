@@ -25,7 +25,8 @@ func loadTxtar(t *testing.T, name string) map[string][]byte {
 	}
 	out := make(map[string][]byte, len(ar.Files))
 	for _, f := range ar.Files {
-		out[f.Name] = bytes.TrimSpace(f.Data)
+		// Preserve exact raw bytes from the archive; JSON unmarshaling ignores trailing whitespace.
+		out[f.Name] = append([]byte(nil), f.Data...)
 	}
 	return out
 }

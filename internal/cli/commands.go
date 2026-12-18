@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -16,7 +14,6 @@ import (
 	"github.com/arran4/records/docs"
 	"github.com/arran4/records/internal/api"
 	"github.com/arran4/records/internal/db"
-	"github.com/arran4/records/internal/domain"
 	mcpserver "github.com/arran4/records/internal/mcp"
 	"github.com/arran4/records/internal/scenario"
 	"github.com/arran4/records/internal/service"
@@ -25,57 +22,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type appConfig struct {
-	Listen       string
-	DataDir      string
-	DBPath       string
-	BlobsDir     string
-	MaxUploadMB  int64
-	CookieSecure bool
-	LeaseMinutes int
+func loadConfig(dataDirOverride string) AppConfig {
+	return LoadConfig(dataDirOverride, os.Getenv)
 }
 
-func loadConfig(dataDirOverride string) appConfig {
-	dataDir := strings.TrimSpace(dataDirOverride)
-	if dataDir == "" {
-		dataDir = strings.TrimSpace(os.Getenv("RECORDS_DATA_DIR"))
-	}
-	if dataDir == "" {
-		dataDir = "./data"
-	}
-	listen := strings.TrimSpace(os.Getenv("RECORDS_LISTEN"))
-	if listen == "" {
-		listen = ":8080"
-	}
-	dbPath := strings.TrimSpace(os.Getenv("RECORDS_DB_PATH"))
-	if dbPath == "" {
-		dbPath = filepath.Join(dataDir, "records.db")
-	}
-	blobsDir := strings.TrimSpace(os.Getenv("RECORDS_BLOBS_DIR"))
-	if blobsDir == "" {
-		blobsDir = filepath.Join(dataDir, "blobs")
-	}
-	maxMB := int64(50)
-	if v, err := strconv.ParseInt(os.Getenv("RECORDS_MAX_UPLOAD_MB"), 10, 64); err == nil && v > 0 {
-		maxMB = v
-	}
-	cookieSecure := strings.EqualFold(os.Getenv("RECORDS_COOKIE_SECURE"), "true") || os.Getenv("RECORDS_COOKIE_SECURE") == "1"
-	leaseMins := 10
-	if v, err := strconv.Atoi(os.Getenv("RECORDS_LEASE_MINUTES")); err == nil && v > 0 {
-		leaseMins = v
-	}
-	return appConfig{
-		Listen:       listen,
-		DataDir:      dataDir,
-		DBPath:       dbPath,
-		BlobsDir:     blobsDir,
-		MaxUploadMB:  maxMB,
-		CookieSecure: cookieSecure,
-		LeaseMinutes: leaseMins,
-	}
-}
-
-func openService(ctx context.Context, cfg appConfig) (*service.Service, func(), error) {
+func openService(ctx context.Context, cfg AppConfig) (*service.Service, func(), error) {
 	sqlDB, err := db.Open(ctx, cfg.DBPath)
 	if err != nil {
 		return nil, nil, err
@@ -260,28 +211,11 @@ type TokenCmd struct{}
 func TokenCreate(dataDir string, email string, name string, scopesCSV string, allowUncat bool, groupsCSV string) error {
 	cfg := loadConfig(dataDir)
 	ctx := context.Background()
-	sqlDB, err := db.Open(ctx, cfg.DBPath)
+	svc, cleanup, err := openService(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	defer sqlDB.Close()
-
-	cleanEmail := strings.TrimSpace(strings.ToLower(email))
-	var accountID, displayName, selfContactID string
-	var isAdminInt int
-	if err := sqlDB.QueryRowContext(ctx, `SELECT id, display_name, self_contact_id, is_admin FROM accounts WHERE email = ?`, cleanEmail).
-		Scan(&accountID, &displayName, &selfContactID, &isAdminInt); err != nil {
-		return fmt.Errorf("lookup account %q: %w", email, err)
-	}
-
-	blobs, err := storage.New(cfg.BlobsDir, cfg.MaxUploadMB<<20)
-	if err != nil {
-		return err
-	}
-	svc, err := service.New(ctx, sqlDB, blobs, service.Config{})
-	if err != nil {
-		return err
-	}
+	defer cleanup()
 
 	var scopes []string
 	if strings.TrimSpace(scopesCSV) != "" {
@@ -299,16 +233,7 @@ func TokenCreate(dataDir string, email string, name string, scopesCSV string, al
 			}
 		}
 	}
-	actor := &domain.Actor{
-		Kind:               domain.ActorHuman,
-		AccountID:          accountID,
-		DisplayName:        displayName,
-		Email:              cleanEmail,
-		SelfContactID:      selfContactID,
-		AllowUncategorized: true,
-		IsAdmin:            isAdminInt != 0,
-	}
-	raw, tok, err := svc.CreateAgentToken(ctx, actor, service.CreateAgentTokenInput{
+	raw, tok, err := svc.CreateAgentTokenByEmail(ctx, email, service.CreateAgentTokenInput{
 		Name:               name,
 		Scopes:             scopes,
 		AllowedGroupIDs:    groups,
@@ -362,21 +287,7 @@ func MCP(dataDir string, token string) error {
 //	dataDir: --data-dir Persistent data directory
 func Config(dataDir string) error {
 	cfg := loadConfig(dataDir)
-	redact := func(env string) string {
-		if os.Getenv(env) != "" {
-			return "[REDACTED]"
-		}
-		return "(unset)"
-	}
-	fmt.Printf("RECORDS_LISTEN=%s\n", cfg.Listen)
-	fmt.Printf("RECORDS_DATA_DIR=%s\n", cfg.DataDir)
-	fmt.Printf("RECORDS_DB_PATH=%s\n", cfg.DBPath)
-	fmt.Printf("RECORDS_BLOBS_DIR=%s\n", cfg.BlobsDir)
-	fmt.Printf("RECORDS_MAX_UPLOAD_MB=%d\n", cfg.MaxUploadMB)
-	fmt.Printf("RECORDS_COOKIE_SECURE=%v\n", cfg.CookieSecure)
-	fmt.Printf("RECORDS_LEASE_MINUTES=%d\n", cfg.LeaseMinutes)
-	fmt.Printf("RECORDS_AGENT_TOKEN=%s\n", redact("RECORDS_AGENT_TOKEN"))
-	fmt.Printf("RECORDS_BOOTSTRAP_PASSWORD=%s\n", redact("RECORDS_BOOTSTRAP_PASSWORD"))
+	fmt.Print(FormatRedactedConfig(cfg, os.Getenv))
 	return nil
 }
 
@@ -387,9 +298,10 @@ type ScenarioCmd struct{}
 //
 // Flags:
 //
-//	listen: --listen (default: "127.0.0.1:8080") Loopback HTTP listen address
-//	files:  @1...    (min: 0, max: 1) Optional path to a .txtar scenario file (defaults to embedded dogfood fixture)
-func ScenarioServe(listen string, files ...string) error {
+//	listen:  --listen   (default: "127.0.0.1:8080") Loopback HTTP listen address
+//	dataDir: --data-dir Optional directory for scenario database/blobs (refuses if records.db exists; temp dir cleaned on exit when unset)
+//	files:   @1...      (min: 0, max: 1) Optional path to a .txtar scenario file (defaults to embedded dogfood fixture)
+func ScenarioServe(listen string, dataDir string, files ...string) error {
 	if err := scenario.ValidateLoopbackAddr(listen); err != nil {
 		return err
 	}
@@ -405,7 +317,7 @@ func ScenarioServe(listen string, files ...string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	loaded, err := scenario.Apply(ctx, ar)
+	loaded, err := scenario.ApplyInto(ctx, ar, dataDir)
 	if err != nil {
 		return err
 	}
@@ -426,7 +338,11 @@ func ScenarioServe(listen string, files ...string) error {
 	}
 
 	fmt.Printf("Records interactive scenario server (%s)\n", loaded.Spec.Name)
-	fmt.Printf("Disposable data dir : %s (cleaned up on exit)\n", loaded.TempDir)
+	if strings.TrimSpace(dataDir) == "" {
+		fmt.Printf("Disposable data dir : %s (cleaned up on exit)\n", loaded.TempDir)
+	} else {
+		fmt.Printf("Scenario data dir   : %s\n", loaded.TempDir)
+	}
 	fmt.Printf("Web UI              : http://%s/\n", listen)
 	fmt.Printf("OpenAPI spec        : http://%s/openapi.yaml\n", listen)
 	fmt.Printf("MCP Streamable HTTP : http://%s/mcp\n", listen)

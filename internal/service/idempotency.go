@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
 )
 
@@ -26,23 +27,21 @@ func (s *Service) CheckIdempotency(ctx context.Context, actorID, operation, key,
 	if key == "" {
 		return false, 0, "", nil
 	}
-	var storedHash, storedResp string
-	var storedCode int
-	err = s.db.QueryRowContext(ctx, `
-		SELECT request_hash, status_code, response_json
-		FROM idempotency_keys
-		WHERE actor_id = ? AND operation = ? AND key = ?
-	`, actorID, operation, key).Scan(&storedHash, &storedCode, &storedResp)
+	row, err := s.q.GetIdempotencyKey(ctx, sqlc.GetIdempotencyKeyParams{
+		ActorID:   actorID,
+		Operation: operation,
+		Key:       key,
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, 0, "", nil
 	}
 	if err != nil {
 		return false, 0, "", fmt.Errorf("lookup idempotency key: %w", err)
 	}
-	if storedHash != requestHash {
+	if row.RequestHash != requestHash {
 		return false, 0, "", domain.NewError(domain.ErrIdempotencyConflict, "idempotency_conflict", "Idempotency-Key reused with a different request payload", nil)
 	}
-	return true, storedCode, storedResp, nil
+	return true, int(row.StatusCode), row.ResponseJson, nil
 }
 
 // SaveIdempotency records the serialized response for (actorID, operation, key, requestHash).
@@ -54,10 +53,13 @@ func (s *Service) SaveIdempotency(ctx context.Context, actorID, operation, key, 
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO idempotency_keys (actor_id, operation, key, request_hash, status_code, response_json, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(actor_id, operation, key) DO NOTHING
-	`, actorID, operation, key, requestHash, statusCode, string(b), nowUTC())
-	return err
+	return s.q.InsertIdempotencyKey(ctx, sqlc.InsertIdempotencyKeyParams{
+		ActorID:      actorID,
+		Operation:    operation,
+		Key:          key,
+		RequestHash:  requestHash,
+		StatusCode:   int64(statusCode),
+		ResponseJson: string(b),
+		CreatedAt:    nowUTC(),
+	})
 }

@@ -20,6 +20,7 @@ type ScenarioServe struct {
 	*Scenario
 	Flags         *flag.FlagSet
 	listen        string
+	dataDir       string
 	files         []string
 	SubCommands   map[string]func() Cmd
 	CommandAction func(c *ScenarioServe) error
@@ -88,6 +89,17 @@ func (c *ScenarioServe) Execute(args []string) (err error) {
 					}
 				}
 				c.listen = value
+
+			case "dataDir", "data-dir":
+				if !hasValue {
+					if i+1 < len(args) {
+						value = args[i+1]
+						i++
+					} else {
+						return c.usageError(cmd.UsageMissingFlagValue, name, nil, "flag %s requires a value", name)
+					}
+				}
+				c.dataDir = value
 			default:
 				return c.usageError(cmd.UsageUnknownFlag, name, nil, "unknown flag: --%s", name)
 			}
@@ -166,11 +178,13 @@ func (c *Scenario) NewScenarioServe() *ScenarioServe {
 	set.SetOutput(v.outputStderr())
 
 	set.StringVar(&v.listen, "listen", "127.0.0.1:8080", "Loopback HTTP listen address")
+
+	set.StringVar(&v.dataDir, "data-dir", "", "Optional directory for scenario database/blobs (refuses if records.db exists; temp dir cleaned on exit when unset)")
 	set.Usage = v.Usage
 
 	v.CommandAction = func(c *ScenarioServe) error {
 
-		err := cli.ScenarioServe(c.listen, c.files...)
+		err := cli.ScenarioServe(c.listen, c.dataDir, c.files...)
 		if err != nil {
 			var exitCode *cmd.ErrExitCode
 			if errors.As(err, &exitCode) {

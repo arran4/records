@@ -2,11 +2,11 @@ package service
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
 
+	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/id"
 )
@@ -26,12 +26,12 @@ func (s *Service) SaveDraft(ctx context.Context, actor *domain.Actor, caseID str
 	}
 
 	var updated *domain.Case
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		_, scope, err := requireCaseVisible(ctx, tx, actor, caseID)
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		_, scope, err := requireCaseVisible(ctx, q, actor, caseID)
 		if err != nil {
 			return err
 		}
-		state, err := s.loadCaseRevisionStateTx(ctx, tx, caseID)
+		state, err := s.loadCaseRevisionStateTx(ctx, q, caseID)
 		if err != nil {
 			return err
 		}
@@ -45,7 +45,7 @@ func (s *Service) SaveDraft(ctx context.Context, actor *domain.Actor, caseID str
 		if in.Facts != nil {
 			facts = *in.Facts
 		}
-		if err := s.canonicalizeFactsVendorTx(ctx, tx, actor, scope, &facts); err != nil {
+		if err := s.canonicalizeFactsVendorTx(ctx, q, actor, scope, &facts); err != nil {
 			return err
 		}
 		validation := ValidateAndNormalizeFacts(&facts, scope)
@@ -56,28 +56,28 @@ func (s *Service) SaveDraft(ctx context.Context, actor *domain.Actor, caseID str
 		}
 
 		now := nowUTC()
-		newRevID, err := s.insertRevisionTx(ctx, tx, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "human_edit", actor, facts, nil, nil, "", nil, nil, validation, now)
+		newRevID, err := s.insertRevisionTx(ctx, q, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "human_edit", actor, facts, nil, nil, "", nil, nil, validation, now)
 		if err != nil {
 			return err
 		}
 
 		appState := state.ApprovalState
 		hasPend := state.HasPendingProposal
-		inRev := 1
+		var inRev int64 = 1
 		if appState == domain.StateApproved || appState == domain.StateApprovedWithDiscrepancy {
 			hasPend = true
 		} else if appState == domain.StateDraft {
 			appState = domain.StatePendingReview
 		}
 
-		if err := s.updateCaseFactsAndStateTx(ctx, tx, caseID, newRevID, appState, hasPend, 0, inRev, state.InAIProcessing, state.InNeedsInfo, facts, now); err != nil {
+		if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, newRevID, appState, hasPend, 0, inRev, state.InAIProcessing, state.InNeedsInfo, facts, now); err != nil {
 			return err
 		}
-		if err := s.appendEventTx(ctx, tx, caseID, newRevID, state.CurrentRevisionID, actor, "draft_saved", in.Comment, nil, now); err != nil {
+		if err := s.appendEventTx(ctx, q, caseID, newRevID, state.CurrentRevisionID, actor, "draft_saved", in.Comment, nil, now); err != nil {
 			return err
 		}
 
-		updated, err = s.loadCaseTx(ctx, tx, actor, caseID)
+		updated, err = s.loadCaseTx(ctx, q, actor, caseID)
 		return err
 	})
 	return updated, err
@@ -96,15 +96,15 @@ func (s *Service) MoveCaseScope(ctx context.Context, actor *domain.Actor, caseID
 		return nil, domain.ValidationError("invalid_scope", "scope.kind is required", nil)
 	}
 	var updated *domain.Case
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		_, oldScope, err := requireCaseVisible(ctx, tx, actor, caseID)
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		_, oldScope, err := requireCaseVisible(ctx, q, actor, caseID)
 		if err != nil {
 			return err
 		}
-		if err := requireScopeAccess(ctx, tx, actor, in.Scope); err != nil {
+		if err := requireScopeAccess(ctx, q, actor, in.Scope); err != nil {
 			return err
 		}
-		state, err := s.loadCaseRevisionStateTx(ctx, tx, caseID)
+		state, err := s.loadCaseRevisionStateTx(ctx, q, caseID)
 		if err != nil {
 			return err
 		}
@@ -126,39 +126,43 @@ func (s *Service) MoveCaseScope(ctx context.Context, actor *domain.Actor, caseID
 		}
 
 		now := nowUTC()
-		newRevID, err := s.insertRevisionTx(ctx, tx, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "human_edit", actor, facts, nil, nil, "", nil, nil, validation, now)
+		newRevID, err := s.insertRevisionTx(ctx, q, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "human_edit", actor, facts, nil, nil, "", nil, nil, validation, now)
 		if err != nil {
 			return err
 		}
 
-		var gidArg any = nil
+		var gidArg = nullStr("")
 		if in.Scope.Kind == domain.ScopeGroup {
-			gidArg = in.Scope.GroupID
+			gidArg = nullStr(in.Scope.GroupID)
 		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE cases SET scope_kind = ?, group_id = ?, updated_at = ?
-			WHERE id = ?
-		`, string(in.Scope.Kind), gidArg, now, caseID); err != nil {
+		if err := q.UpdateCaseScope(ctx, sqlc.UpdateCaseScopeParams{
+			ScopeKind: string(in.Scope.Kind),
+			GroupID:   gidArg,
+			UpdatedAt: now,
+			ID:        caseID,
+		}); err != nil {
 			return err
 		}
 		// Keep linked assets aligned with filing scope without changing asset ownership.
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE assets SET scope_kind = ?, group_id = ?, updated_at = ?
-			WHERE case_id = ?
-		`, string(in.Scope.Kind), gidArg, now, caseID); err != nil {
+		if err := q.UpdateAssetsScopeByCase(ctx, sqlc.UpdateAssetsScopeByCaseParams{
+			ScopeKind: string(in.Scope.Kind),
+			GroupID:   gidArg,
+			UpdatedAt: now,
+			CaseID:    nullStr(caseID),
+		}); err != nil {
 			return err
 		}
 
-		if err := s.updateCaseFactsAndStateTx(ctx, tx, caseID, newRevID, state.ApprovalState, state.HasPendingProposal, state.InHumanTriage, state.InHumanReview, state.InAIProcessing, state.InNeedsInfo, facts, now); err != nil {
+		if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, newRevID, state.ApprovalState, state.HasPendingProposal, state.InHumanTriage, state.InHumanReview, state.InAIProcessing, state.InNeedsInfo, facts, now); err != nil {
 			return err
 		}
-		if err := s.appendEventTx(ctx, tx, caseID, newRevID, state.CurrentRevisionID, actor, "scope_moved", "", map[string]any{
+		if err := s.appendEventTx(ctx, q, caseID, newRevID, state.CurrentRevisionID, actor, "scope_moved", "", map[string]any{
 			"from_scope": oldScope,
 			"to_scope":   in.Scope,
 		}, now); err != nil {
 			return err
 		}
-		updated, err = s.loadCaseTx(ctx, tx, actor, caseID)
+		updated, err = s.loadCaseTx(ctx, q, actor, caseID)
 		return err
 	})
 	return updated, err
@@ -174,11 +178,11 @@ func (s *Service) SetProcessingMode(ctx context.Context, actor *domain.Actor, ca
 		return nil, domain.ValidationError("invalid_processing_mode", fmt.Sprintf("invalid processing_mode %q", mode), nil)
 	}
 	var updated *domain.Case
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		if _, _, err := requireCaseVisible(ctx, tx, actor, caseID); err != nil {
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		if _, _, err := requireCaseVisible(ctx, q, actor, caseID); err != nil {
 			return err
 		}
-		state, err := s.loadCaseRevisionStateTx(ctx, tx, caseID)
+		state, err := s.loadCaseRevisionStateTx(ctx, q, caseID)
 		if err != nil {
 			return err
 		}
@@ -189,41 +193,51 @@ func (s *Service) SetProcessingMode(ctx context.Context, actor *domain.Actor, ca
 		if mode == domain.ModeHumanOnly {
 			inAI = 0
 			aiRel = 0
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE ai_tasks SET state = 'cancelled', updated_at = ?
-				WHERE case_id = ? AND state IN ('queued', 'leased')
-			`, now, caseID); err != nil {
+			if err := q.CancelOpenAITasksForCase(ctx, sqlc.CancelOpenAITasksForCaseParams{
+				UpdatedAt: now,
+				CaseID:    caseID,
+			}); err != nil {
 				return err
 			}
 		} else if mode == domain.ModeNormal && state.ApprovalState == domain.StateDraft {
 			inAI = 1
 			aiRel = 1
-			var activeCount int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_tasks WHERE case_id = ? AND state IN ('queued', 'leased')`, caseID).Scan(&activeCount); err != nil {
+			activeCount, err := q.CountActiveAITasksForCase(ctx, caseID)
+			if err != nil {
 				return err
 			}
 			if activeCount == 0 {
-				if _, err := tx.ExecContext(ctx, `
-					INSERT INTO ai_tasks (id, case_id, kind, state, base_revision_id, reason, requested_by_actor_id, created_at, updated_at)
-					VALUES (?, ?, 'triage', 'queued', ?, 'Switched to normal AI processing', ?, ?, ?)
-				`, id.New(), caseID, state.CurrentRevisionID, actor.AccountID, now, now); err != nil {
+				if err := q.InsertAITask(ctx, sqlc.InsertAITaskParams{
+					ID:                 id.New(),
+					CaseID:             caseID,
+					Kind:               "triage",
+					State:              "queued",
+					BaseRevisionID:     state.CurrentRevisionID,
+					Reason:             "Switched to normal AI processing",
+					RequestedByActorID: actor.AccountID,
+					CreatedAt:          now,
+					UpdatedAt:          now,
+				}); err != nil {
 					return err
 				}
 			}
 		}
 
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE cases SET processing_mode = ?, in_ai_processing = ?, ai_released = ?, updated_at = ?
-			WHERE id = ?
-		`, string(mode), inAI, aiRel, now, caseID); err != nil {
+		if err := q.UpdateCaseProcessingMode(ctx, sqlc.UpdateCaseProcessingModeParams{
+			ProcessingMode: string(mode),
+			InAiProcessing: inAI,
+			AiReleased:     aiRel,
+			UpdatedAt:      now,
+			ID:             caseID,
+		}); err != nil {
 			return err
 		}
-		if err := s.appendEventTx(ctx, tx, caseID, state.CurrentRevisionID, "", actor, "processing_mode_changed", "", map[string]any{
+		if err := s.appendEventTx(ctx, q, caseID, state.CurrentRevisionID, "", actor, "processing_mode_changed", "", map[string]any{
 			"processing_mode": mode,
 		}, now); err != nil {
 			return err
 		}
-		updated, err = s.loadCaseTx(ctx, tx, actor, caseID)
+		updated, err = s.loadCaseTx(ctx, q, actor, caseID)
 		return err
 	})
 	return updated, err
@@ -237,12 +251,12 @@ func (s *Service) QueueAI(ctx context.Context, actor *domain.Actor, caseID strin
 		return nil, domain.ValidationError("missing_base_revision", "base_revision_id is required", nil)
 	}
 	var updated *domain.Case
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		_, scope, err := requireCaseVisible(ctx, tx, actor, caseID)
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		_, scope, err := requireCaseVisible(ctx, q, actor, caseID)
 		if err != nil {
 			return err
 		}
-		state, err := s.loadCaseRevisionStateTx(ctx, tx, caseID)
+		state, err := s.loadCaseRevisionStateTx(ctx, q, caseID)
 		if err != nil {
 			return err
 		}
@@ -260,7 +274,7 @@ func (s *Service) QueueAI(ctx context.Context, actor *domain.Actor, caseID strin
 		facts := state.Facts
 		if in.Facts != nil {
 			facts = *in.Facts
-			if err := s.canonicalizeFactsVendorTx(ctx, tx, actor, scope, &facts); err != nil {
+			if err := s.canonicalizeFactsVendorTx(ctx, q, actor, scope, &facts); err != nil {
 				return err
 			}
 			validation := ValidateAndNormalizeFacts(&facts, scope)
@@ -269,17 +283,17 @@ func (s *Service) QueueAI(ctx context.Context, actor *domain.Actor, caseID strin
 					"blocking_errors": validation.BlockingErrors,
 				})
 			}
-			targetRevID, err = s.insertRevisionTx(ctx, tx, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "human_edit", actor, facts, nil, nil, "", nil, nil, validation, now)
+			targetRevID, err = s.insertRevisionTx(ctx, q, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "human_edit", actor, facts, nil, nil, "", nil, nil, validation, now)
 			if err != nil {
 				return err
 			}
 		}
 
 		// Cancel any superseded queued/leased tasks for this case.
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE ai_tasks SET state = 'cancelled', updated_at = ?
-			WHERE case_id = ? AND state IN ('queued', 'leased')
-		`, now, caseID); err != nil {
+		if err := q.CancelOpenAITasksForCase(ctx, sqlc.CancelOpenAITasksForCaseParams{
+			UpdatedAt: now,
+			CaseID:    caseID,
+		}); err != nil {
 			return err
 		}
 
@@ -295,30 +309,37 @@ func (s *Service) QueueAI(ctx context.Context, actor *domain.Actor, caseID strin
 		}
 
 		taskID := id.New()
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO ai_tasks (id, case_id, kind, state, base_revision_id, reason, requested_by_actor_id, created_at, updated_at)
-			VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?)
-		`, taskID, caseID, taskKind, targetRevID, reason, actor.AccountID, now, now); err != nil {
+		if err := q.InsertAITask(ctx, sqlc.InsertAITaskParams{
+			ID:                 taskID,
+			CaseID:             caseID,
+			Kind:               taskKind,
+			State:              "queued",
+			BaseRevisionID:     targetRevID,
+			Reason:             reason,
+			RequestedByActorID: actor.AccountID,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+		}); err != nil {
 			return fmt.Errorf("insert ai task: %w", err)
 		}
 
-		if _, err := tx.ExecContext(ctx, `UPDATE cases SET ai_released = 1 WHERE id = ?`, caseID); err != nil {
+		if err := q.UpdateCaseAIReleased(ctx, caseID); err != nil {
 			return err
 		}
 		hasPend := state.HasPendingProposal
 		if state.ApprovedRevisionID != "" && in.Facts != nil {
 			hasPend = true
 		}
-		if err := s.updateCaseFactsAndStateTx(ctx, tx, caseID, targetRevID, state.ApprovalState, hasPend, state.InHumanTriage, state.InHumanReview, 1, 0, facts, now); err != nil {
+		if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, targetRevID, state.ApprovalState, hasPend, state.InHumanTriage, state.InHumanReview, 1, 0, facts, now); err != nil {
 			return err
 		}
-		if err := s.appendEventTx(ctx, tx, caseID, targetRevID, state.CurrentRevisionID, actor, "queued_for_ai", in.Comment, map[string]any{
+		if err := s.appendEventTx(ctx, q, caseID, targetRevID, state.CurrentRevisionID, actor, "queued_for_ai", in.Comment, map[string]any{
 			"task_id":   taskID,
 			"task_kind": taskKind,
 		}, now); err != nil {
 			return err
 		}
-		updated, err = s.loadCaseTx(ctx, tx, actor, caseID)
+		updated, err = s.loadCaseTx(ctx, q, actor, caseID)
 		return err
 	})
 	return updated, err
@@ -332,12 +353,12 @@ func (s *Service) NeedsInformation(ctx context.Context, actor *domain.Actor, cas
 		return nil, domain.ValidationError("missing_base_revision", "base_revision_id is required", nil)
 	}
 	var updated *domain.Case
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		_, scope, err := requireCaseVisible(ctx, tx, actor, caseID)
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		_, scope, err := requireCaseVisible(ctx, q, actor, caseID)
 		if err != nil {
 			return err
 		}
-		state, err := s.loadCaseRevisionStateTx(ctx, tx, caseID)
+		state, err := s.loadCaseRevisionStateTx(ctx, q, caseID)
 		if err != nil {
 			return err
 		}
@@ -352,7 +373,7 @@ func (s *Service) NeedsInformation(ctx context.Context, actor *domain.Actor, cas
 		facts := state.Facts
 		if in.Facts != nil {
 			facts = *in.Facts
-			if err := s.canonicalizeFactsVendorTx(ctx, tx, actor, scope, &facts); err != nil {
+			if err := s.canonicalizeFactsVendorTx(ctx, q, actor, scope, &facts); err != nil {
 				return err
 			}
 			validation := ValidateAndNormalizeFacts(&facts, scope)
@@ -361,7 +382,7 @@ func (s *Service) NeedsInformation(ctx context.Context, actor *domain.Actor, cas
 					"blocking_errors": validation.BlockingErrors,
 				})
 			}
-			targetRevID, err = s.insertRevisionTx(ctx, tx, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "human_edit", actor, facts, nil, nil, "", nil, nil, validation, now)
+			targetRevID, err = s.insertRevisionTx(ctx, q, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "human_edit", actor, facts, nil, nil, "", nil, nil, validation, now)
 			if err != nil {
 				return err
 			}
@@ -371,13 +392,13 @@ func (s *Service) NeedsInformation(ctx context.Context, actor *domain.Actor, cas
 		if appState == domain.StateDraft {
 			appState = domain.StatePendingReview
 		}
-		if err := s.updateCaseFactsAndStateTx(ctx, tx, caseID, targetRevID, appState, state.HasPendingProposal, 0, 1, state.InAIProcessing, 1, facts, now); err != nil {
+		if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, targetRevID, appState, state.HasPendingProposal, 0, 1, state.InAIProcessing, 1, facts, now); err != nil {
 			return err
 		}
-		if err := s.appendEventTx(ctx, tx, caseID, targetRevID, state.CurrentRevisionID, actor, "needs_information", in.Comment, nil, now); err != nil {
+		if err := s.appendEventTx(ctx, q, caseID, targetRevID, state.CurrentRevisionID, actor, "needs_information", in.Comment, nil, now); err != nil {
 			return err
 		}
-		updated, err = s.loadCaseTx(ctx, tx, actor, caseID)
+		updated, err = s.loadCaseTx(ctx, q, actor, caseID)
 		return err
 	})
 	return updated, err
@@ -392,20 +413,29 @@ func (s *Service) AddComment(ctx context.Context, actor *domain.Actor, caseID, c
 		return nil, domain.ValidationError("empty_comment", "comment is required", nil)
 	}
 	var ev *domain.CaseEvent
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		if _, _, err := requireCaseVisible(ctx, tx, actor, caseID); err != nil {
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		if _, _, err := requireCaseVisible(ctx, q, actor, caseID); err != nil {
 			return err
 		}
-		var revID string
-		if err := tx.QueryRowContext(ctx, `SELECT current_revision_id FROM cases WHERE id = ?`, caseID).Scan(&revID); err != nil {
+		revID, err := q.GetCaseCurrentRevisionID(ctx, caseID)
+		if err != nil {
 			return err
 		}
 		now := nowUTC()
 		evID := id.New()
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO case_events (id, case_id, revision_id, base_revision_id, actor_id, actor_kind, actor_name, origin_instance_id, event_type, comment, payload_json, created_at)
-			VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 'comment', ?, '{}', ?)
-		`, evID, caseID, revID, actor.AccountID, string(actor.Kind), actor.DisplayName, s.instanceID, comment, now); err != nil {
+		if err := q.InsertEvent(ctx, sqlc.InsertEventParams{
+			ID:               evID,
+			CaseID:           caseID,
+			RevisionID:       nullStr(revID),
+			ActorID:          actor.AccountID,
+			ActorKind:        string(actor.Kind),
+			ActorName:        actor.DisplayName,
+			OriginInstanceID: s.instanceID,
+			EventType:        "comment",
+			Comment:          comment,
+			PayloadJson:      "{}",
+			CreatedAt:        now,
+		}); err != nil {
 			return err
 		}
 		ev = &domain.CaseEvent{
@@ -446,12 +476,12 @@ func (s *Service) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 	}
 
 	var updated *domain.Case
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		ownerAccountID, scope, err := requireCaseVisible(ctx, tx, actor, caseID)
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		ownerAccountID, scope, err := requireCaseVisible(ctx, q, actor, caseID)
 		if err != nil {
 			return err
 		}
-		state, err := s.loadCaseRevisionStateTx(ctx, tx, caseID)
+		state, err := s.loadCaseRevisionStateTx(ctx, q, caseID)
 		if err != nil {
 			return err
 		}
@@ -462,7 +492,7 @@ func (s *Service) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 		}
 
 		facts := state.Facts
-		if err := s.canonicalizeFactsVendorTx(ctx, tx, actor, scope, &facts); err != nil {
+		if err := s.canonicalizeFactsVendorTx(ctx, q, actor, scope, &facts); err != nil {
 			return err
 		}
 		validation := ValidateAndNormalizeFacts(&facts, scope)
@@ -484,7 +514,7 @@ func (s *Service) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 		now := nowUTC()
 		appState := domain.StateApproved
 		revKind := "approved"
-		finUnres := 0
+		var finUnres int64
 		discJSON := "[]"
 		evType := "approved"
 		evComment := strings.TrimSpace(in.Reason)
@@ -515,16 +545,9 @@ func (s *Service) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 		}
 
 		// Promote marked lines into inventory/warranty assets exactly once per (case_id, line_id).
-		var attIDs []string
-		attRows, err := tx.QueryContext(ctx, `SELECT id FROM attachments WHERE case_id = ?`, caseID)
-		if err == nil {
-			for attRows.Next() {
-				var aid string
-				if err := attRows.Scan(&aid); err == nil {
-					attIDs = append(attIDs, aid)
-				}
-			}
-			attRows.Close()
+		attIDs, err := q.ListAttachmentIDsByCase(ctx, caseID)
+		if err != nil {
+			attIDs = nil
 		}
 
 		promotedAssetIDs := []string{}
@@ -533,8 +556,10 @@ func (s *Service) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 			if !ap.Promote {
 				continue
 			}
-			var existingID string
-			err := tx.QueryRowContext(ctx, `SELECT id FROM assets WHERE case_id = ? AND line_id = ?`, caseID, ap.LineID).Scan(&existingID)
+			existingID, err := q.GetAssetIDByCaseLine(ctx, sqlc.GetAssetIDByCaseLineParams{
+				CaseID: nullStr(caseID),
+				LineID: ap.LineID,
+			})
 			if err == nil && existingID != "" {
 				ap.AssetID = existingID
 				continue
@@ -544,32 +569,48 @@ func (s *Service) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 			if len(srcIDs) == 0 {
 				srcIDs = attIDs
 			}
-			owner := s.resolvePartyLabel(ctx, tx, ap.Owner)
+			owner := s.resolvePartyLabel(ctx, q, ap.Owner)
 			qty := nonEmptyStr(ap.Quantity, "1")
-			var gidArg, vidArg any
+			var gidArg = nullStr("")
 			if scope.Kind == domain.ScopeGroup {
-				gidArg = scope.GroupID
+				gidArg = nullStr(scope.GroupID)
 			}
-			if facts.VendorID != "" {
-				vidArg = facts.VendorID
-			}
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO assets (
-					id, owner_account_id, scope_kind, group_id, owner_party_kind, owner_party_id, owner_label,
-					case_id, line_id, name, quantity, model, serial, vendor_id, vendor_name, vendor_location_name,
-					purchase_date, warranty_until, warranty_duration, warranty_notes, source_attachment_ids_json, notes,
-					created_by_actor_id, origin_instance_id, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT(case_id, line_id) WHERE case_id IS NOT NULL AND line_id != '' DO NOTHING
-			`, assetID, ownerAccountID, string(scope.Kind), gidArg, string(owner.Kind), owner.ID, owner.Label,
-				caseID, ap.LineID, strings.TrimSpace(ap.Name), qty, strings.TrimSpace(ap.Model), strings.TrimSpace(ap.Serial),
-				vidArg, facts.VendorName, facts.VendorLocationName,
-				facts.RecordDate, strings.TrimSpace(ap.WarrantyUntil), strings.TrimSpace(ap.WarrantyDuration), strings.TrimSpace(ap.WarrantyNotes),
-				encodeJSON(srcIDs), "", actor.AccountID, s.instanceID, now, now,
-			); err != nil {
+			if err := q.InsertAssetOnConflictIgnore(ctx, sqlc.InsertAssetOnConflictIgnoreParams{
+				ID:                      assetID,
+				OwnerAccountID:          ownerAccountID,
+				ScopeKind:               string(scope.Kind),
+				GroupID:                 gidArg,
+				OwnerPartyKind:          string(owner.Kind),
+				OwnerPartyID:            owner.ID,
+				OwnerLabel:              owner.Label,
+				CaseID:                  nullStr(caseID),
+				LineID:                  ap.LineID,
+				Name:                    strings.TrimSpace(ap.Name),
+				Quantity:                qty,
+				Model:                   strings.TrimSpace(ap.Model),
+				Serial:                  strings.TrimSpace(ap.Serial),
+				VendorID:                nullStr(facts.VendorID),
+				VendorName:              facts.VendorName,
+				VendorLocationName:      facts.VendorLocationName,
+				PurchaseDate:            facts.RecordDate,
+				WarrantyUntil:           strings.TrimSpace(ap.WarrantyUntil),
+				WarrantyDuration:        strings.TrimSpace(ap.WarrantyDuration),
+				WarrantyNotes:           strings.TrimSpace(ap.WarrantyNotes),
+				SourceAttachmentIdsJson: encodeJSON(srcIDs),
+				Notes:                   "",
+				CreatedByActorID:        actor.AccountID,
+				OriginInstanceID:        s.instanceID,
+				CreatedAt:               now,
+				UpdatedAt:               now,
+			}); err != nil {
 				return fmt.Errorf("promote asset: %w", err)
 			}
-			_ = tx.QueryRowContext(ctx, `SELECT id FROM assets WHERE case_id = ? AND line_id = ?`, caseID, ap.LineID).Scan(&assetID)
+			if resolvedID, err := q.GetAssetIDByCaseLine(ctx, sqlc.GetAssetIDByCaseLineParams{
+				CaseID: nullStr(caseID),
+				LineID: ap.LineID,
+			}); err == nil && resolvedID != "" {
+				assetID = resolvedID
+			}
 			ap.AssetID = assetID
 			promotedAssetIDs = append(promotedAssetIDs, assetID)
 		}
@@ -577,31 +618,33 @@ func (s *Service) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 			evPayload["promoted_asset_ids"] = promotedAssetIDs
 		}
 
-		newRevID, err := s.insertRevisionTx(ctx, tx, caseID, state.CurrentRevisionID, state.MaxRevNum+1, revKind, actor, facts, nil, nil, "", nil, nil, validation, now)
+		newRevID, err := s.insertRevisionTx(ctx, q, caseID, state.CurrentRevisionID, state.MaxRevNum+1, revKind, actor, facts, nil, nil, "", nil, nil, validation, now)
 		if err != nil {
 			return err
 		}
 
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE cases SET approved_revision_id = ?, financial_unresolved = ?, discrepancy_summary_json = ?
-			WHERE id = ?
-		`, newRevID, finUnres, discJSON, caseID); err != nil {
+		if err := q.UpdateCaseApprovedMeta(ctx, sqlc.UpdateCaseApprovedMetaParams{
+			ApprovedRevisionID:     nullStr(newRevID),
+			FinancialUnresolved:    finUnres,
+			DiscrepancySummaryJson: discJSON,
+			ID:                     caseID,
+		}); err != nil {
 			return err
 		}
-		if err := s.updateCaseFactsAndStateTx(ctx, tx, caseID, newRevID, appState, false, 0, 0, 0, 0, facts, now); err != nil {
+		if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, newRevID, appState, false, 0, 0, 0, 0, facts, now); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE ai_tasks SET state = 'cancelled', updated_at = ?
-			WHERE case_id = ? AND state IN ('queued', 'leased')
-		`, now, caseID); err != nil {
+		if err := q.CancelOpenAITasksForCase(ctx, sqlc.CancelOpenAITasksForCaseParams{
+			UpdatedAt: now,
+			CaseID:    caseID,
+		}); err != nil {
 			return err
 		}
-		if err := s.appendEventTx(ctx, tx, caseID, newRevID, state.CurrentRevisionID, actor, evType, evComment, evPayload, now); err != nil {
+		if err := s.appendEventTx(ctx, q, caseID, newRevID, state.CurrentRevisionID, actor, evType, evComment, evPayload, now); err != nil {
 			return err
 		}
 
-		updated, err = s.loadCaseTx(ctx, tx, actor, caseID)
+		updated, err = s.loadCaseTx(ctx, q, actor, caseID)
 		return err
 	})
 	return updated, err
@@ -628,12 +671,12 @@ func (s *Service) ArchiveOrReject(ctx context.Context, actor *domain.Actor, case
 	}
 
 	var updated *domain.Case
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		_, scope, err := requireCaseVisible(ctx, tx, actor, caseID)
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		_, scope, err := requireCaseVisible(ctx, q, actor, caseID)
 		if err != nil {
 			return err
 		}
-		state, err := s.loadCaseRevisionStateTx(ctx, tx, caseID)
+		state, err := s.loadCaseRevisionStateTx(ctx, q, caseID)
 		if err != nil {
 			return err
 		}
@@ -644,60 +687,60 @@ func (s *Service) ArchiveOrReject(ctx context.Context, actor *domain.Actor, case
 		}
 
 		now := nowUTC()
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE ai_tasks SET state = 'cancelled', updated_at = ?
-			WHERE case_id = ? AND state IN ('queued', 'leased')
-		`, now, caseID); err != nil {
+		if err := q.CancelOpenAITasksForCase(ctx, sqlc.CancelOpenAITasksForCaseParams{
+			UpdatedAt: now,
+			CaseID:    caseID,
+		}); err != nil {
 			return err
 		}
 
 		if in.Action == "reject_proposal" {
 			if state.ApprovedRevisionID != "" {
-				var appFactsJSON string
-				if err := tx.QueryRowContext(ctx, `SELECT facts_json FROM case_revisions WHERE id = ?`, state.ApprovedRevisionID).Scan(&appFactsJSON); err != nil {
+				appFactsJSON, err := q.GetRevisionFacts(ctx, state.ApprovedRevisionID)
+				if err != nil {
 					return err
 				}
 				var appFacts domain.RecordFacts
 				_ = json.Unmarshal([]byte(appFactsJSON), &appFacts)
 				validation := ValidateAndNormalizeFacts(&appFacts, scope)
 
-				if _, err := s.insertRevisionTx(ctx, tx, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "rejected_proposal", actor, state.Facts, nil, nil, "", nil, nil, validation, now); err != nil {
+				if _, err := s.insertRevisionTx(ctx, q, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "rejected_proposal", actor, state.Facts, nil, nil, "", nil, nil, validation, now); err != nil {
 					return err
 				}
-				if err := s.updateCaseFactsAndStateTx(ctx, tx, caseID, state.ApprovedRevisionID, state.ApprovalState, false, 0, 0, 0, 0, appFacts, now); err != nil {
+				if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, state.ApprovedRevisionID, state.ApprovalState, false, 0, 0, 0, 0, appFacts, now); err != nil {
 					return err
 				}
-				if err := s.appendEventTx(ctx, tx, caseID, state.ApprovedRevisionID, state.CurrentRevisionID, actor, "proposal_rejected", in.Comment, nil, now); err != nil {
+				if err := s.appendEventTx(ctx, q, caseID, state.ApprovedRevisionID, state.CurrentRevisionID, actor, "proposal_rejected", in.Comment, nil, now); err != nil {
 					return err
 				}
 			} else {
 				// Rejecting a pending proposal on an unapproved case clears pending proposal & returns to human triage without archiving evidence.
 				validation := ValidateAndNormalizeFacts(&state.Facts, scope)
-				rejRevID, err := s.insertRevisionTx(ctx, tx, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "rejected_proposal", actor, state.Facts, nil, nil, "", nil, nil, validation, now)
+				rejRevID, err := s.insertRevisionTx(ctx, q, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "rejected_proposal", actor, state.Facts, nil, nil, "", nil, nil, validation, now)
 				if err != nil {
 					return err
 				}
-				if err := s.updateCaseFactsAndStateTx(ctx, tx, caseID, rejRevID, domain.StateDraft, false, 1, 0, 0, 0, state.Facts, now); err != nil {
+				if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, rejRevID, domain.StateDraft, false, 1, 0, 0, 0, state.Facts, now); err != nil {
 					return err
 				}
-				if err := s.appendEventTx(ctx, tx, caseID, rejRevID, state.CurrentRevisionID, actor, "proposal_rejected", in.Comment, nil, now); err != nil {
+				if err := s.appendEventTx(ctx, q, caseID, rejRevID, state.CurrentRevisionID, actor, "proposal_rejected", in.Comment, nil, now); err != nil {
 					return err
 				}
 			}
 		} else {
-			archRevID, err := s.insertRevisionTx(ctx, tx, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "archived", actor, state.Facts, nil, nil, "", nil, nil, ValidateAndNormalizeFacts(&state.Facts, scope), now)
+			archRevID, err := s.insertRevisionTx(ctx, q, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "archived", actor, state.Facts, nil, nil, "", nil, nil, ValidateAndNormalizeFacts(&state.Facts, scope), now)
 			if err != nil {
 				return err
 			}
-			if err := s.updateCaseFactsAndStateTx(ctx, tx, caseID, archRevID, domain.StateArchived, false, 0, 0, 0, 0, state.Facts, now); err != nil {
+			if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, archRevID, domain.StateArchived, false, 0, 0, 0, 0, state.Facts, now); err != nil {
 				return err
 			}
-			if err := s.appendEventTx(ctx, tx, caseID, archRevID, state.CurrentRevisionID, actor, "archived", in.Comment, nil, now); err != nil {
+			if err := s.appendEventTx(ctx, q, caseID, archRevID, state.CurrentRevisionID, actor, "archived", in.Comment, nil, now); err != nil {
 				return err
 			}
 		}
 
-		updated, err = s.loadCaseTx(ctx, tx, actor, caseID)
+		updated, err = s.loadCaseTx(ctx, q, actor, caseID)
 		return err
 	})
 	return updated, err
@@ -706,66 +749,62 @@ func (s *Service) ArchiveOrReject(ctx context.Context, actor *domain.Actor, case
 type caseRevState struct {
 	CurrentRevisionID  string
 	ApprovedRevisionID string
-	MaxRevNum          int
+	MaxRevNum          int64
 	ProcessingMode     domain.ProcessingMode
 	ApprovalState      domain.ApprovalState
 	HasPendingProposal bool
-	InHumanTriage      int
-	InHumanReview      int
-	InAIProcessing     int
-	InNeedsInfo        int
-	AIReleased         int
+	InHumanTriage      int64
+	InHumanReview      int64
+	InAIProcessing     int64
+	InNeedsInfo        int64
+	AIReleased         int64
 	Facts              domain.RecordFacts
 }
 
-func (s *Service) loadCaseRevisionStateTx(ctx context.Context, tx *sql.Tx, caseID string) (*caseRevState, error) {
-	var st caseRevState
-	var appRev sql.NullString
-	var pm, as string
-	var hasPend int
-	err := tx.QueryRowContext(ctx, `
-		SELECT current_revision_id, approved_revision_id, processing_mode, approval_state,
-		       has_pending_proposal, in_human_triage, in_human_review, in_ai_processing, in_needs_info, ai_released
-		FROM cases WHERE id = ?
-	`, caseID).Scan(
-		&st.CurrentRevisionID, &appRev, &pm, &as,
-		&hasPend, &st.InHumanTriage, &st.InHumanReview, &st.InAIProcessing, &st.InNeedsInfo, &st.AIReleased,
-	)
+func (s *Service) loadCaseRevisionStateTx(ctx context.Context, q *sqlc.Queries, caseID string) (*caseRevState, error) {
+	row, err := q.GetCaseRevisionState(ctx, caseID)
 	if err != nil {
 		return nil, err
 	}
-	st.ApprovedRevisionID = appRev.String
-	st.ProcessingMode = domain.ProcessingMode(pm)
-	st.ApprovalState = domain.ApprovalState(as)
-	st.HasPendingProposal = hasPend != 0
+	st := caseRevState{
+		CurrentRevisionID:  row.CurrentRevisionID,
+		ApprovedRevisionID: row.ApprovedRevisionID.String,
+		ProcessingMode:     domain.ProcessingMode(row.ProcessingMode),
+		ApprovalState:      domain.ApprovalState(row.ApprovalState),
+		HasPendingProposal: row.HasPendingProposal != 0,
+		InHumanTriage:      row.InHumanTriage,
+		InHumanReview:      row.InHumanReview,
+		InAIProcessing:     row.InAiProcessing,
+		InNeedsInfo:        row.InNeedsInfo,
+		AIReleased:         row.AiReleased,
+	}
 
-	var factsJSON string
-	if err := tx.QueryRowContext(ctx, `SELECT facts_json FROM case_revisions WHERE id = ?`, st.CurrentRevisionID).Scan(&factsJSON); err != nil {
+	factsJSON, err := q.GetRevisionFacts(ctx, st.CurrentRevisionID)
+	if err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(factsJSON), &st.Facts)
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision_number), 0) FROM case_revisions WHERE case_id = ?`, caseID).Scan(&st.MaxRevNum); err != nil {
+	maxRev, err := q.GetMaxRevisionNumber(ctx, caseID)
+	if err != nil {
 		return nil, err
 	}
+	st.MaxRevNum = maxRev
 	return &st, nil
 }
 
 func (s *Service) insertRevisionTx(
-	ctx context.Context, tx *sql.Tx,
-	caseID, parentRevID string, revNum int, kind string, actor *domain.Actor,
+	ctx context.Context, q *sqlc.Queries,
+	caseID, parentRevID string, revNum int64, kind string, actor *domain.Actor,
 	facts domain.RecordFacts, suggestedScope *domain.Scope, rawExtraction map[string]any,
 	model string, sourceAttIDs []string, questions []string, validation domain.ValidationReport, now string,
 ) (string, error) {
 	revID := id.New()
-	var parentArg, sugArg, rawArg any
-	if parentRevID != "" {
-		parentArg = parentRevID
-	}
+	var sugStr, rawStr string
 	if suggestedScope != nil {
-		sugArg = encodeJSON(suggestedScope)
+		sugStr = encodeJSON(suggestedScope)
 	}
 	if rawExtraction != nil {
-		rawArg = encodeJSON(rawExtraction)
+		rawStr = encodeJSON(rawExtraction)
 	}
 	if sourceAttIDs == nil {
 		sourceAttIDs = []string{}
@@ -773,55 +812,61 @@ func (s *Service) insertRevisionTx(
 	if questions == nil {
 		questions = []string{}
 	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO case_revisions (
-			id, case_id, parent_revision_id, revision_number, kind, actor_id, actor_kind, origin_instance_id,
-			facts_json, suggested_scope_json, raw_extraction_json, model, source_attachment_ids_json, questions_json, validation_json, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, revID, caseID, parentArg, revNum, kind, actor.AccountID, string(actor.Kind), s.instanceID,
-		encodeJSON(facts), sugArg, rawArg, model, encodeJSON(sourceAttIDs), encodeJSON(questions), encodeJSON(validation), now,
-	); err != nil {
+	if err := q.InsertRevision(ctx, sqlc.InsertRevisionParams{
+		ID:                      revID,
+		CaseID:                  caseID,
+		ParentRevisionID:        nullStr(parentRevID),
+		RevisionNumber:          revNum,
+		Kind:                    kind,
+		ActorID:                 actor.AccountID,
+		ActorKind:               string(actor.Kind),
+		OriginInstanceID:        s.instanceID,
+		FactsJson:               encodeJSON(facts),
+		SuggestedScopeJson:      nullStr(sugStr),
+		RawExtractionJson:       nullStr(rawStr),
+		Model:                   model,
+		SourceAttachmentIdsJson: encodeJSON(sourceAttIDs),
+		QuestionsJson:           encodeJSON(questions),
+		ValidationJson:          encodeJSON(validation),
+		CreatedAt:               now,
+	}); err != nil {
 		return "", fmt.Errorf("insert revision: %w", err)
 	}
 	return revID, nil
 }
 
 func (s *Service) updateCaseFactsAndStateTx(
-	ctx context.Context, tx *sql.Tx, caseID, revID string,
+	ctx context.Context, q *sqlc.Queries, caseID, revID string,
 	appState domain.ApprovalState, hasPending bool,
-	tri, rev, ai, info int, facts domain.RecordFacts, now string,
+	tri, rev, ai, info int64, facts domain.RecordFacts, now string,
 ) error {
-	var vendorIDArg, locIDArg, totalArg any
-	if facts.VendorID != "" {
-		vendorIDArg = facts.VendorID
-	}
-	if facts.VendorLocationID != "" {
-		locIDArg = facts.VendorLocationID
-	}
-	if facts.TotalMinor != nil {
-		totalArg = *facts.TotalMinor
-	}
-	hasPendInt := 0
+	var hasPendInt, splitInt int64
 	if hasPending {
 		hasPendInt = 1
 	}
-	splitInt := 0
 	if facts.SplitEnabled {
 		splitInt = 1
 	}
-	_, err := tx.ExecContext(ctx, `
-		UPDATE cases SET
-			current_revision_id = ?, approval_state = ?, has_pending_proposal = ?,
-			in_human_triage = ?, in_human_review = ?, in_ai_processing = ?, in_needs_info = ?,
-			document_kind = ?, vendor_id = ?, vendor_name = ?, vendor_location_id = ?, vendor_location_name = ?,
-			record_date = ?, currency = ?, total_minor = ?, reference = ?, labels_json = ?, split_enabled = ?,
-			updated_at = ?
-		WHERE id = ?
-	`, revID, string(appState), hasPendInt,
-		tri, rev, ai, info,
-		string(facts.DocumentKind), vendorIDArg, facts.VendorName, locIDArg, facts.VendorLocationName,
-		facts.RecordDate, facts.Currency, totalArg, facts.Reference, encodeJSON(facts.Labels), splitInt,
-		now, caseID,
-	)
-	return err
+	return q.UpdateCaseFactsAndState(ctx, sqlc.UpdateCaseFactsAndStateParams{
+		CurrentRevisionID:  revID,
+		ApprovalState:      string(appState),
+		HasPendingProposal: hasPendInt,
+		InHumanTriage:      tri,
+		InHumanReview:      rev,
+		InAiProcessing:     ai,
+		InNeedsInfo:        info,
+		DocumentKind:       string(facts.DocumentKind),
+		VendorID:           nullStr(facts.VendorID),
+		VendorName:         facts.VendorName,
+		VendorLocationID:   nullStr(facts.VendorLocationID),
+		VendorLocationName: facts.VendorLocationName,
+		RecordDate:         facts.RecordDate,
+		Currency:           facts.Currency,
+		TotalMinor:         nullInt64Ptr(facts.TotalMinor),
+		Reference:          facts.Reference,
+		LabelsJson:         encodeJSON(facts.Labels),
+		SplitEnabled:       splitInt,
+		UpdatedAt:          now,
+		ID:                 caseID,
+	})
 }

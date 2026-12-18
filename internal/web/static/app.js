@@ -1,47 +1,16 @@
 import { api, setCSRF, APIError } from './api.js';
+import {
+  esc,
+  formatMinor,
+  minorToInput,
+  inputToMinor,
+  buildGroupTreeRows,
+  buildPartyOptions,
+  buildSplitMembers,
+  upsertAllocationList,
+} from './helpers.js';
 
 const $ = (s) => document.querySelector(s);
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-
-const CURRENCY_EXP = { JPY: 0, KRW: 0, VND: 0, KWD: 3, BHD: 3, OMR: 3, JOD: 3 };
-const expOf = (c) => CURRENCY_EXP[(c || 'AUD').toUpperCase()] ?? 2;
-
-function formatMinor(minor, currency = 'AUD') {
-  if (minor === null || minor === undefined) return '—';
-  const exp = expOf(currency);
-  const neg = minor < 0;
-  const abs = Math.abs(Number(minor));
-  const div = Math.pow(10, exp);
-  const whole = Math.floor(abs / div);
-  const frac = exp > 0 ? '.' + String(abs % div).padStart(exp, '0') : '';
-  return `${neg ? '-' : ''}${currency} ${whole}${frac}`;
-}
-
-function minorToInput(minor, currency = 'AUD') {
-  if (minor === null || minor === undefined) return '';
-  const exp = expOf(currency);
-  const neg = minor < 0;
-  const abs = Math.abs(Number(minor));
-  const div = Math.pow(10, exp);
-  const whole = Math.floor(abs / div);
-  const frac = exp > 0 ? '.' + String(abs % div).padStart(exp, '0') : '';
-  return `${neg ? '-' : ''}${whole}${frac}`;
-}
-
-function inputToMinor(str, currency = 'AUD') {
-  const s = String(str ?? '').trim();
-  if (!s) return null;
-  const exp = expOf(currency);
-  const m = s.match(/^(-?)(\d+)(?:\.(\d+))?$/);
-  if (!m) return NaN;
-  const neg = m[1] === '-';
-  const whole = Number(m[2]);
-  const fracRaw = (m[3] || '');
-  if (fracRaw.length > exp) return NaN;
-  const frac = Number(fracRaw.padEnd(exp, '0') || '0');
-  const total = whole * Math.pow(10, exp) + frac;
-  return neg ? -total : total;
-}
 
 const state = {
   auth: null,
@@ -193,52 +162,11 @@ async function preloadTextPreview() {
 }
 
 function partyOptionsForCase(c) {
-  const out = [];
-  const seen = new Set();
-  const add = (kind, id, label) => {
-    const k = `${kind}:${id}`;
-    if (seen.has(k)) return;
-    seen.add(k);
-    out.push({ kind, id, label, key: k });
-  };
-  const me = state.auth?.actor;
-  if (me) add('member', me.account_id, `${me.display_name} (You)`);
-  if (c?.scope?.kind === 'group') {
-    const g = state.context.groups.find((x) => x.id === c.scope.group_id);
-    if (g) {
-      for (const m of g.members || []) {
-        add(m.party_kind, m.party_id, m.display_name);
-      }
-      add('group', g.id, `${g.display_name} (Group)`);
-    }
-  }
-  for (const ct of state.context.contacts || []) {
-    add('contact', ct.id, `${ct.display_name} (Contact)`);
-  }
-  add('unknown', '', 'Unknown');
-  return out;
+  return buildPartyOptions(c, state.auth?.actor, state.context);
 }
 
 function groupMembersForSplit(c) {
-  if (!c || c.scope?.kind !== 'group') return [];
-  const g = state.context.groups.find((x) => x.id === c.scope.group_id);
-  if (!g) return [];
-  return (g.members || []).map((m) => ({
-    kind: m.party_kind,
-    id: m.party_id,
-    label: m.account_id === state.auth?.actor?.account_id ? `${m.display_name} (You)` : m.display_name,
-    key: `${m.party_kind}:${m.party_id}`,
-  }));
-}
-
-function buildGroupTreeRows(groups, parentId = null, depth = 0) {
-  const children = groups.filter((g) => (g.parent_id || null) === parentId);
-  const rows = [];
-  for (const g of children) {
-    rows.push({ group: g, depth });
-    rows.push(...buildGroupTreeRows(groups, g.id, depth + 1));
-  }
-  return rows;
+  return buildSplitMembers(c, state.auth?.actor, state.context);
 }
 
 function renderAuthScreen() {
@@ -1533,28 +1461,12 @@ document.addEventListener('input', async (e) => {
 });
 
 function setWholeAlloc(partyKey, method, value) {
-  const [kind, id] = partyKey.split(':');
-  state.draftFacts.allocations = state.draftFacts.allocations || [];
-  let entry = state.draftFacts.allocations.find((x) => `${x.participant?.kind}:${x.participant?.id}` === partyKey);
-  if (!entry) {
-    entry = { participant: { kind, id }, method: method || 'shares', value: value ?? '0' };
-    state.draftFacts.allocations.push(entry);
-  }
-  if (method !== null) entry.method = method;
-  if (value !== null) entry.value = value;
+  state.draftFacts.allocations = upsertAllocationList(state.draftFacts.allocations, partyKey, method, value);
 }
 
 function setLineAlloc(lineIdx, partyKey, method, value) {
-  const [kind, id] = partyKey.split(':');
   const ln = state.draftFacts.lines[lineIdx];
-  ln.allocations = ln.allocations || [];
-  let entry = ln.allocations.find((x) => `${x.participant?.kind}:${x.participant?.id}` === partyKey);
-  if (!entry) {
-    entry = { participant: { kind, id }, line_id: ln.id, method: method || 'shares', value: value ?? '0' };
-    ln.allocations.push(entry);
-  }
-  if (method !== null) entry.method = method;
-  if (value !== null) entry.value = value;
+  ln.allocations = upsertAllocationList(ln.allocations, partyKey, method, value, ln.id);
 }
 
 document.addEventListener('change', async (e) => {

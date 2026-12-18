@@ -1,0 +1,129 @@
+-- name: GetCaseVisibility :one
+SELECT owner_account_id, scope_kind, group_id, processing_mode, ai_released
+FROM cases
+WHERE id = ?;
+
+-- name: GetCaseCurrentRevisionID :one
+SELECT current_revision_id FROM cases WHERE id = ?;
+
+-- name: GetCaseByID :one
+SELECT id, owner_account_id, scope_kind, group_id, processing_mode, approval_state,
+       has_pending_proposal, in_human_triage, in_human_review, in_ai_processing, in_needs_info, ai_released,
+       current_revision_id, approved_revision_id, capture_note, financial_unresolved, discrepancy_summary_json,
+       origin_instance_id, created_at, updated_at
+FROM cases
+WHERE id = ?;
+
+-- name: GetCaseRevisionState :one
+SELECT current_revision_id, approved_revision_id, processing_mode, approval_state,
+       has_pending_proposal, in_human_triage, in_human_review, in_ai_processing, in_needs_info, ai_released
+FROM cases
+WHERE id = ?;
+
+-- name: GetMaxRevisionNumber :one
+SELECT CAST(COALESCE(MAX(revision_number), 0) AS INTEGER) AS max_rev
+FROM case_revisions
+WHERE case_id = ?;
+
+-- name: GetRevisionSummary :one
+SELECT facts_json, COALESCE(suggested_scope_json, '') AS suggested_scope_json, questions_json, validation_json
+FROM case_revisions
+WHERE id = ?;
+
+-- name: GetRevisionFacts :one
+SELECT facts_json FROM case_revisions WHERE id = ?;
+
+-- name: ListCaseRevisions :many
+SELECT id, case_id, COALESCE(parent_revision_id, '') AS parent_revision_id, revision_number, kind, actor_id, actor_kind, origin_instance_id,
+       facts_json, COALESCE(suggested_scope_json, '') AS suggested_scope_json, COALESCE(raw_extraction_json, '') AS raw_extraction_json, model,
+       source_attachment_ids_json, questions_json, validation_json, created_at
+FROM case_revisions
+WHERE case_id = ?
+ORDER BY revision_number DESC;
+
+-- name: ListCaseEvents :many
+SELECT id, case_id, COALESCE(revision_id, '') AS revision_id, COALESCE(base_revision_id, '') AS base_revision_id,
+       actor_id, actor_kind, actor_name, origin_instance_id, event_type, comment, payload_json, created_at
+FROM case_events
+WHERE case_id = ?
+ORDER BY created_at ASC, rowid ASC;
+
+-- name: InsertCase :exec
+INSERT INTO cases (
+    id, owner_account_id, scope_kind, group_id, processing_mode, approval_state,
+    has_pending_proposal, in_human_triage, in_human_review, in_ai_processing, in_needs_info, ai_released,
+    current_revision_id, approved_revision_id, capture_note, financial_unresolved, discrepancy_summary_json,
+    origin_instance_id, document_kind, vendor_id, vendor_name, vendor_location_id, vendor_location_name,
+    record_date, currency, total_minor, reference, labels_json, split_enabled, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: InsertRevision :exec
+INSERT INTO case_revisions (
+    id, case_id, parent_revision_id, revision_number, kind, actor_id, actor_kind, origin_instance_id,
+    facts_json, suggested_scope_json, raw_extraction_json, model, source_attachment_ids_json, questions_json, validation_json, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: InsertEvent :exec
+INSERT INTO case_events (id, case_id, revision_id, base_revision_id, actor_id, actor_kind, actor_name, origin_instance_id, event_type, comment, payload_json, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: InsertAttachment :exec
+INSERT INTO attachments (id, case_id, role, derived_from_id, display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: CountAttachmentInCase :one
+SELECT COUNT(*) FROM attachments WHERE id = ? AND case_id = ?;
+
+-- name: GetAttachmentByIDAndCase :one
+SELECT id, case_id, role, derived_from_id, display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
+FROM attachments
+WHERE id = ? AND case_id = ?;
+
+-- name: ListAttachmentsByCase :many
+SELECT id, case_id, role, COALESCE(derived_from_id, '') AS derived_from_id, display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
+FROM attachments
+WHERE case_id = ?
+ORDER BY created_at ASC, rowid ASC;
+
+-- name: ListAttachmentIDsByCase :many
+SELECT id FROM attachments WHERE case_id = ?;
+
+-- name: UpdateCaseUpdatedAt :exec
+UPDATE cases SET updated_at = ? WHERE id = ?;
+
+-- name: UpdateCaseScope :exec
+UPDATE cases SET scope_kind = ?, group_id = ?, updated_at = ? WHERE id = ?;
+
+-- name: UpdateCaseProcessingMode :exec
+UPDATE cases SET processing_mode = ?, in_ai_processing = ?, ai_released = ?, updated_at = ? WHERE id = ?;
+
+-- name: UpdateCaseAIReleased :exec
+UPDATE cases SET ai_released = 1 WHERE id = ?;
+
+-- name: UpdateCaseApprovedMeta :exec
+UPDATE cases SET approved_revision_id = ?, financial_unresolved = ?, discrepancy_summary_json = ? WHERE id = ?;
+
+-- name: UpdateCaseFactsAndState :exec
+UPDATE cases SET
+    current_revision_id = ?, approval_state = ?, has_pending_proposal = ?,
+    in_human_triage = ?, in_human_review = ?, in_ai_processing = ?, in_needs_info = ?,
+    document_kind = ?, vendor_id = ?, vendor_name = ?, vendor_location_id = ?, vendor_location_name = ?,
+    record_date = ?, currency = ?, total_minor = ?, reference = ?, labels_json = ?, split_enabled = ?,
+    updated_at = ?
+WHERE id = ?;
+
+-- name: ListCaseQueueRows :many
+SELECT c.scope_kind, c.group_id, c.approval_state, c.has_pending_proposal,
+       c.in_human_triage, c.in_human_review, c.in_ai_processing, c.in_needs_info
+FROM cases c
+WHERE (
+    (sqlc.arg(view) = 'uncategorized' AND c.scope_kind = 'uncategorized' AND c.owner_account_id = sqlc.arg(account_id))
+    OR (sqlc.arg(view) = 'group' AND c.scope_kind = 'group' AND c.group_id = sqlc.arg(group_id))
+    OR (sqlc.arg(view) = 'all' AND (
+        (c.scope_kind = 'uncategorized' AND c.owner_account_id = sqlc.arg(account_id))
+        OR (c.scope_kind = 'group' AND EXISTS (
+            SELECT 1 FROM group_members gm WHERE gm.group_id = c.group_id AND gm.account_id = sqlc.arg(account_id)
+        ))
+    ))
+)
+AND (sqlc.arg(agent_only) = 0 OR (c.processing_mode = 'normal' OR (c.processing_mode = 'human_first' AND c.ai_released = 1)));

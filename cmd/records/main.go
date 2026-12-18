@@ -9,8 +9,8 @@ import "os"
 // Provenance
 var (
 	GeneratorVersion = "v0.0.36"
-	GeneratedAt      = "2026-12-18T07:05:43Z"
-	ProjectCommit    = "73030fba089c56980dc12c001f83c1106ddae853"
+	GeneratedAt      = "2026-12-18T07:36:46Z"
+	ProjectCommit    = "c31ac158e1075e61153fc1032e375d87450a5916"
 )
 
 func main() {

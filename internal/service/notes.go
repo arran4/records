@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/id"
 )
@@ -31,48 +32,44 @@ func (s *Service) ListNotes(ctx context.Context, actor *domain.Actor, groupID st
 		return nil, err
 	}
 	if groupID != "" {
-		if err := requireGroupAccess(ctx, s.db, actor, groupID); err != nil {
+		if err := requireGroupAccess(ctx, s.q, actor, groupID); err != nil {
 			return nil, err
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, scope_kind, owner_account_id, group_id, title, body, created_at, updated_at
-		FROM context_notes
-		WHERE (scope_kind = 'account' AND owner_account_id = ?)
-		   OR (scope_kind = 'group' AND EXISTS (
-				SELECT 1 FROM group_members gm WHERE gm.group_id = context_notes.group_id AND gm.account_id = ?
-		   ))
-		ORDER BY updated_at DESC
-	`, actor.AccountID, actor.AccountID)
+	rows, err := s.q.ListVisibleNotes(ctx, sqlc.ListVisibleNotesParams{
+		OwnerAccountID: actor.AccountID,
+		AccountID:      nullStr(actor.AccountID),
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
 	var out []domain.ContextNote
-	for rows.Next() {
-		var n domain.ContextNote
-		var gid sql.NullString
-		if err := rows.Scan(&n.ID, &n.ScopeKind, &n.OwnerAccountID, &gid, &n.Title, &n.Body, &n.CreatedAt, &n.UpdatedAt); err != nil {
-			return nil, err
+	for _, r := range rows {
+		n := domain.ContextNote{
+			ID:             r.ID,
+			ScopeKind:      r.ScopeKind,
+			OwnerAccountID: r.OwnerAccountID,
+			Title:          r.Title,
+			Body:           r.Body,
+			CreatedAt:      r.CreatedAt,
+			UpdatedAt:      r.UpdatedAt,
 		}
-		if gid.Valid && gid.String != "" {
-			if !actor.CanAccessGroup(gid.String) {
+		if r.GroupID.Valid && r.GroupID.String != "" {
+			if !actor.CanAccessGroup(r.GroupID.String) {
 				continue
 			}
-			if groupID != "" && gid.String != groupID {
+			if groupID != "" && r.GroupID.String != groupID {
 				continue
 			}
-			g := gid.String
+			g := r.GroupID.String
 			n.GroupID = &g
-		} else {
-			if !actor.CanAccessUncategorized() {
-				continue
-			}
+		} else if !actor.CanAccessUncategorized() {
+			continue
 		}
 		out = append(out, n)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *Service) UpsertNote(ctx context.Context, actor *domain.Actor, in UpsertNoteInput) (*domain.ContextNote, error) {
@@ -90,46 +87,45 @@ func (s *Service) UpsertNote(ctx context.Context, actor *domain.Actor, in Upsert
 
 	scopeKind := "account"
 	var cleanGID *string
-	var gidArg any = nil
 	if in.GroupID != nil && strings.TrimSpace(*in.GroupID) != "" {
 		g := strings.TrimSpace(*in.GroupID)
-		if err := requireGroupAccess(ctx, s.db, actor, g); err != nil {
+		if err := requireGroupAccess(ctx, s.q, actor, g); err != nil {
 			return nil, err
 		}
 		scopeKind = "group"
 		cleanGID = &g
-		gidArg = g
 	}
 
 	now := nowUTC()
 	if in.ID != "" {
-		var existingOwner string
-		var existingGID sql.NullString
-		err := s.db.QueryRowContext(ctx, `SELECT owner_account_id, group_id FROM context_notes WHERE id = ?`, in.ID).Scan(&existingOwner, &existingGID)
+		existing, err := s.q.GetContextNoteScope(ctx, in.ID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.NotFoundError("note not found")
 		}
 		if err != nil {
 			return nil, err
 		}
-		if existingGID.Valid && existingGID.String != "" {
-			if err := requireGroupAccess(ctx, s.db, actor, existingGID.String); err != nil {
+		if existing.GroupID.Valid && existing.GroupID.String != "" {
+			if err := requireGroupAccess(ctx, s.q, actor, existing.GroupID.String); err != nil {
 				return nil, err
 			}
-		} else if existingOwner != actor.AccountID {
+		} else if existing.OwnerAccountID != actor.AccountID {
 			return nil, domain.NotFoundError("note not found")
 		}
 
-		if _, err := s.db.ExecContext(ctx, `
-			UPDATE context_notes SET title = ?, body = ?, updated_by_actor_id = ?, updated_at = ?
-			WHERE id = ?
-		`, in.Title, in.Body, actor.AccountID, now, in.ID); err != nil {
+		if err := s.q.UpdateContextNote(ctx, sqlc.UpdateContextNoteParams{
+			Title:            in.Title,
+			Body:             in.Body,
+			UpdatedByActorID: actor.AccountID,
+			UpdatedAt:        now,
+			ID:               in.ID,
+		}); err != nil {
 			return nil, err
 		}
 		return &domain.ContextNote{
 			ID:             in.ID,
 			ScopeKind:      scopeKind,
-			OwnerAccountID: existingOwner,
+			OwnerAccountID: existing.OwnerAccountID,
 			GroupID:        cleanGID,
 			Title:          in.Title,
 			Body:           in.Body,
@@ -139,10 +135,17 @@ func (s *Service) UpsertNote(ctx context.Context, actor *domain.Actor, in Upsert
 	}
 
 	nid := id.New()
-	if _, err := s.db.ExecContext(ctx, `
-		INSERT INTO context_notes (id, scope_kind, owner_account_id, group_id, title, body, updated_by_actor_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, nid, scopeKind, actor.AccountID, gidArg, in.Title, in.Body, actor.AccountID, now, now); err != nil {
+	if err := s.q.InsertContextNote(ctx, sqlc.InsertContextNoteParams{
+		ID:               nid,
+		ScopeKind:        scopeKind,
+		OwnerAccountID:   actor.AccountID,
+		GroupID:          nullStrPtr(cleanGID),
+		Title:            in.Title,
+		Body:             in.Body,
+		UpdatedByActorID: actor.AccountID,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}); err != nil {
 		return nil, fmt.Errorf("insert note: %w", err)
 	}
 	return &domain.ContextNote{
@@ -162,50 +165,45 @@ func (s *Service) ListRules(ctx context.Context, actor *domain.Actor, groupID st
 		return nil, err
 	}
 	if groupID != "" {
-		if err := requireGroupAccess(ctx, s.db, actor, groupID); err != nil {
+		if err := requireGroupAccess(ctx, s.q, actor, groupID); err != nil {
 			return nil, err
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, scope_kind, owner_account_id, group_id, title, body, enabled, created_at, updated_at
-		FROM standing_rules
-		WHERE (scope_kind = 'account' AND owner_account_id = ?)
-		   OR (scope_kind = 'group' AND EXISTS (
-				SELECT 1 FROM group_members gm WHERE gm.group_id = standing_rules.group_id AND gm.account_id = ?
-		   ))
-		ORDER BY updated_at DESC
-	`, actor.AccountID, actor.AccountID)
+	rows, err := s.q.ListVisibleRules(ctx, sqlc.ListVisibleRulesParams{
+		OwnerAccountID: actor.AccountID,
+		AccountID:      nullStr(actor.AccountID),
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
 	var out []domain.StandingRule
-	for rows.Next() {
-		var r domain.StandingRule
-		var gid sql.NullString
-		var enabledInt int
-		if err := rows.Scan(&r.ID, &r.ScopeKind, &r.OwnerAccountID, &gid, &r.Title, &r.Body, &enabledInt, &r.CreatedAt, &r.UpdatedAt); err != nil {
-			return nil, err
+	for _, r := range rows {
+		rule := domain.StandingRule{
+			ID:             r.ID,
+			ScopeKind:      r.ScopeKind,
+			OwnerAccountID: r.OwnerAccountID,
+			Title:          r.Title,
+			Body:           r.Body,
+			Enabled:        r.Enabled != 0,
+			CreatedAt:      r.CreatedAt,
+			UpdatedAt:      r.UpdatedAt,
 		}
-		r.Enabled = enabledInt != 0
-		if gid.Valid && gid.String != "" {
-			if !actor.CanAccessGroup(gid.String) {
+		if r.GroupID.Valid && r.GroupID.String != "" {
+			if !actor.CanAccessGroup(r.GroupID.String) {
 				continue
 			}
-			if groupID != "" && gid.String != groupID {
+			if groupID != "" && r.GroupID.String != groupID {
 				continue
 			}
-			g := gid.String
-			r.GroupID = &g
-		} else {
-			if !actor.CanAccessUncategorized() {
-				continue
-			}
+			g := r.GroupID.String
+			rule.GroupID = &g
+		} else if !actor.CanAccessUncategorized() {
+			continue
 		}
-		out = append(out, r)
+		out = append(out, rule)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *Service) UpsertRule(ctx context.Context, actor *domain.Actor, in UpsertRuleInput) (*domain.StandingRule, error) {
@@ -221,52 +219,52 @@ func (s *Service) UpsertRule(ctx context.Context, actor *domain.Actor, in Upsert
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
-	enabledInt := 0
+	var enabledInt int64
 	if enabled {
 		enabledInt = 1
 	}
 
 	scopeKind := "account"
 	var cleanGID *string
-	var gidArg any = nil
 	if in.GroupID != nil && strings.TrimSpace(*in.GroupID) != "" {
 		g := strings.TrimSpace(*in.GroupID)
-		if err := requireGroupAccess(ctx, s.db, actor, g); err != nil {
+		if err := requireGroupAccess(ctx, s.q, actor, g); err != nil {
 			return nil, err
 		}
 		scopeKind = "group"
 		cleanGID = &g
-		gidArg = g
 	}
 
 	now := nowUTC()
 	if in.ID != "" {
-		var existingOwner string
-		var existingGID sql.NullString
-		err := s.db.QueryRowContext(ctx, `SELECT owner_account_id, group_id FROM standing_rules WHERE id = ?`, in.ID).Scan(&existingOwner, &existingGID)
+		existing, err := s.q.GetStandingRuleScope(ctx, in.ID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.NotFoundError("rule not found")
 		}
 		if err != nil {
 			return nil, err
 		}
-		if existingGID.Valid && existingGID.String != "" {
-			if err := requireGroupAccess(ctx, s.db, actor, existingGID.String); err != nil {
+		if existing.GroupID.Valid && existing.GroupID.String != "" {
+			if err := requireGroupAccess(ctx, s.q, actor, existing.GroupID.String); err != nil {
 				return nil, err
 			}
-		} else if existingOwner != actor.AccountID {
+		} else if existing.OwnerAccountID != actor.AccountID {
 			return nil, domain.NotFoundError("rule not found")
 		}
-		if _, err := s.db.ExecContext(ctx, `
-			UPDATE standing_rules SET title = ?, body = ?, enabled = ?, updated_by_actor_id = ?, updated_at = ?
-			WHERE id = ?
-		`, in.Title, in.Body, enabledInt, actor.AccountID, now, in.ID); err != nil {
+		if err := s.q.UpdateStandingRule(ctx, sqlc.UpdateStandingRuleParams{
+			Title:            in.Title,
+			Body:             in.Body,
+			Enabled:          enabledInt,
+			UpdatedByActorID: actor.AccountID,
+			UpdatedAt:        now,
+			ID:               in.ID,
+		}); err != nil {
 			return nil, err
 		}
 		return &domain.StandingRule{
 			ID:             in.ID,
 			ScopeKind:      scopeKind,
-			OwnerAccountID: existingOwner,
+			OwnerAccountID: existing.OwnerAccountID,
 			GroupID:        cleanGID,
 			Title:          in.Title,
 			Body:           in.Body,
@@ -277,10 +275,18 @@ func (s *Service) UpsertRule(ctx context.Context, actor *domain.Actor, in Upsert
 	}
 
 	rid := id.New()
-	if _, err := s.db.ExecContext(ctx, `
-		INSERT INTO standing_rules (id, scope_kind, owner_account_id, group_id, title, body, enabled, updated_by_actor_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, rid, scopeKind, actor.AccountID, gidArg, in.Title, in.Body, enabledInt, actor.AccountID, now, now); err != nil {
+	if err := s.q.InsertStandingRule(ctx, sqlc.InsertStandingRuleParams{
+		ID:               rid,
+		ScopeKind:        scopeKind,
+		OwnerAccountID:   actor.AccountID,
+		GroupID:          nullStrPtr(cleanGID),
+		Title:            in.Title,
+		Body:             in.Body,
+		Enabled:          enabledInt,
+		UpdatedByActorID: actor.AccountID,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}); err != nil {
 		return nil, fmt.Errorf("insert rule: %w", err)
 	}
 	return &domain.StandingRule{

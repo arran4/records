@@ -25,6 +25,8 @@ func TestScenarioServe_Execute(t *testing.T) {
 	args := []string{}
 	args = append(args, "--listen")
 	args = append(args, "test")
+	args = append(args, "--data-dir")
+	args = append(args, "test")
 
 	err := cmd.Execute(args)
 	if err != nil {
@@ -37,6 +39,9 @@ func TestScenarioServe_Execute(t *testing.T) {
 
 	if cmd.listen != "test" {
 		t.Errorf("Expected listen to be 'test', got '%v'", cmd.listen)
+	}
+	if cmd.dataDir != "test" {
+		t.Errorf("Expected dataDir to be 'test', got '%v'", cmd.dataDir)
 	}
 }
 

@@ -1,19 +1,36 @@
 package web
 
 import (
+	"bytes"
 	"embed"
+	"html/template"
+	"io"
 	"io/fs"
 	"net/http"
 	"path"
 	"strings"
 )
 
-//go:embed static/*
-var staticFS embed.FS
+//go:embed static/* templates/*.gohtml
+var embeddedFS embed.FS
 
-// NewHandler serves the embedded zero-build-step Records web UI.
+var indexTmpl = template.Must(template.ParseFS(embeddedFS, "templates/index.gohtml"))
+
+type indexViewData struct {
+	Title string
+}
+
+// RenderIndex writes the GoHTML application shell using the embedded template.
+func RenderIndex(w io.Writer, title string) error {
+	if strings.TrimSpace(title) == "" {
+		title = "Records"
+	}
+	return indexTmpl.Execute(w, indexViewData{Title: title})
+}
+
+// NewHandler serves the embedded GoHTML shell and ES module web UI assets.
 func NewHandler() http.Handler {
-	sub, err := fs.Sub(staticFS, "static")
+	sub, err := fs.Sub(embeddedFS, "static")
 	if err != nil {
 		panic(err)
 	}
@@ -26,27 +43,29 @@ func NewHandler() http.Handler {
 			return
 		}
 		if p == "/" {
-			serveIndex(w, sub)
+			serveIndex(w)
 			return
 		}
 		trimmed := strings.TrimPrefix(p, "/")
-		if f, err := sub.Open(trimmed); err == nil {
-			_ = f.Close()
-			fileServer.ServeHTTP(w, r)
-			return
+		if !strings.HasSuffix(trimmed, ".test.mjs") {
+			if f, err := sub.Open(trimmed); err == nil {
+				_ = f.Close()
+				fileServer.ServeHTTP(w, r)
+				return
+			}
 		}
-		serveIndex(w, sub)
+		serveIndex(w)
 	})
 }
 
-func serveIndex(w http.ResponseWriter, sub fs.FS) {
-	b, err := fs.ReadFile(sub, "index.html")
-	if err != nil {
-		http.Error(w, "ui missing", http.StatusInternalServerError)
+func serveIndex(w http.ResponseWriter) {
+	var buf bytes.Buffer
+	if err := RenderIndex(&buf, "Records"); err != nil {
+		http.Error(w, "ui render error", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(b)
+	_, _ = w.Write(buf.Bytes())
 }

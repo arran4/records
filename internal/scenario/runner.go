@@ -40,24 +40,25 @@ type UserCredential struct {
 
 // LoadedScenario represents an isolated, runnable SQLite + blob environment seeded from a txtar fixture.
 type LoadedScenario struct {
-	Spec        Spec
-	TempDir     string
-	DB          *sql.DB
-	Blobs       *storage.Store
-	Service     *service.Service
-	Users       map[string]UserCredential
-	Tokens      map[string]IssuedToken
-	Contacts    map[string]*domain.Contact
-	Groups      map[string]*domain.Group
-	Personal    map[string]string // userRef -> personal group ID
-	Vendors     map[string]*domain.Vendor
-	Locations   map[string]string
-	Cases       map[string]*domain.Case
-	TokenActors map[string]*domain.Actor
-	files       map[string][]byte
+	Spec               Spec
+	TempDir            string
+	DB                 *sql.DB
+	Blobs              *storage.Store
+	Service            *service.Service
+	Users              map[string]UserCredential
+	Tokens             map[string]IssuedToken
+	Contacts           map[string]*domain.Contact
+	Groups             map[string]*domain.Group
+	Personal           map[string]string // userRef -> personal group ID
+	Vendors            map[string]*domain.Vendor
+	Locations          map[string]string
+	Cases              map[string]*domain.Case
+	TokenActors        map[string]*domain.Actor
+	files              map[string][]byte
+	removeDirOnCleanup bool
 }
 
-// Cleanup closes the SQLite DB and removes the disposable temp directory.
+// Cleanup closes the SQLite DB and removes the disposable temp directory if Apply created one.
 func (l *LoadedScenario) Cleanup() {
 	if l == nil {
 		return
@@ -65,7 +66,7 @@ func (l *LoadedScenario) Cleanup() {
 	if l.DB != nil {
 		_ = l.DB.Close()
 	}
-	if l.TempDir != "" {
+	if l.removeDirOnCleanup && l.TempDir != "" {
 		_ = os.RemoveAll(l.TempDir)
 	}
 }
@@ -85,6 +86,13 @@ func LoadArchive(path string) (*txtar.Archive, error) {
 
 // Apply creates a fresh disposable temp directory, runs Goose migrations, and executes the scenario archive.
 func Apply(ctx context.Context, ar *txtar.Archive) (*LoadedScenario, error) {
+	return ApplyInto(ctx, ar, "")
+}
+
+// ApplyInto runs Goose migrations and executes the scenario archive in targetDir.
+// When targetDir is empty, it creates a disposable temporary directory cleaned up by LoadedScenario.Cleanup.
+// When targetDir is non-empty, it refuses to initialize if records.db already exists in targetDir.
+func ApplyInto(ctx context.Context, ar *txtar.Archive, targetDir string) (*LoadedScenario, error) {
 	if ar == nil {
 		return nil, fmt.Errorf("nil txtar archive")
 	}
@@ -101,14 +109,30 @@ func Apply(ctx context.Context, ar *txtar.Archive) (*LoadedScenario, error) {
 		return nil, fmt.Errorf("parse scenario.json: %w", err)
 	}
 
-	tmpDir, err := os.MkdirTemp("", "records-scenario-*")
-	if err != nil {
-		return nil, fmt.Errorf("create disposable temp dir: %w", err)
+	tmpDir := strings.TrimSpace(targetDir)
+	removeDir := false
+	if tmpDir == "" {
+		var err error
+		tmpDir, err = os.MkdirTemp("", "records-scenario-*")
+		if err != nil {
+			return nil, fmt.Errorf("create disposable temp dir: %w", err)
+		}
+		removeDir = true
+	} else {
+		dbPath := filepath.Join(tmpDir, "records.db")
+		if _, err := os.Stat(dbPath); err == nil {
+			return nil, fmt.Errorf("refusing to overwrite existing database at %s (remove it or use an empty --data-dir)", dbPath)
+		} else if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("check existing database %s: %w", dbPath, err)
+		}
+		if err := os.MkdirAll(tmpDir, 0o750); err != nil {
+			return nil, fmt.Errorf("create scenario data dir %s: %w", tmpDir, err)
+		}
 	}
 
 	cleanupOnErr := true
 	defer func() {
-		if cleanupOnErr {
+		if cleanupOnErr && removeDir {
 			_ = os.RemoveAll(tmpDir)
 		}
 	}()
@@ -135,21 +159,22 @@ func Apply(ctx context.Context, ar *txtar.Archive) (*LoadedScenario, error) {
 	}
 
 	loaded := &LoadedScenario{
-		Spec:        spec,
-		TempDir:     tmpDir,
-		DB:          sqlDB,
-		Blobs:       blobs,
-		Service:     svc,
-		Users:       map[string]UserCredential{},
-		Tokens:      map[string]IssuedToken{},
-		Contacts:    map[string]*domain.Contact{},
-		Groups:      map[string]*domain.Group{},
-		Personal:    map[string]string{},
-		Vendors:     map[string]*domain.Vendor{},
-		Locations:   map[string]string{},
-		Cases:       map[string]*domain.Case{},
-		TokenActors: map[string]*domain.Actor{},
-		files:       files,
+		Spec:               spec,
+		TempDir:            tmpDir,
+		DB:                 sqlDB,
+		Blobs:              blobs,
+		Service:            svc,
+		Users:              map[string]UserCredential{},
+		Tokens:             map[string]IssuedToken{},
+		Contacts:           map[string]*domain.Contact{},
+		Groups:             map[string]*domain.Group{},
+		Personal:           map[string]string{},
+		Vendors:            map[string]*domain.Vendor{},
+		Locations:          map[string]string{},
+		Cases:              map[string]*domain.Case{},
+		TokenActors:        map[string]*domain.Actor{},
+		files:              files,
+		removeDirOnCleanup: removeDir,
 	}
 
 	if err := loaded.seed(ctx); err != nil {

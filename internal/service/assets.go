@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/id"
 )
@@ -29,114 +30,88 @@ func (s *Service) ListAssets(ctx context.Context, actor *domain.Actor, f ListAss
 		f.View = "all"
 	}
 
-	var scopeWhere string
-	var args []any
 	switch f.View {
 	case "uncategorized":
 		if !actor.CanAccessUncategorized() {
 			return []domain.Asset{}, nil
 		}
-		scopeWhere = `a.scope_kind = 'uncategorized' AND a.owner_account_id = ?`
-		args = append(args, actor.AccountID)
 	case "group":
-		if err := requireGroupAccess(ctx, s.db, actor, f.GroupID); err != nil {
+		if err := requireGroupAccess(ctx, s.q, actor, f.GroupID); err != nil {
 			return nil, err
 		}
-		scopeWhere = `a.scope_kind = 'group' AND a.group_id = ?`
-		args = append(args, f.GroupID)
 	case "all":
-		scopeWhere = `(
-			(a.scope_kind = 'uncategorized' AND a.owner_account_id = ?)
-			OR (a.scope_kind = 'group' AND EXISTS (
-				SELECT 1 FROM group_members gm WHERE gm.group_id = a.group_id AND gm.account_id = ?
-			))
-		)`
-		args = append(args, actor.AccountID, actor.AccountID)
 	default:
 		return nil, domain.ValidationError("invalid_view", fmt.Sprintf("invalid view %q", f.View), nil)
 	}
 
-	where := []string{scopeWhere}
+	var agentOnly int64
 	if actor.Kind == domain.ActorAgent {
-		where = append(where, `(a.case_id IS NULL OR EXISTS (SELECT 1 FROM cases c WHERE c.id = a.case_id AND `+agentCaseEligibilitySQL+`))`)
+		agentOnly = 1
 	}
-	if f.VendorID != "" {
-		where = append(where, `a.vendor_id = ?`)
-		args = append(args, f.VendorID)
-	}
-	if f.OwnerID != "" {
-		where = append(where, `a.owner_party_id = ?`)
-		args = append(args, f.OwnerID)
-	}
+	var warrantyMin string
 	if f.WarrantyActive {
-		where = append(where, `a.warranty_until >= ?`)
-		args = append(args, nowUTC()[:10])
-	}
-	if q := strings.TrimSpace(f.Query); q != "" {
-		pat := "%" + escapeLike(strings.ToLower(q)) + "%"
-		where = append(where, `(LOWER(a.name) LIKE ? ESCAPE '\' OR LOWER(a.model) LIKE ? ESCAPE '\' OR LOWER(a.serial) LIKE ? ESCAPE '\' OR LOWER(a.vendor_name) LIKE ? ESCAPE '\' OR LOWER(a.vendor_location_name) LIKE ? ESCAPE '\' OR LOWER(a.owner_label) LIKE ? ESCAPE '\')`)
-		args = append(args, pat, pat, pat, pat, pat, pat)
+		warrantyMin = nowUTC()[:10]
 	}
 
-	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`
-		SELECT a.id, a.owner_account_id, a.scope_kind, COALESCE(a.group_id, ''), a.owner_party_kind, a.owner_party_id, a.owner_label,
-		       COALESCE(a.case_id, ''), a.line_id, a.name, a.quantity, a.model, a.serial, COALESCE(a.vendor_id, ''), a.vendor_name, a.vendor_location_name,
-		       a.purchase_date, a.warranty_until, a.warranty_duration, a.warranty_notes, a.source_attachment_ids_json, a.notes,
-		       a.origin_instance_id, a.created_at, a.updated_at
-		FROM assets a
-		WHERE %s
-		ORDER BY a.created_at DESC
-	`, strings.Join(where, " AND ")), args...)
+	rows, err := s.q.ListAssetsFiltered(ctx, sqlc.ListAssetsFilteredParams{
+		View:            f.View,
+		AccountID:       actor.AccountID,
+		GroupID:         nullStr(f.GroupID),
+		AgentOnly:       agentOnly,
+		VendorID:        f.VendorID,
+		OwnerID:         f.OwnerID,
+		WarrantyMinDate: warrantyMin,
+		SearchLower:     strings.ToLower(strings.TrimSpace(f.Query)),
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
-	var out []domain.Asset
-	for rows.Next() {
-		var as domain.Asset
-		var sk, gid, opk, opid, olab, srcJSON string
-		if err := rows.Scan(
-			&as.ID, &as.OwnerAccountID, &sk, &gid, &opk, &opid, &olab,
-			&as.CaseID, &as.LineID, &as.Name, &as.Quantity, &as.Model, &as.Serial, &as.VendorID, &as.VendorName, &as.VendorLocationName,
-			&as.PurchaseDate, &as.WarrantyUntil, &as.WarrantyDuration, &as.WarrantyNotes, &srcJSON, &as.Notes,
-			&as.OriginInstanceID, &as.CreatedAt, &as.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		if sk == string(domain.ScopeUncategorized) && !actor.CanAccessUncategorized() {
-			continue
-		}
-		if sk == string(domain.ScopeGroup) && !actor.CanAccessGroup(gid) {
-			continue
-		}
-		as.Scope = domain.Scope{Kind: domain.ScopeKind(sk), GroupID: gid}
-		as.Owner = domain.PartyRef{Kind: domain.PartyKind(opk), ID: opid, Label: olab}
-		_ = json.Unmarshal([]byte(srcJSON), &as.SourceAttachmentIDs)
-		out = append(out, as)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	_ = rows.Close()
-
+	out := make([]domain.Asset, 0, len(rows))
 	groupNames := map[string]string{}
-	for i := range out {
-		if out[i].Scope.Kind == domain.ScopeUncategorized {
-			out[i].ScopeDisplayName = "Uncategorized"
+	for _, r := range rows {
+		if r.ScopeKind == string(domain.ScopeUncategorized) && !actor.CanAccessUncategorized() {
+			continue
+		}
+		if r.ScopeKind == string(domain.ScopeGroup) && !actor.CanAccessGroup(r.GroupID) {
+			continue
+		}
+		as := domain.Asset{
+			ID:                 r.ID,
+			OwnerAccountID:     r.OwnerAccountID,
+			Scope:              domain.Scope{Kind: domain.ScopeKind(r.ScopeKind), GroupID: r.GroupID},
+			Owner:              s.resolvePartyLabel(ctx, s.q, domain.PartyRef{Kind: domain.PartyKind(r.OwnerPartyKind), ID: r.OwnerPartyID, Label: r.OwnerLabel}),
+			CaseID:             r.CaseID,
+			LineID:             r.LineID,
+			Name:               r.Name,
+			Quantity:           r.Quantity,
+			Model:              r.Model,
+			Serial:             r.Serial,
+			VendorID:           r.VendorID,
+			VendorName:         r.VendorName,
+			VendorLocationName: r.VendorLocationName,
+			PurchaseDate:       r.PurchaseDate,
+			WarrantyUntil:      r.WarrantyUntil,
+			WarrantyDuration:   r.WarrantyDuration,
+			WarrantyNotes:      r.WarrantyNotes,
+			Notes:              r.Notes,
+			OriginInstanceID:   r.OriginInstanceID,
+			CreatedAt:          r.CreatedAt,
+			UpdatedAt:          r.UpdatedAt,
+		}
+		_ = json.Unmarshal([]byte(r.SourceAttachmentIdsJson), &as.SourceAttachmentIDs)
+
+		if as.Scope.Kind == domain.ScopeUncategorized {
+			as.ScopeDisplayName = "Uncategorized"
 		} else {
-			gid := out[i].Scope.GroupID
-			if dn, ok := groupNames[gid]; ok {
-				out[i].ScopeDisplayName = dn
-			} else if g, err := s.loadGroupByID(ctx, s.db, gid, actor.AccountID); err == nil {
-				groupNames[gid] = g.DisplayName
-				out[i].ScopeDisplayName = g.DisplayName
+			if dn, ok := groupNames[as.Scope.GroupID]; ok {
+				as.ScopeDisplayName = dn
+			} else if g, err := s.loadGroupByID(ctx, s.q, as.Scope.GroupID, actor.AccountID); err == nil {
+				groupNames[as.Scope.GroupID] = g.DisplayName
+				as.ScopeDisplayName = g.DisplayName
 			}
 		}
-		out[i].Owner = s.resolvePartyLabel(ctx, s.db, out[i].Owner)
-	}
-	if out == nil {
-		out = []domain.Asset{}
+		out = append(out, as)
 	}
 	return out, nil
 }
@@ -170,7 +145,7 @@ func (s *Service) CreateAsset(ctx context.Context, actor *domain.Actor, in Creat
 	if in.Scope.Kind == "" {
 		in.Scope.Kind = domain.ScopeUncategorized
 	}
-	if err := requireScopeAccess(ctx, s.db, actor, in.Scope); err != nil {
+	if err := requireScopeAccess(ctx, s.q, actor, in.Scope); err != nil {
 		return nil, err
 	}
 	if in.Owner.Kind == "" {
@@ -182,14 +157,16 @@ func (s *Service) CreateAsset(ctx context.Context, actor *domain.Actor, in Creat
 	qty := nonEmptyStr(in.Quantity, "1")
 
 	var created *domain.Asset
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
 		if in.CaseID != "" {
-			if _, _, err := requireCaseVisible(ctx, tx, actor, in.CaseID); err != nil {
+			if _, _, err := requireCaseVisible(ctx, q, actor, in.CaseID); err != nil {
 				return err
 			}
 			if in.LineID != "" {
-				var existing string
-				err := tx.QueryRowContext(ctx, `SELECT id FROM assets WHERE case_id = ? AND line_id = ?`, in.CaseID, in.LineID).Scan(&existing)
+				existing, err := q.GetAssetIDByCaseLine(ctx, sqlc.GetAssetIDByCaseLineParams{
+					CaseID: nullStr(in.CaseID),
+					LineID: in.LineID,
+				})
 				if err == nil && existing != "" {
 					return domain.ConflictError("asset_already_exists", "an asset already exists for this purchase line", map[string]any{
 						"asset_id": existing,
@@ -203,34 +180,45 @@ func (s *Service) CreateAsset(ctx context.Context, actor *domain.Actor, in Creat
 
 		now := nowUTC()
 		aid := id.New()
-		owner := s.resolvePartyLabel(ctx, tx, in.Owner)
-		var gidArg, caseArg any
+		owner := s.resolvePartyLabel(ctx, q, in.Owner)
+		var gid string
 		if in.Scope.Kind == domain.ScopeGroup {
-			gidArg = in.Scope.GroupID
-		}
-		if in.CaseID != "" {
-			caseArg = in.CaseID
+			gid = in.Scope.GroupID
 		}
 
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO assets (
-				id, owner_account_id, scope_kind, group_id, owner_party_kind, owner_party_id, owner_label,
-				case_id, line_id, name, quantity, model, serial, vendor_id, vendor_name, vendor_location_name,
-				purchase_date, warranty_until, warranty_duration, warranty_notes, source_attachment_ids_json, notes,
-				created_by_actor_id, origin_instance_id, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)
-		`, aid, actor.AccountID, string(in.Scope.Kind), gidArg, string(owner.Kind), owner.ID, owner.Label,
-			caseArg, in.LineID, in.Name, qty, strings.TrimSpace(in.Model), strings.TrimSpace(in.Serial),
-			strings.TrimSpace(in.VendorName), strings.TrimSpace(in.VendorLocationName),
-			strings.TrimSpace(in.PurchaseDate), strings.TrimSpace(in.WarrantyUntil), strings.TrimSpace(in.WarrantyDuration),
-			strings.TrimSpace(in.WarrantyNotes), strings.TrimSpace(in.Notes), actor.AccountID, s.instanceID, now, now,
-		); err != nil {
+		if err := q.InsertAsset(ctx, sqlc.InsertAssetParams{
+			ID:                      aid,
+			OwnerAccountID:          actor.AccountID,
+			ScopeKind:               string(in.Scope.Kind),
+			GroupID:                 nullStr(gid),
+			OwnerPartyKind:          string(owner.Kind),
+			OwnerPartyID:            owner.ID,
+			OwnerLabel:              owner.Label,
+			CaseID:                  nullStr(in.CaseID),
+			LineID:                  in.LineID,
+			Name:                    in.Name,
+			Quantity:                qty,
+			Model:                   strings.TrimSpace(in.Model),
+			Serial:                  strings.TrimSpace(in.Serial),
+			VendorName:              strings.TrimSpace(in.VendorName),
+			VendorLocationName:      strings.TrimSpace(in.VendorLocationName),
+			PurchaseDate:            strings.TrimSpace(in.PurchaseDate),
+			WarrantyUntil:           strings.TrimSpace(in.WarrantyUntil),
+			WarrantyDuration:        strings.TrimSpace(in.WarrantyDuration),
+			WarrantyNotes:           strings.TrimSpace(in.WarrantyNotes),
+			SourceAttachmentIdsJson: "[]",
+			Notes:                   strings.TrimSpace(in.Notes),
+			CreatedByActorID:        actor.AccountID,
+			OriginInstanceID:        s.instanceID,
+			CreatedAt:               now,
+			UpdatedAt:               now,
+		}); err != nil {
 			return fmt.Errorf("insert asset: %w", err)
 		}
 
 		scopeDN := "Uncategorized"
 		if in.Scope.Kind == domain.ScopeGroup {
-			if g, err := s.loadGroupByID(ctx, tx, in.Scope.GroupID, actor.AccountID); err == nil {
+			if g, err := s.loadGroupByID(ctx, q, in.Scope.GroupID, actor.AccountID); err == nil {
 				scopeDN = g.DisplayName
 			}
 		}
