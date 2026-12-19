@@ -28,11 +28,14 @@ COPY --chmod=755 $TARGETPLATFORM/records /usr/local/bin/records
 
 # Source builder for local Docker builds
 FROM golang:1.25-alpine AS builder
+ARG RECORDS_VERSION=dev
+ARG RECORDS_COMMIT=none
+ARG RECORDS_DATE=unknown
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/records ./cmd/records
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=${RECORDS_VERSION} -X main.commit=${RECORDS_COMMIT} -X main.date=${RECORDS_DATE}" -o /out/records ./cmd/records
 
 # Default target for local `docker build`
 FROM runtime-base AS local

@@ -210,6 +210,9 @@ func (e *oauthTestEnv) runLoginAndAuthorize(t *testing.T, clientID, redirectURI,
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
+	if !strings.Contains(string(body), "<footer>Records "+e.svc.AppVersion()+"</footer>") {
+		t.Fatal("OAuth login footer must show the running version")
+	}
 	loginCSRF := extractHiddenInput(t, string(body), "csrf_token")
 	nextVal := extractHiddenInput(t, string(body), "next")
 	// Unescape HTML entity &#43; / &amp; if any.
@@ -247,6 +250,9 @@ func (e *oauthTestEnv) runLoginAndAuthorize(t *testing.T, clientID, redirectURI,
 	consentHTML := string(consentBytes)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 consent page, got %d: %s", resp.StatusCode, consentHTML)
+	}
+	if !strings.Contains(consentHTML, "<footer>Records "+e.svc.AppVersion()+"</footer>") {
+		t.Fatal("OAuth consent footer must show the running version")
 	}
 	if strings.Contains(consentHTML, `value="human:approve"`) {
 		t.Fatalf("consent page must never expose human:approve checkbox")
@@ -956,7 +962,32 @@ func TestOAuthDynamicClientRegistrationOptInAndHardening(t *testing.T) {
 		}
 	}
 
-	// Valid registration succeeds; client_id alone grants zero data access.
+	// Minimal RFC 7591 registration: only redirect_uris provided (client_name and token_endpoint_auth_method omitted).
+	minReq := `{"redirect_uris":["https://oauth-redirect.googleusercontent.com/r/minimal-synth-test"]}`
+	rMin, err := http.Post(env.srv.URL+"/oauth/register", "application/json", strings.NewReader(minReq))
+	if err != nil {
+		t.Fatalf("POST minimal DCR: %v", err)
+	}
+	var regMin map[string]any
+	_ = json.NewDecoder(rMin.Body).Decode(&regMin)
+	_ = rMin.Body.Close()
+	if rMin.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for minimal RFC 7591 DCR, got %d %v", rMin.StatusCode, regMin)
+	}
+	if regMin["token_endpoint_auth_method"] != "client_secret_basic" {
+		t.Fatalf("expected RFC 7591 default auth method client_secret_basic, got %v", regMin["token_endpoint_auth_method"])
+	}
+	if sec, _ := regMin["client_secret"].(string); sec == "" {
+		t.Fatalf("expected client_secret for defaulted confidential client, got %v", regMin)
+	}
+	if !strings.Contains(regMin["client_name"].(string), "oauth-redirect.googleusercontent.com") {
+		t.Fatalf("expected safe host-based fallback client_name, got %v", regMin["client_name"])
+	}
+	if !strings.Contains(regMin["scope"].(string), domain.ScopeAttachmentsPreviews) {
+		t.Fatalf("expected default DCR scope ceiling to include advertised scopes_supported, got %v", regMin["scope"])
+	}
+
+	// Valid explicit public client registration succeeds; client_id alone grants zero data access.
 	r, err := http.Post(env.srv.URL+"/oauth/register", "application/json", strings.NewReader(`{"client_name":"Dynamic MCP Client","redirect_uris":["https://client.example.org/oauth/cb"],"token_endpoint_auth_method":"none"}`))
 	if err != nil {
 		t.Fatalf("POST valid DCR: %v", err)
@@ -979,9 +1010,20 @@ func TestOAuthDynamicClientRegistrationOptInAndHardening(t *testing.T) {
 		t.Fatalf("expected 401 when presenting client_id as bearer token, got %d", mcpResp.StatusCode)
 	}
 
-	// Rate limit kicks in after 10 requests/hour from same IP.
+	// CORS preflight OPTIONS works on /oauth/register.
+	optReq, _ := http.NewRequest(http.MethodOptions, env.srv.URL+"/oauth/register", nil)
+	optResp, err := http.DefaultClient.Do(optReq)
+	if err != nil {
+		t.Fatalf("OPTIONS /oauth/register: %v", err)
+	}
+	_ = optResp.Body.Close()
+	if optResp.StatusCode != http.StatusNoContent || optResp.Header.Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("unexpected OPTIONS /oauth/register response: %d", optResp.StatusCode)
+	}
+
+	// Rate limit kicks in after 20 requests/hour from same peer.
 	hit429 := false
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 25; i++ {
 		rr, err := http.Post(env.srv.URL+"/oauth/register", "application/json", strings.NewReader(fmt.Sprintf(`{"client_name":"Client %d","redirect_uris":["https://client%d.example.org/cb"]}`, i, i)))
 		if err != nil {
 			t.Fatalf("POST rate limit DCR: %v", err)

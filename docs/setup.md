@@ -146,6 +146,7 @@ Explicit CLI flags override environment variables:
 | `RECORDS_MAX_UPLOAD_MB` | `50` | Maximum attachment upload size (MiB) |
 | `RECORDS_COOKIE_SECURE` | `false` (`true` in the HTTPS Compose example) | Set `Secure` attribute on session/CSRF cookies |
 | `RECORDS_LEASE_MINUTES` | `10` | AI task lease duration in minutes |
+| `RECORDS_LOG_LEVEL` | `info` | Structured log level on stderr: `debug`, `info`, `warn`, or `error` |
 | `RECORDS_PUBLIC_URL` | unset | Explicit public HTTPS base URL (e.g. `https://records.example.com`) enabling OAuth 2.1 discovery & `/oauth/*` endpoints (never inferred from `X-Forwarded-*`) |
 | `RECORDS_OAUTH_ALLOW_DCR` | `false` | Opt-in hardened RFC 7591 Dynamic Client Registration (`/oauth/register`, rate-limited and capped; registration alone grants zero data access) |
 | `RECORDS_AGENT_TOKEN` | unset | Bearer token used by `records mcp` stdio mode |
@@ -156,6 +157,16 @@ Inspect resolved settings (with secrets redacted):
 
 ```bash
 records config --data-dir ./data
+```
+
+### Troubleshooting Logs
+
+Records emits structured `log/slog` entries to `stderr` (quiet on normal `/healthz` and static asset requests at `info` level). Every REST, OAuth, and MCP request receives a correlation `request_id` (`X-Request-Id`), and OAuth/MCP events record safe stage and reason codes without logging passwords, tokens, codes, secrets, full redirect URIs, query strings, or receipt content.
+
+For live OAuth or MCP troubleshooting, set `RECORDS_LOG_LEVEL=debug` (or pass `--log-level debug`) and inspect `stderr` or container logs:
+
+```bash
+docker compose logs -f records
 ```
 
 ## Agent Skill & Connecting an External MCP Agent
@@ -339,8 +350,9 @@ Requires **Go 1.25+** and **Node.js 20+** (for `node --test` JS helper checks). 
 go generate ./internal/db/...
 
 # Validate and regenerate CLI wiring (do not hand-edit cmd/)
+# The project template forwards the generated runtime build metadata to Records.
 gosubc validate --dir .
-gosubc generate --dir .
+gosubc generate --dir . --config gosubc.mdc
 
 # Run full verification suite
 go vet ./...

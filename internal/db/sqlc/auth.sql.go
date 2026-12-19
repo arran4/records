@@ -61,6 +61,15 @@ func (q *Queries) DeleteSessionByTokenHash(ctx context.Context, tokenHash string
 	return err
 }
 
+const deleteSessionsFromOtherVersions = `-- name: DeleteSessionsFromOtherVersions :exec
+DELETE FROM sessions WHERE app_version <> ?
+`
+
+func (q *Queries) DeleteSessionsFromOtherVersions(ctx context.Context, appVersion string) error {
+	_, err := q.db.ExecContext(ctx, deleteSessionsFromOtherVersions, appVersion)
+	return err
+}
+
 const getAccountByEmail = `-- name: GetAccountByEmail :one
 SELECT id, email, display_name, password_hash, is_admin, self_contact_id, created_at
 FROM accounts
@@ -200,7 +209,7 @@ func (q *Queries) GetAgentTokenWithAccount(ctx context.Context, tokenHash string
 }
 
 const getSessionWithAccount = `-- name: GetSessionWithAccount :one
-SELECT s.id, s.account_id, s.csrf_token, s.expires_at,
+SELECT s.id, s.account_id, s.csrf_token, s.app_version, s.expires_at,
        a.email, a.display_name, a.is_admin, a.self_contact_id, a.created_at
 FROM sessions s
 JOIN accounts a ON a.id = s.account_id
@@ -211,6 +220,7 @@ type GetSessionWithAccountRow struct {
 	ID            string
 	AccountID     string
 	CsrfToken     string
+	AppVersion    string
 	ExpiresAt     string
 	Email         string
 	DisplayName   string
@@ -226,6 +236,7 @@ func (q *Queries) GetSessionWithAccount(ctx context.Context, tokenHash string) (
 		&i.ID,
 		&i.AccountID,
 		&i.CsrfToken,
+		&i.AppVersion,
 		&i.ExpiresAt,
 		&i.Email,
 		&i.DisplayName,
@@ -297,17 +308,18 @@ func (q *Queries) InsertAgentToken(ctx context.Context, arg InsertAgentTokenPara
 }
 
 const insertSession = `-- name: InsertSession :exec
-INSERT INTO sessions (id, account_id, token_hash, csrf_token, expires_at, created_at)
-VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO sessions (id, account_id, token_hash, csrf_token, app_version, expires_at, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertSessionParams struct {
-	ID        string
-	AccountID string
-	TokenHash string
-	CsrfToken string
-	ExpiresAt string
-	CreatedAt string
+	ID         string
+	AccountID  string
+	TokenHash  string
+	CsrfToken  string
+	AppVersion string
+	ExpiresAt  string
+	CreatedAt  string
 }
 
 func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) error {
@@ -316,6 +328,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.AccountID,
 		arg.TokenHash,
 		arg.CsrfToken,
+		arg.AppVersion,
 		arg.ExpiresAt,
 		arg.CreatedAt,
 	)

@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"io"
+	"log/slog"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,6 +20,7 @@ type AppConfig struct {
 	LeaseMinutes  int
 	PublicURL     string
 	OAuthAllowDCR bool
+	LogLevel      string
 }
 
 // LoadConfig resolves runtime configuration using explicit flag overrides before environment defaults.
@@ -55,6 +58,10 @@ func LoadConfig(dataDirOverride string, getenv func(string) string) AppConfig {
 	}
 	publicURL := strings.TrimSpace(getenv("RECORDS_PUBLIC_URL"))
 	oauthAllowDCR := strings.EqualFold(getenv("RECORDS_OAUTH_ALLOW_DCR"), "true") || getenv("RECORDS_OAUTH_ALLOW_DCR") == "1"
+	logLevel := strings.ToLower(strings.TrimSpace(getenv("RECORDS_LOG_LEVEL")))
+	if logLevel == "" {
+		logLevel = "info"
+	}
 	return AppConfig{
 		Listen:        listen,
 		DataDir:       dataDir,
@@ -65,7 +72,33 @@ func LoadConfig(dataDirOverride string, getenv func(string) string) AppConfig {
 		LeaseMinutes:  leaseMins,
 		PublicURL:     publicURL,
 		OAuthAllowDCR: oauthAllowDCR,
+		LogLevel:      logLevel,
 	}
+}
+
+// ParseLogLevel converts a configured log level string into a slog.Level.
+func ParseLogLevel(raw string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "info":
+		return slog.LevelInfo, nil
+	case "debug":
+		return slog.LevelDebug, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, fmt.Errorf("invalid log level %q (use debug, info, warn, or error)", raw)
+	}
+}
+
+// NewLogger constructs the structured text logger writing strictly to w (typically os.Stderr).
+func NewLogger(w io.Writer, levelStr string) (*slog.Logger, error) {
+	lvl, err := ParseLogLevel(levelStr)
+	if err != nil {
+		return nil, err
+	}
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl})), nil
 }
 
 // FormatRedactedConfig formats resolved configuration with sensitive environment values redacted.
@@ -77,9 +110,9 @@ func FormatRedactedConfig(cfg AppConfig, getenv func(string) string) string {
 		return "(unset)"
 	}
 	return fmt.Sprintf(
-		"RECORDS_LISTEN=%s\nRECORDS_DATA_DIR=%s\nRECORDS_DB_PATH=%s\nRECORDS_BLOBS_DIR=%s\nRECORDS_MAX_UPLOAD_MB=%d\nRECORDS_COOKIE_SECURE=%v\nRECORDS_LEASE_MINUTES=%d\nRECORDS_PUBLIC_URL=%s\nRECORDS_OAUTH_ALLOW_DCR=%v\nRECORDS_AGENT_TOKEN=%s\nRECORDS_BOOTSTRAP_PASSWORD=%s\n",
+		"RECORDS_LISTEN=%s\nRECORDS_DATA_DIR=%s\nRECORDS_DB_PATH=%s\nRECORDS_BLOBS_DIR=%s\nRECORDS_MAX_UPLOAD_MB=%d\nRECORDS_COOKIE_SECURE=%v\nRECORDS_LEASE_MINUTES=%d\nRECORDS_LOG_LEVEL=%s\nRECORDS_PUBLIC_URL=%s\nRECORDS_OAUTH_ALLOW_DCR=%v\nRECORDS_AGENT_TOKEN=%s\nRECORDS_BOOTSTRAP_PASSWORD=%s\n",
 		cfg.Listen, cfg.DataDir, cfg.DBPath, cfg.BlobsDir, cfg.MaxUploadMB, cfg.CookieSecure, cfg.LeaseMinutes,
-		cfg.PublicURL, cfg.OAuthAllowDCR,
+		cfg.LogLevel, cfg.PublicURL, cfg.OAuthAllowDCR,
 		redact("RECORDS_AGENT_TOKEN"), redact("RECORDS_BOOTSTRAP_PASSWORD"),
 	)
 }

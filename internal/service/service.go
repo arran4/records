@@ -12,6 +12,7 @@ import (
 	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/storage"
+	"github.com/arran4/records/internal/version"
 )
 
 // Config holds runtime service options.
@@ -21,6 +22,7 @@ type Config struct {
 	OAuthAccessTTL   time.Duration
 	OAuthRefreshTTL  time.Duration
 	OAuthAuthCodeTTL time.Duration
+	AppVersion       string
 	Now              func() time.Time
 }
 
@@ -50,6 +52,9 @@ func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Se
 	if cfg.OAuthAuthCodeTTL <= 0 {
 		cfg.OAuthAuthCodeTTL = 5 * time.Minute
 	}
+	if cfg.AppVersion == "" {
+		cfg.AppVersion = version.String()
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -57,6 +62,10 @@ func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Se
 	instID, err := q.GetInstanceID(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read instance_id: %w", err)
+	}
+	// Remove stale sessions at startup, even if their cookies are never presented.
+	if err := q.DeleteSessionsFromOtherVersions(ctx, cfg.AppVersion); err != nil {
+		return nil, fmt.Errorf("invalidate browser sessions: %w", err)
 	}
 	return &Service{
 		db:         db,
@@ -71,6 +80,9 @@ func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Se
 func (s *Service) InstanceID() string {
 	return s.instanceID
 }
+
+// AppVersion returns the runtime version used for browser session validation.
+func (s *Service) AppVersion() string { return s.cfg.AppVersion }
 
 // Blobs returns the underlying blob store.
 func (s *Service) Blobs() *storage.Store {

@@ -9,4 +9,5 @@ Flags:
     {{formatFlagRow 21 0 "--listen string" "" "HTTP listen address (default from RECORDS_LISTEN or :8080)"}}
     {{formatFlagRow 21 0 "--public-url string" "" "Explicit public HTTPS base URL for OAuth 2.1 discovery (or RECORDS_PUBLIC_URL)"}}
     {{formatFlagRow 21 0 "--oauth-allow-dcr" "" "Enable opt-in RFC 7591 dynamic client registration (or RECORDS_OAUTH_ALLOW_DCR)"}}
+    {{formatFlagRow 21 0 "--log-level string" "" "Log level: debug, info, warn, or error (default from RECORDS_LOG_LEVEL or info)"}}
     {{formatFlagRow 21 0 "-h, --help" "" "Print this help message"}}

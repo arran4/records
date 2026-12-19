@@ -248,12 +248,13 @@ func (s *Service) Login(ctx context.Context, email, password string) (string, *d
 	sessID := id.New()
 
 	if err := s.q.InsertSession(ctx, sqlc.InsertSessionParams{
-		ID:        sessID,
-		AccountID: row.ID,
-		TokenHash: hashSecret(rawToken),
-		CsrfToken: csrfToken,
-		ExpiresAt: exp.Format(time.RFC3339Nano),
-		CreatedAt: now.Format(time.RFC3339Nano),
+		ID:         sessID,
+		AccountID:  row.ID,
+		TokenHash:  hashSecret(rawToken),
+		CsrfToken:  csrfToken,
+		AppVersion: s.cfg.AppVersion,
+		ExpiresAt:  exp.Format(time.RFC3339Nano),
+		CreatedAt:  now.Format(time.RFC3339Nano),
 	}); err != nil {
 		return "", nil, nil, fmt.Errorf("create session: %w", err)
 	}
@@ -298,6 +299,9 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (*do
 	if err != nil || time.Now().UTC().After(exp) {
 		_ = s.q.DeleteSessionByID(ctx, row.ID)
 		return nil, nil, domain.UnauthorizedError("session expired")
+	}
+	if row.AppVersion != s.cfg.AppVersion {
+		return nil, nil, domain.UnauthorizedError("session invalidated after server version change; please sign in again")
 	}
 
 	return &domain.Actor{

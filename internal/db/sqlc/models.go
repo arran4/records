@@ -320,12 +320,13 @@ type Repayment struct {
 }
 
 type Session struct {
-	ID        string
-	AccountID string
-	TokenHash string
-	CsrfToken string
-	ExpiresAt string
-	CreatedAt string
+	ID         string
+	AccountID  string
+	TokenHash  string
+	CsrfToken  string
+	ExpiresAt  string
+	CreatedAt  string
+	AppVersion string
 }
 
 type StandingRule struct {

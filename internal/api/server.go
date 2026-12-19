@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -34,6 +35,7 @@ type ServerConfig struct {
 	CookieSecure   bool
 	PublicURL      string
 	OAuthAllowDCR  bool
+	Logger         *slog.Logger
 	OpenAPISpec    []byte
 	MCPHandler     http.Handler
 	WebHandler     http.Handler
@@ -61,7 +63,7 @@ func NewServer(svc *service.Service, cfg ServerConfig) *Server {
 		mux:        http.NewServeMux(),
 	}
 	s.registerRoutes()
-	s.handler = s.securityHeadersMiddleware(s.mux)
+	s.handler = s.requestLoggingMiddleware(s.securityHeadersMiddleware(s.mux))
 	return s
 }
 
@@ -74,6 +76,7 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "same-origin")
+		w.Header().Set("X-Records-Version", s.svc.AppVersion())
 		next.ServeHTTP(w, r)
 	})
 }
@@ -211,6 +214,16 @@ func (s *Server) mcpAuthMiddleware(next http.Handler) http.Handler {
 		if err != nil {
 			if errors.Is(err, domain.ErrUnauthorized) {
 				s.setWWWAuthenticateChallenge(w, r)
+				reason := classifyServiceErrReason(err)
+				level := slog.LevelInfo
+				if reason != "missing_credentials" {
+					level = slog.LevelWarn
+				}
+				s.logStage(r, level, "oauth.challenge",
+					"reason", reason,
+					"oauth_enabled", s.cfg.PublicURL != "",
+					"has_bearer", strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization"))), "bearer "),
+				)
 			}
 			writeServiceError(w, err)
 			return
