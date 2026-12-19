@@ -29,6 +29,8 @@ func TestServe_Execute(t *testing.T) {
 	args = append(args, "--public-url")
 	args = append(args, "test")
 	args = append(args, "--oauth-allow-dcr")
+	args = append(args, "--log-level")
+	args = append(args, "test")
 
 	err := cmd.Execute(args)
 	if err != nil {
@@ -50,6 +52,9 @@ func TestServe_Execute(t *testing.T) {
 	}
 	if cmd.oauthAllowDCR != true {
 		t.Errorf("Expected oauthAllowDCR to be true, got '%v'", cmd.oauthAllowDCR)
+	}
+	if cmd.logLevel != "test" {
+		t.Errorf("Expected logLevel to be 'test', got '%v'", cmd.logLevel)
 	}
 }
 

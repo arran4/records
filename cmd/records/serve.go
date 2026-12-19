@@ -24,6 +24,7 @@ type Serve struct {
 	listen        string
 	publicURL     string
 	oauthAllowDCR bool
+	logLevel      string
 	SubCommands   map[string]func() Cmd
 	CommandAction func(c *Serve) error
 }
@@ -124,6 +125,17 @@ func (c *Serve) Execute(args []string) (err error) {
 				} else {
 					c.oauthAllowDCR = true
 				}
+
+			case "logLevel", "log-level":
+				if !hasValue {
+					if i+1 < len(args) {
+						value = args[i+1]
+						i++
+					} else {
+						return c.usageError(cmd.UsageMissingFlagValue, name, nil, "flag %s requires a value", name)
+					}
+				}
+				c.logLevel = value
 			default:
 				return c.usageError(cmd.UsageUnknownFlag, name, nil, "unknown flag: --%s", name)
 			}
@@ -199,11 +211,13 @@ func (c *RootCmd) NewServe() *Serve {
 	set.StringVar(&v.publicURL, "public-url", "", "Explicit public HTTPS base URL for OAuth 2.1 discovery (or RECORDS_PUBLIC_URL)")
 
 	set.BoolVar(&v.oauthAllowDCR, "oauth-allow-dcr", false, "Enable opt-in RFC 7591 dynamic client registration (or RECORDS_OAUTH_ALLOW_DCR)")
+
+	set.StringVar(&v.logLevel, "log-level", "", "Log level: debug, info, warn, or error (default from RECORDS_LOG_LEVEL or info)")
 	set.Usage = v.Usage
 
 	v.CommandAction = func(c *Serve) error {
 
-		err := cli.Serve(c.dataDir, c.listen, c.publicURL, c.oauthAllowDCR)
+		err := cli.Serve(c.dataDir, c.listen, c.publicURL, c.oauthAllowDCR, c.logLevel)
 		if err != nil {
 			var exitCode *cmd.ErrExitCode
 			if errors.As(err, &exitCode) {
