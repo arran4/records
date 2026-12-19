@@ -33,7 +33,7 @@ var (
 
 const (
 	oauthLoginCSRFCookie = "records_oauth_login_csrf"
-	dcrRateLimitMax      = 10
+	dcrRateLimitMax      = 20
 	dcrRateLimitWindow   = time.Hour
 )
 
@@ -161,7 +161,15 @@ func (s *Server) registerOAuthRoutes() {
 	s.mux.HandleFunc("POST /oauth/revoke", s.handleOAuthRevoke)
 	if s.cfg.OAuthAllowDCR {
 		s.mux.HandleFunc("POST /oauth/register", s.handleOAuthRegister)
+		s.mux.HandleFunc("OPTIONS /oauth/register", s.handleOAuthRegisterOptions)
 	}
+}
+
+func (s *Server) handleOAuthRegisterOptions(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleOAuthASMetadata(w http.ResponseWriter, r *http.Request) {
@@ -663,6 +671,7 @@ func (s *Server) handleOAuthRevoke(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	setOAuthNoStoreHeaders(w)
+	w.Header().Set("Access-Control-Allow-Origin", "*")
 	if !s.dcrLimiter.allow(r.RemoteAddr, time.Now().UTC()) {
 		writeOAuthError(w, http.StatusTooManyRequests, "invalid_request", "dynamic client registration rate limit exceeded")
 		return
