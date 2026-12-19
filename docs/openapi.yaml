@@ -91,6 +91,20 @@ paths:
       responses:
         '200':
           description: Token revoked
+  /tokens/{token_id}/rotate:
+    post:
+      operationId: rotateAgentToken
+      summary: Atomically regenerate an active agent Bearer token secret while keeping ID and permissions
+      parameters:
+        - name: token_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: New token returned once (old secret immediately invalidated)
+        '409':
+          $ref: '#/components/responses/Conflict'
   /oauth/clients:
     get:
       operationId: listOAuthClients
@@ -118,6 +132,22 @@ paths:
       responses:
         '200':
           description: Client revoked
+  /oauth/clients/{client_id}/rotate-secret:
+    post:
+      operationId: rotateOAuthClientSecret
+      summary: Atomically regenerate a confidential OAuth client secret while keeping App ID (client_id) stable
+      parameters:
+        - name: client_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: New secret returned once (existing grants revoked by default unless revoke_grants=false)
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /oauth/grants:
     get:
       operationId: listOAuthGrants

@@ -832,6 +832,62 @@ func (q *Queries) RevokeOAuthRefreshTokensByGrant(ctx context.Context, arg Revok
 	return err
 }
 
+const rotateOAuthClientSecret = `-- name: RotateOAuthClientSecret :execrows
+UPDATE oauth_clients
+SET client_secret_prefix = ?, client_secret_hash = ?, updated_at = ?
+WHERE id = ? AND (owner_account_id = ? OR ? = 1) AND revoked_at IS NULL AND token_endpoint_auth_method != 'none'
+`
+
+type RotateOAuthClientSecretParams struct {
+	ClientSecretPrefix string
+	ClientSecretHash   string
+	UpdatedAt          string
+	ID                 string
+	OwnerAccountID     sql.NullString
+	Column6            interface{}
+}
+
+func (q *Queries) RotateOAuthClientSecret(ctx context.Context, arg RotateOAuthClientSecretParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, rotateOAuthClientSecret,
+		arg.ClientSecretPrefix,
+		arg.ClientSecretHash,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.OwnerAccountID,
+		arg.Column6,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const rotateOAuthClientSecretByID = `-- name: RotateOAuthClientSecretByID :execrows
+UPDATE oauth_clients
+SET client_secret_prefix = ?, client_secret_hash = ?, updated_at = ?
+WHERE id = ? AND revoked_at IS NULL AND token_endpoint_auth_method != 'none'
+`
+
+type RotateOAuthClientSecretByIDParams struct {
+	ClientSecretPrefix string
+	ClientSecretHash   string
+	UpdatedAt          string
+	ID                 string
+}
+
+func (q *Queries) RotateOAuthClientSecretByID(ctx context.Context, arg RotateOAuthClientSecretByIDParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, rotateOAuthClientSecretByID,
+		arg.ClientSecretPrefix,
+		arg.ClientSecretHash,
+		arg.UpdatedAt,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const touchOAuthAccessTokenLastUsed = `-- name: TouchOAuthAccessTokenLastUsed :exec
 UPDATE oauth_access_tokens SET last_used_at = ? WHERE id = ?
 `

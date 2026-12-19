@@ -131,6 +131,7 @@ func (s *Server) registerOAuthRoutes() {
 	s.mux.HandleFunc("GET /api/v1/oauth/clients", s.withAuth(s.handleListOAuthClients))
 	s.mux.HandleFunc("POST /api/v1/oauth/clients", s.withAuth(s.handleCreateOAuthClient))
 	s.mux.HandleFunc("DELETE /api/v1/oauth/clients/{client_id}", s.withAuth(s.handleRevokeOAuthClient))
+	s.mux.HandleFunc("POST /api/v1/oauth/clients/{client_id}/rotate-secret", s.withAuth(s.handleRotateOAuthClientSecret))
 	s.mux.HandleFunc("GET /api/v1/oauth/grants", s.withAuth(s.handleListOAuthGrants))
 	s.mux.HandleFunc("DELETE /api/v1/oauth/grants/{grant_id}", s.withAuth(s.handleRevokeOAuthGrant))
 
@@ -738,6 +739,32 @@ func (s *Server) handleRevokeOAuthClient(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
+}
+
+func (s *Server) handleRotateOAuthClientSecret(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	revokeGrants := true
+	if r.Body != nil && r.ContentLength != 0 {
+		var in struct {
+			RevokeGrants *bool `json:"revoke_grants,omitempty"`
+		}
+		if err := decodeJSONBody(r, &in, 16<<10); err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		if in.RevokeGrants != nil {
+			revokeGrants = *in.RevokeGrants
+		}
+	}
+	client, secret, err := s.svc.RotateOAuthClientSecret(r.Context(), actor, r.PathValue("client_id"), revokeGrants)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"client":         client,
+		"client_secret":  secret,
+		"grants_revoked": revokeGrants,
+	})
 }
 
 func (s *Server) handleListOAuthGrants(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {

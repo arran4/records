@@ -678,6 +678,126 @@ func (s *Service) RevokeOAuthClientByID(ctx context.Context, clientID string) er
 	})
 }
 
+// RotateOAuthClientSecret atomically replaces a confidential OAuth client's secret while keeping
+// its client_id, name, redirect URIs, and scope/group ceilings unchanged.
+// When revokeGrants is true (default in API/CLI), all derived grants and tokens are revoked atomically.
+func (s *Service) RotateOAuthClientSecret(ctx context.Context, actor *domain.Actor, clientID string, revokeGrants bool) (*domain.OAuthClient, string, error) {
+	if err := requireHuman(actor); err != nil {
+		return nil, "", err
+	}
+	rawSecret, err := randomToken(OAuthClientSecretPrefix, 32)
+	if err != nil {
+		return nil, "", err
+	}
+	secPrefix := secretPrefix(rawSecret)
+	secHash := hashSecret(rawSecret)
+	now := s.now().Format(time.RFC3339Nano)
+	var isAdmin int64
+	if actor.IsAdmin {
+		isAdmin = 1
+	}
+
+	var updated *domain.OAuthClient
+	err = s.withTx(ctx, func(q *sqlc.Queries) error {
+		row, err := q.GetOAuthClientByID(ctx, clientID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.NotFoundError("OAuth client not found")
+		}
+		if err != nil {
+			return fmt.Errorf("lookup oauth client: %w", err)
+		}
+		if !actor.IsAdmin && (!row.OwnerAccountID.Valid || row.OwnerAccountID.String != actor.AccountID) {
+			return domain.NotFoundError("OAuth client not found")
+		}
+		if row.RevokedAt.Valid && row.RevokedAt.String != "" {
+			return domain.ConflictError("client_revoked", "cannot regenerate secret for a revoked OAuth client", nil)
+		}
+		if row.TokenEndpointAuthMethod == "none" {
+			return domain.ValidationError("public_client_no_secret", "public PKCE clients do not have a client secret to regenerate", nil)
+		}
+		n, err := q.RotateOAuthClientSecret(ctx, sqlc.RotateOAuthClientSecretParams{
+			ClientSecretPrefix: secPrefix,
+			ClientSecretHash:   secHash,
+			UpdatedAt:          now,
+			ID:                 clientID,
+			OwnerAccountID:     nullStr(actor.AccountID),
+			Column6:            isAdmin,
+		})
+		if err != nil {
+			return fmt.Errorf("rotate oauth client secret: %w", err)
+		}
+		if n == 0 {
+			return domain.ConflictError("client_rotation_failed", "OAuth client cannot be rotated in its current state", nil)
+		}
+		if revokeGrants {
+			if err := revokeClientDependentsTx(ctx, q, clientID, now); err != nil {
+				return err
+			}
+		}
+		row.ClientSecretPrefix = secPrefix
+		row.UpdatedAt = now
+		updated = mapOAuthClientRow(row)
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return updated, rawSecret, nil
+}
+
+// RotateOAuthClientSecretByID rotates a confidential OAuth client's secret by ID (CLI usage).
+func (s *Service) RotateOAuthClientSecretByID(ctx context.Context, clientID string, revokeGrants bool) (*domain.OAuthClient, string, error) {
+	rawSecret, err := randomToken(OAuthClientSecretPrefix, 32)
+	if err != nil {
+		return nil, "", err
+	}
+	secPrefix := secretPrefix(rawSecret)
+	secHash := hashSecret(rawSecret)
+	now := s.now().Format(time.RFC3339Nano)
+
+	var updated *domain.OAuthClient
+	err = s.withTx(ctx, func(q *sqlc.Queries) error {
+		row, err := q.GetOAuthClientByID(ctx, clientID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.NotFoundError("OAuth client not found")
+		}
+		if err != nil {
+			return fmt.Errorf("lookup oauth client: %w", err)
+		}
+		if row.RevokedAt.Valid && row.RevokedAt.String != "" {
+			return domain.ConflictError("client_revoked", "cannot regenerate secret for a revoked OAuth client", nil)
+		}
+		if row.TokenEndpointAuthMethod == "none" {
+			return domain.ValidationError("public_client_no_secret", "public PKCE clients do not have a client secret to regenerate", nil)
+		}
+		n, err := q.RotateOAuthClientSecretByID(ctx, sqlc.RotateOAuthClientSecretByIDParams{
+			ClientSecretPrefix: secPrefix,
+			ClientSecretHash:   secHash,
+			UpdatedAt:          now,
+			ID:                 clientID,
+		})
+		if err != nil {
+			return fmt.Errorf("rotate oauth client secret: %w", err)
+		}
+		if n == 0 {
+			return domain.ConflictError("client_rotation_failed", "OAuth client cannot be rotated in its current state", nil)
+		}
+		if revokeGrants {
+			if err := revokeClientDependentsTx(ctx, q, clientID, now); err != nil {
+				return err
+			}
+		}
+		row.ClientSecretPrefix = secPrefix
+		row.UpdatedAt = now
+		updated = mapOAuthClientRow(row)
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return updated, rawSecret, nil
+}
+
 func revokeClientDependentsTx(ctx context.Context, q *sqlc.Queries, clientID, now string) error {
 	if err := q.RevokeOAuthGrantsByClient(ctx, sqlc.RevokeOAuthGrantsByClientParams{RevokedAt: nullStr(now), ClientID: clientID}); err != nil {
 		return err

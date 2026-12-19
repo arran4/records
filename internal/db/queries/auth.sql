@@ -76,3 +76,13 @@ ORDER BY created_at DESC;
 UPDATE agent_tokens
 SET revoked_at = COALESCE(revoked_at, ?)
 WHERE id = ? AND account_id = ?;
+
+-- name: RotateAgentTokenSecret :execrows
+UPDATE agent_tokens
+SET token_prefix = ?, token_hash = ?
+WHERE id = ? AND account_id = ? AND revoked_at IS NULL;
+
+-- name: GetAgentTokenByIDForAccount :one
+SELECT id, account_id, name, token_prefix, scopes_json, allowed_group_ids_json, allow_uncategorized, revoked_at, last_used_at, created_at
+FROM agent_tokens
+WHERE id = ? AND account_id = ?;

@@ -226,6 +226,16 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request, actor
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "id": tokID})
 }
 
+func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	tokID := r.PathValue("token_id")
+	raw, tok, err := s.svc.RotateAgentToken(r.Context(), actor, tokID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"token": raw, "metadata": tok})
+}
+
 func (s *Server) handleGetContext(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
 	q := r.URL.Query()
 	ctxPayload, err := s.svc.GetContext(r.Context(), actor, q.Get("group_id"), q.Get("case_id"))

@@ -4,7 +4,7 @@ Usage: records <subcommand>
 Self-hosted, agent-first purchase, expense, and warranty manager.
 
 Subcommands:
-{{ $maxSize := 9 }}{{ if .Recursive }}{{ $maxSize = 19 }}{{ end }}
+{{ $maxSize := 9 }}{{ if .Recursive }}{{ $maxSize = 26 }}{{ end }}
     {{formatHelpRow $maxSize "bootstrap" "Create the initial admin account, self-contact, and Personal group."}}
     {{formatHelpRow $maxSize "config" "Print effective runtime configuration with secrets redacted."}}
     {{formatHelpRow $maxSize "mcp" "Run an authenticated stdio MCP server over stdin/stdout."}}
@@ -14,6 +14,7 @@ Subcommands:
     {{formatHelpRow $maxSize "oauth client-create" "Register an OAuth 2.1 client for a local account."}}
     {{formatHelpRow $maxSize "oauth client-list" "List registered OAuth 2.1 clients."}}
     {{formatHelpRow $maxSize "oauth client-revoke" "Revoke an OAuth 2.1 client and all derived grants/tokens."}}
+    {{formatHelpRow $maxSize "oauth client-rotate-secret" "Atomically regenerate a confidential OAuth client secret while keeping its App ID (client_id) stable."}}
     {{formatHelpRow $maxSize "oauth grant-list" "List OAuth 2.1 grants for a local account."}}
     {{formatHelpRow $maxSize "oauth grant-revoke" "Revoke an OAuth 2.1 grant and all derived tokens."}}
 {{- end}}
@@ -32,6 +33,7 @@ Subcommands:
     {{formatHelpRow $maxSize "token" "Manage scoped agent Bearer tokens."}}
 {{- if .Recursive}}
     {{formatHelpRow $maxSize "token create" "Issue a revocable scoped agent Bearer token."}}
+    {{formatHelpRow $maxSize "token rotate" "Atomically regenerate an active agent Bearer token secret while preserving its ID and permissions."}}
 {{- end}}
     {{formatHelpRow $maxSize "user" "Manage local user accounts."}}
 {{- if .Recursive}}
