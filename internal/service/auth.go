@@ -301,7 +301,6 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (*do
 		return nil, nil, domain.UnauthorizedError("session expired")
 	}
 	if row.AppVersion != s.cfg.AppVersion {
-		_ = s.q.DeleteSessionByID(ctx, row.ID)
 		return nil, nil, domain.UnauthorizedError("session invalidated after server version change; please sign in again")
 	}
 

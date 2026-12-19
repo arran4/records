@@ -63,6 +63,10 @@ func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Se
 	if err != nil {
 		return nil, fmt.Errorf("read instance_id: %w", err)
 	}
+	// Remove stale sessions at startup, even if their cookies are never presented.
+	if err := q.DeleteSessionsFromOtherVersions(ctx, cfg.AppVersion); err != nil {
+		return nil, fmt.Errorf("invalidate browser sessions: %w", err)
+	}
 	return &Service{
 		db:         db,
 		q:          q,
@@ -76,6 +80,9 @@ func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Se
 func (s *Service) InstanceID() string {
 	return s.instanceID
 }
+
+// AppVersion returns the runtime version used for browser session validation.
+func (s *Service) AppVersion() string { return s.cfg.AppVersion }
 
 // Blobs returns the underlying blob store.
 func (s *Service) Blobs() *storage.Store {

@@ -2,7 +2,10 @@ package service_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/arran4/records/internal/db"
@@ -59,16 +62,46 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("login: %v", err)
 	}
+	presentedTok, _, _, err := svc1.Login(ctx, "owner@example.test", "pass-owner-123")
+	if err != nil {
+		t.Fatalf("login second session: %v", err)
+	}
 	manualRaw, _, err := svc1.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{Name: "durable-cli"})
 	if err != nil {
 		t.Fatalf("create token: %v", err)
 	}
-	client, _, err := svc1.CreateOAuthClient(ctx, human, service.CreateOAuthClientInput{
+	client, secret, err := svc1.CreateOAuthClient(ctx, human, service.CreateOAuthClientInput{
 		Name:         "durable-oauth",
+		Scopes:       []string{domain.ScopeCasesRead, domain.ScopeOfflineAccess},
 		RedirectURIs: []string{"https://oauth-redirect.googleusercontent.com/r/durable"},
 	})
 	if err != nil {
 		t.Fatalf("create oauth client: %v", err)
+	}
+	const publicURL = "https://records.example.test"
+	verifier := strings.Repeat("A", 43)
+	challenge := sha256.Sum256([]byte(verifier))
+	code, err := svc1.IssueOAuthAuthorizationCode(ctx, human, service.IssueOAuthAuthCodeInput{
+		ClientID: client.ID, RedirectURI: client.RedirectURIs[0],
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(challenge[:]), CodeChallengeMethod: "S256",
+		Resource: publicURL + "/mcp", PublicURL: publicURL, Scopes: client.Scopes,
+	})
+	if err != nil {
+		t.Fatalf("issue authorization code: %v", err)
+	}
+	tokens, err := svc1.ExchangeOAuthAuthorizationCode(ctx, service.ExchangeOAuthCodeInput{
+		Code: code, ClientID: client.ID, ClientSecret: secret, UsedBasic: true,
+		RedirectURI: client.RedirectURIs[0], CodeVerifier: verifier, PublicURL: publicURL, Resource: publicURL + "/mcp",
+	})
+	if err != nil || tokens.RefreshToken == "" {
+		t.Fatalf("exchange code with refresh grant: %v", err)
+	}
+	cases, err := svc1.CaptureCases(ctx, human, service.CaptureCaseInput{
+		CaptureNote: "Preserved receipt",
+		Files:       []service.CaptureFileInput{{Filename: "receipt.txt", Reader: strings.NewReader("Receipt evidence")}},
+	})
+	if err != nil {
+		t.Fatalf("capture receipt: %v", err)
 	}
 	close1()
 
@@ -81,7 +114,7 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 
 	// Upgrade to v0.0.4 invalidates old browser session, preserves durable token & OAuth client.
 	svcUp, closeUp := openAt("v0.0.4")
-	if _, _, err := svcUp.AuthenticateSession(ctx, sessTok); err == nil {
+	if _, _, err := svcUp.AuthenticateSession(ctx, presentedTok); err == nil {
 		t.Fatalf("expected v0.0.3 session to be invalidated on v0.0.4 upgrade")
 	}
 	if _, err := svcUp.AuthenticateBearerToken(ctx, manualRaw); err != nil {
@@ -90,10 +123,16 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 	if _, err := svcUp.GetOAuthClient(ctx, client.ID); err != nil {
 		t.Fatalf("durable OAuth client must survive upgrade: %v", err)
 	}
-	// Rollback check: create v0.0.4 session, verify invalidated on v0.0.3 rollback, and old v0.0.3 session does not revive.
+	if _, err := svcUp.AuthenticateOAuthAccessToken(ctx, tokens.AccessToken, publicURL); err != nil {
+		t.Fatalf("OAuth access grant must survive upgrade: %v", err)
+	}
+	// Leave sessTok untouched throughout v0.0.4. It must not revive after rollback.
 	sessTokUp, _, _, err := svcUp.Login(ctx, "owner@example.test", "pass-owner-123")
 	if err != nil {
 		t.Fatalf("login v0.0.4: %v", err)
+	}
+	if _, _, err := svcUp.AuthenticateSession(ctx, sessTokUp); err != nil {
+		t.Fatalf("new session must work after upgrade: %v", err)
 	}
 	closeUp()
 
@@ -103,6 +142,15 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 		t.Fatalf("expected v0.0.4 session to be invalidated on rollback to v0.0.3")
 	}
 	if _, _, err := svcBack.AuthenticateSession(ctx, sessTok); err == nil {
-		t.Fatalf("old invalidated v0.0.3 session must not revive on rollback")
+		t.Fatalf("old v0.0.3 session never presented to v0.0.4 must not revive on rollback")
+	}
+	if _, err := svcBack.RefreshOAuthToken(ctx, service.RefreshOAuthTokenInput{
+		RefreshToken: tokens.RefreshToken, ClientID: client.ID, ClientSecret: secret, UsedBasic: true,
+		PublicURL: publicURL, Resource: publicURL + "/mcp",
+	}); err != nil {
+		t.Fatalf("OAuth refresh grant must survive rollback: %v", err)
+	}
+	if got, err := svcBack.GetCase(ctx, human, cases[0].ID); err != nil || len(got.Attachments) != 1 {
+		t.Fatalf("receipt evidence must survive both version transitions: %v", err)
 	}
 }

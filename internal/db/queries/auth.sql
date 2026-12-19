@@ -39,6 +39,9 @@ ORDER BY created_at ASC;
 INSERT INTO sessions (id, account_id, token_hash, csrf_token, app_version, expires_at, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?);
 
+-- name: DeleteSessionsFromOtherVersions :exec
+DELETE FROM sessions WHERE app_version <> ?;
+
 -- name: DeleteSessionByTokenHash :exec
 DELETE FROM sessions WHERE token_hash = ?;
 

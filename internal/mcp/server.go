@@ -16,7 +16,6 @@ import (
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
-	"github.com/arran4/records/internal/version"
 	"github.com/arran4/records/skills"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -28,7 +27,7 @@ const skillResourceURI = "records://skill/SKILL.md"
 func NewServer(svc *service.Service) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "records",
-		Version: version.String(),
+		Version: svc.AppVersion(),
 	}, &mcp.ServerOptions{
 		Instructions: "Records external-agent MCP server. Workflow: call records_get_context, discover tasks via records_list_ai_tasks, acquire a lease with records_claim_ai_task, inspect attachments (use derived preview or authenticated REST GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content for >5 MiB files), submit proposals with records_submit_proposal using base_revision_id + lease_id, and never fabricate missing data or expect automatic human approval. Full guidance: " + skillResourceURI,
 	})

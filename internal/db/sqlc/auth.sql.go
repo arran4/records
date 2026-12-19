@@ -61,6 +61,15 @@ func (q *Queries) DeleteSessionByTokenHash(ctx context.Context, tokenHash string
 	return err
 }
 
+const deleteSessionsFromOtherVersions = `-- name: DeleteSessionsFromOtherVersions :exec
+DELETE FROM sessions WHERE app_version <> ?
+`
+
+func (q *Queries) DeleteSessionsFromOtherVersions(ctx context.Context, appVersion string) error {
+	_, err := q.db.ExecContext(ctx, deleteSessionsFromOtherVersions, appVersion)
+	return err
+}
+
 const getAccountByEmail = `-- name: GetAccountByEmail :one
 SELECT id, email, display_name, password_hash, is_admin, self_contact_id, created_at
 FROM accounts

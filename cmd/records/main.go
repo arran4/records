@@ -2,17 +2,20 @@
 
 package main
 
-//go:generate sh -c "command -v gosubc >/dev/null 2>&1 && gosubc generate || go run github.com/arran4/go-subcommand/cmd/gosubc generate"
+import (
+	"os"
 
-import "os"
+	versionpkg "github.com/arran4/records/internal/version"
+)
 
 // Provenance
 var (
 	GeneratorVersion = "v0.0.36"
-	GeneratedAt      = "2026-12-19T03:24:56Z"
-	ProjectCommit    = "381a79cfd54dfa0af0450174c40d7557b39af73f"
+	GeneratedAt      = ""
+	ProjectCommit    = ""
 )
 
 func main() {
+	version, commit, date = versionpkg.Initialize(version, commit, date)
 	os.Exit(generatedRun(os.Args[1:], os.Stderr))
 }

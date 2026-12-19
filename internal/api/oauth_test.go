@@ -210,6 +210,9 @@ func (e *oauthTestEnv) runLoginAndAuthorize(t *testing.T, clientID, redirectURI,
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
+	if !strings.Contains(string(body), "<footer>Records "+e.svc.AppVersion()+"</footer>") {
+		t.Fatal("OAuth login footer must show the running version")
+	}
 	loginCSRF := extractHiddenInput(t, string(body), "csrf_token")
 	nextVal := extractHiddenInput(t, string(body), "next")
 	// Unescape HTML entity &#43; / &amp; if any.
@@ -247,6 +250,9 @@ func (e *oauthTestEnv) runLoginAndAuthorize(t *testing.T, clientID, redirectURI,
 	consentHTML := string(consentBytes)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 consent page, got %d: %s", resp.StatusCode, consentHTML)
+	}
+	if !strings.Contains(consentHTML, "<footer>Records "+e.svc.AppVersion()+"</footer>") {
+		t.Fatal("OAuth consent footer must show the running version")
 	}
 	if strings.Contains(consentHTML, `value="human:approve"`) {
 		t.Fatalf("consent page must never expose human:approve checkbox")

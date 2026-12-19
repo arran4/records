@@ -50,6 +50,7 @@ func NewHandler() http.Handler {
 		if !strings.HasSuffix(trimmed, ".test.mjs") {
 			if f, err := sub.Open(trimmed); err == nil {
 				_ = f.Close()
+				w.Header().Set("Cache-Control", "no-cache")
 				fileServer.ServeHTTP(w, r)
 				return
 			}

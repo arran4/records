@@ -17,7 +17,7 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w -X github.com/arran4/records/internal/version.Version={{ .Tag }} -X github.com/arran4/records/internal/version.Commit={{ .ShortCommit }} -X github.com/arran4/records/internal/version.Date={{ .Date }}
+      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.Date}}
 
 archives:
   - id: records

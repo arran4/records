@@ -58,8 +58,8 @@ function toast(msg) {
 function handleErr(err) {
   if (err instanceof APIError) {
     if (err.status === 401) {
-      state.auth = { authenticated: false, needs_bootstrap: false };
-      render();
+      if (state.auth?.authenticated) window.location.reload();
+      else toast(err.message);
       return;
     }
     if (err.status === 409 && err.code === 'revision_conflict') {
@@ -192,7 +192,7 @@ function renderAuthScreen() {
           <label class="field">Password<input name="password" type="password" required minlength="8"></label>
           <button type="submit" class="primary">${isBoot ? 'Create admin account & initialize' : 'Sign in'}</button>
         </form>
-        <div style="margin-top:12px;text-align:center;font-size:0.78rem;opacity:0.72">Records ${esc(state.auth?.version || 'dev')}</div>
+        <footer class="version-footer">Records ${esc(state.auth.version)}</footer>
       </div>
     </div>
   `;
@@ -233,7 +233,6 @@ function renderSidebar() {
       </div>
       <div class="foot">
         <button id="logoutBtn" style="width:100%">Sign out</button>
-        <div style="margin-top:8px;text-align:center;font-size:0.75rem;opacity:0.72">Records ${esc(state.auth?.version || 'dev')}</div>
       </div>
     </aside>
   `;
@@ -1086,6 +1085,7 @@ function render() {
           <button data-nav="settings">Settings</button>
         </div>
         <main class="main">${mainHTML}</main>
+        <footer class="version-footer">Records ${esc(state.auth.version)}</footer>
       </div>
     </div>
   `;

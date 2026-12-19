@@ -350,8 +350,9 @@ Requires **Go 1.25+** and **Node.js 20+** (for `node --test` JS helper checks). 
 go generate ./internal/db/...
 
 # Validate and regenerate CLI wiring (do not hand-edit cmd/)
+# The project template forwards the generated runtime build metadata to Records.
 gosubc validate --dir .
-gosubc generate --dir .
+gosubc generate --dir . --config gosubc.mdc
 
 # Run full verification suite
 go vet ./...
