@@ -74,15 +74,21 @@ RECORDS_IMAGE_TAG=REPLACE_WITH_PUBLISHED_TAG
 RECORDS_PUBLIC_URL=https://records.example.com
 ```
 
-Configure an HTTPS reverse proxy, for example with Caddy running on the same host:
+Use your existing HTTPS reverse proxy, ingress or hosting platform (for example, Traefik, Caddy, Nginx or Apache). Records does not require a particular proxy or a separate proxy installation.
 
-```caddyfile
-records.example.com {
-  reverse_proxy 127.0.0.1:8080
-}
-```
+Configure the route as follows:
 
-Substitute your real hostname in both the public URL and proxy configuration. If the reverse proxy runs in a different container or on another host, adapt networking so it can reach Records without exposing the backend directly to the internet. See the configuration reference below for optional settings, including OAuth client registration.
+| Setting | Example |
+| --- | --- |
+| Public address | `https://records.example.com` |
+| Upstream, proxy on the same host | `http://127.0.0.1:8080` |
+| Upstream, proxy on a shared container network | `http://records:8080` (use the actual service name) |
+
+- Replace the example hostname with yours and set `RECORDS_PUBLIC_URL` to the same complete public HTTPS URL. This enables remote OAuth discovery with the correct URLs.
+- Forward the entire site, including `/mcp`, `/oauth/*`, `/.well-known/*` and `/api/*`, without rewriting paths or dropping authorization headers or query parameters. Allow streamed MCP responses, and configure upload size and timeouts to accommodate your documents.
+- Keep `RECORDS_COOKIE_SECURE=true` for HTTPS. The backend needs only to be reachable by the proxy; it does not need a public port. With a shared container network, you can omit the example's host port mapping.
+
+If Records is only used locally, no reverse proxy is needed. See the configuration reference below for optional settings, including OAuth client registration.
 
 ```bash
 docker compose pull
