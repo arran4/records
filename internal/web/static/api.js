@@ -56,10 +56,13 @@ export const api = {
   listTokens: () => req('GET', '/api/v1/tokens'),
   createToken: (b) => req('POST', '/api/v1/tokens', b),
   revokeToken: (id) => req('DELETE', `/api/v1/tokens/${encodeURIComponent(id)}`),
+  listPermissions: () => req('GET', '/api/v1/permissions'),
+  rotateToken: (id) => req('POST', `/api/v1/tokens/${encodeURIComponent(id)}/rotate`, {}),
 
   listOAuthClients: () => req('GET', '/api/v1/oauth/clients'),
   createOAuthClient: (b) => req('POST', '/api/v1/oauth/clients', b),
   revokeOAuthClient: (id) => req('DELETE', `/api/v1/oauth/clients/${encodeURIComponent(id)}`),
+  rotateOAuthClientSecret: (id, revokeGrants = true) => req('POST', `/api/v1/oauth/clients/${encodeURIComponent(id)}/rotate-secret`, { revoke_grants: revokeGrants }),
   listOAuthGrants: () => req('GET', '/api/v1/oauth/grants'),
   revokeOAuthGrant: (id) => req('DELETE', `/api/v1/oauth/grants/${encodeURIComponent(id)}`),
 

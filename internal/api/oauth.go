@@ -1,7 +1,9 @@
 package api
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
 	"encoding/base64"
@@ -9,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -33,20 +36,19 @@ var (
 
 const (
 	oauthLoginCSRFCookie = "records_oauth_login_csrf"
-	dcrRateLimitMax      = 10
+	dcrRateLimitMax      = 20
 	dcrRateLimitWindow   = time.Hour
+	oauthCIMDSupported   = false
 )
 
 type oauthScopeOption struct {
-	Name    string
-	Label   string
-	Checked bool
+	Name  string
+	Label string
 }
 
 type oauthGroupOption struct {
 	ID          string
 	DisplayName string
-	Checked     bool
 }
 
 var oauthScopeDescriptions = map[string]string{
@@ -58,6 +60,7 @@ var oauthScopeDescriptions = map[string]string{
 	domain.ScopeTasksClaim:          "List and claim eligible AI processing tasks",
 	domain.ScopeProposalsWrite:      "Submit extraction/allocation/asset proposals (never auto-approves)",
 	domain.ScopeAssetsRead:          "Read authorized inventory and warranty records",
+	domain.ScopeVendorsWrite:        "Independently create canonical vendors and branch locations",
 	domain.ScopeOfflineAccess:       "Issue rotating refresh tokens for unattended sessions",
 }
 
@@ -131,6 +134,7 @@ func (s *Server) registerOAuthRoutes() {
 	s.mux.HandleFunc("GET /api/v1/oauth/clients", s.withAuth(s.handleListOAuthClients))
 	s.mux.HandleFunc("POST /api/v1/oauth/clients", s.withAuth(s.handleCreateOAuthClient))
 	s.mux.HandleFunc("DELETE /api/v1/oauth/clients/{client_id}", s.withAuth(s.handleRevokeOAuthClient))
+	s.mux.HandleFunc("POST /api/v1/oauth/clients/{client_id}/rotate-secret", s.withAuth(s.handleRotateOAuthClientSecret))
 	s.mux.HandleFunc("GET /api/v1/oauth/grants", s.withAuth(s.handleListOAuthGrants))
 	s.mux.HandleFunc("DELETE /api/v1/oauth/grants/{grant_id}", s.withAuth(s.handleRevokeOAuthGrant))
 
@@ -161,7 +165,15 @@ func (s *Server) registerOAuthRoutes() {
 	s.mux.HandleFunc("POST /oauth/revoke", s.handleOAuthRevoke)
 	if s.cfg.OAuthAllowDCR {
 		s.mux.HandleFunc("POST /oauth/register", s.handleOAuthRegister)
+		s.mux.HandleFunc("OPTIONS /oauth/register", s.handleOAuthRegisterOptions)
 	}
+}
+
+func (s *Server) handleOAuthRegisterOptions(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleOAuthASMetadata(w http.ResponseWriter, r *http.Request) {
@@ -183,11 +195,12 @@ func (s *Server) handleOAuthASMetadata(w http.ResponseWriter, r *http.Request) {
 		"revocation_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
 		"code_challenge_methods_supported":           []string{"S256"},
 		"scopes_supported":                           service.OAuthAllowedScopes(),
-		"client_id_metadata_document_supported":      false,
+		"client_id_metadata_document_supported":      oauthCIMDSupported,
 	}
 	if s.cfg.OAuthAllowDCR {
 		meta["registration_endpoint"] = base + "/oauth/register"
 	}
+	s.logStage(r, slog.LevelDebug, "oauth.discovery", "kind", "authorization_server", "dcr_enabled", s.cfg.OAuthAllowDCR)
 	writeJSON(w, http.StatusOK, meta)
 }
 
@@ -247,6 +260,7 @@ func (s *Server) handleOAuthLoginGet(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = oauthLoginTmpl.Execute(w, map[string]any{
+		"Version":   s.svc.AppVersion(),
 		"CSRFToken": csrf,
 		"Next":      next,
 	})
@@ -276,6 +290,7 @@ func (s *Server) handleOAuthLoginPost(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = oauthLoginTmpl.Execute(w, map[string]any{
+			"Version":   s.svc.AppVersion(),
 			"CSRFToken": cookieCSRF.Value,
 			"Next":      next,
 			"Email":     email,
@@ -326,47 +341,54 @@ func (s *Server) currentHumanSession(r *http.Request) (*domain.Actor, *domain.Se
 	return actor, sess
 }
 
+// consentProof authenticates the rendered request using the HTTP-only browser
+// session token. A submitted form cannot substitute a wider requested scope ceiling.
+func consentProof(r *http.Request, fields ...string) string {
+	cookie, err := r.Cookie("records_session")
+	if err != nil {
+		return ""
+	}
+	payload, _ := json.Marshal(fields)
+	mac := hmac.New(sha256.New, []byte(cookie.Value))
+	_, _ = mac.Write(payload)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
 func (s *Server) renderConsentPage(w http.ResponseWriter, r *http.Request, actor *domain.Actor, sess *domain.Session, client *domain.OAuthClient, redirectURI, resource, state, codeChallenge, codeChallengeMethod string, reqScopes []string, errMsg string, status int) {
 	groups, _ := s.svc.ListGroups(r.Context(), actor)
+	boundary := domain.GroupAccess{Mode: client.GroupAccessMode, IDs: client.AllowedGroupIDs}
 	var groupOpts []oauthGroupOption
 	for _, g := range groups {
-		if len(client.AllowedGroupIDs) > 0 && !slices.Contains(client.AllowedGroupIDs, g.ID) {
-			continue
+		if boundary.Allows(g.ID) {
+			groupOpts = append(groupOpts, oauthGroupOption{ID: g.ID, DisplayName: g.DisplayName})
 		}
-		groupOpts = append(groupOpts, oauthGroupOption{
-			ID:          g.ID,
-			DisplayName: g.DisplayName,
-			Checked:     len(client.AllowedGroupIDs) > 0 && slices.Contains(client.AllowedGroupIDs, g.ID),
-		})
+	}
+	var stories []domain.PermissionStory
+	for _, story := range domain.PermissionStories() {
+		if story.Implemented && !slices.ContainsFunc(story.Scopes, func(scope string) bool { return !slices.Contains(reqScopes, scope) }) {
+			stories = append(stories, story)
+		}
 	}
 	var scopeOpts []oauthScopeOption
-	for _, sc := range client.Scopes {
-		checked := len(reqScopes) == 0 || slices.Contains(reqScopes, sc)
-		scopeOpts = append(scopeOpts, oauthScopeOption{
-			Name:    sc,
-			Label:   oauthScopeDescriptions[sc],
-			Checked: checked,
-		})
+	for _, scope := range reqScopes {
+		if scope == domain.ScopeOfflineAccess {
+			continue
+		}
+		scopeOpts = append(scopeOpts, oauthScopeOption{Name: scope, Label: oauthScopeDescriptions[scope]})
 	}
+	requestedScope := strings.Join(reqScopes, " ")
+	proof := consentProof(r, client.ID, redirectURI, resource, state, codeChallenge, codeChallengeMethod, requestedScope)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = oauthConsentTmpl.Execute(w, map[string]any{
-		"AccountName":         actor.DisplayName,
-		"AccountEmail":        actor.Email,
-		"ClientID":            client.ID,
-		"ClientName":          client.Name,
-		"IsDynamic":           client.RegistrationSource == "dynamic",
-		"RedirectURI":         redirectURI,
-		"Resource":            resource,
-		"State":               state,
-		"CodeChallenge":       codeChallenge,
-		"CodeChallengeMethod": codeChallengeMethod,
-		"CSRFToken":           sess.CSRFToken,
-		"Scopes":              scopeOpts,
-		"AllowUncatOption":    client.AllowUncategorized,
-		"AllowUncatChecked":   client.AllowUncategorized,
-		"Groups":              groupOpts,
-		"Error":               errMsg,
+		"Version": s.svc.AppVersion(), "AccountName": actor.DisplayName, "AccountEmail": actor.Email,
+		"ClientID": client.ID, "ClientName": client.Name, "IsDynamic": client.RegistrationSource == "dynamic",
+		"RedirectURI": redirectURI, "Resource": resource, "State": state, "CodeChallenge": codeChallenge,
+		"CodeChallengeMethod": codeChallengeMethod, "CSRFToken": sess.CSRFToken, "RequestedScope": requestedScope,
+		"ConsentProof": proof, "Stories": stories, "Scopes": scopeOpts,
+		"OfflineAvailable": slices.Contains(reqScopes, domain.ScopeOfflineAccess) && slices.Contains(client.GrantTypes, "refresh_token"),
+		"AllowUncatOption": client.AllowUncategorized, "Groups": groupOpts,
+		"AllowAllGroups": boundary.Mode == domain.GroupAccessAll, "Error": errMsg,
 	})
 }
 
@@ -419,20 +441,34 @@ func (s *Server) handleOAuthAuthorizeGet(w http.ResponseWriter, r *http.Request)
 		r, clientID, redirectURI, responseType, codeChallenge, codeChallengeMethod, resourceParam, scopeParam,
 	)
 	if errCode == "invalid_client" || errCode == "invalid_redirect_uri" {
+		s.logStage(r, slog.LevelWarn, "oauth.authorize",
+			"result", "rejected",
+			"reason", classifyOAuthReason(errCode, errDesc),
+			"has_client_id", clientID != "",
+			"has_redirect_uri", redirectURI != "",
+		)
 		http.Error(w, errDesc, http.StatusBadRequest)
 		return
 	}
 	if errCode != "" {
+		s.logStage(r, slog.LevelWarn, "oauth.authorize",
+			"result", "redirect_error",
+			"reason", classifyOAuthReason(errCode, errDesc),
+			"has_pkce", codeChallenge != "",
+			"has_resource", resourceParam != "",
+		)
 		writeOAuthRedirectError(w, r, redirectURI, errCode, errDesc, state)
 		return
 	}
 
 	actor, sess := s.currentHumanSession(r)
 	if actor == nil || sess == nil {
+		s.logStage(r, slog.LevelInfo, "oauth.authorize", "result", "login_required")
 		next := "/oauth/authorize?" + r.URL.RawQuery
 		http.Redirect(w, r, "/oauth/login?next="+url.QueryEscape(next), http.StatusFound)
 		return
 	}
+	s.logStage(r, slog.LevelInfo, "oauth.authorize", "result", "consent_rendered", "scope_count", len(reqScopes))
 	s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, reqScopes, "", http.StatusOK)
 }
 
@@ -451,8 +487,8 @@ func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 	codeChallengeMethod := r.FormValue("code_challenge_method")
 	resourceParam := r.FormValue("resource")
 
-	client, resource, _, errCode, errDesc := s.validateAuthorizeParams(
-		r, clientID, redirectURI, responseType, codeChallenge, codeChallengeMethod, resourceParam, "",
+	client, resource, requestedScopes, errCode, errDesc := s.validateAuthorizeParams(
+		r, clientID, redirectURI, responseType, codeChallenge, codeChallengeMethod, resourceParam, r.FormValue("requested_scope"),
 	)
 	if errCode == "invalid_client" || errCode == "invalid_redirect_uri" {
 		http.Error(w, errDesc, http.StatusBadRequest)
@@ -469,20 +505,27 @@ func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !constantTimeStrEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		s.logStage(r, slog.LevelWarn, "oauth.consent", "result", "rejected", "reason", "csrf_failed")
 		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
 		return
 	}
+	proof := consentProof(r, clientID, redirectURI, resource, state, codeChallenge, codeChallengeMethod, strings.Join(requestedScopes, " "))
+	if proof == "" || !constantTimeStrEqual(proof, r.FormValue("consent_proof")) {
+		http.Error(w, "authorization request changed; restart the connection", http.StatusForbidden)
+		return
+	}
 	if r.FormValue("action") == "deny" {
+		s.logStage(r, slog.LevelInfo, "oauth.consent", "result", "denied", "reason", "access_denied")
 		writeOAuthRedirectError(w, r, redirectURI, "access_denied", "user denied authorization", state)
 		return
 	}
 
-	chosenScopes := r.Form["scope"]
-	if len(chosenScopes) == 0 {
-		s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, nil, "Select at least one scope or click Deny.", http.StatusBadRequest)
-		return
+	chosenScopes := slices.DeleteFunc(r.Form["scope"], func(scope string) bool { return scope == domain.ScopeOfflineAccess })
+	if r.FormValue("offline_access") == "true" {
+		chosenScopes = append(chosenScopes, domain.ScopeOfflineAccess)
 	}
 	allowUncat := r.FormValue("allow_uncategorized") == "true"
+	groupAccessMode := r.FormValue("group_access_mode")
 	groupIDs := r.Form["group_id"]
 
 	code, err := s.svc.IssueOAuthAuthorizationCode(r.Context(), actor, service.IssueOAuthAuthCodeInput{
@@ -493,13 +536,23 @@ func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 		Resource:            resource,
 		PublicURL:           s.cfg.PublicURL,
 		Scopes:              chosenScopes,
+		PermissionStories:   r.Form["story"],
+		RequestedScopes:     requestedScopes,
+		GroupAccessMode:     groupAccessMode,
 		AllowedGroupIDs:     groupIDs,
 		AllowUncategorized:  allowUncat,
 	})
 	if err != nil {
-		s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, chosenScopes, err.Error(), http.StatusBadRequest)
+		s.logStage(r, slog.LevelWarn, "oauth.consent", "result", "rejected", "reason", classifyOAuthReason("", err.Error()))
+		s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, requestedScopes, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.logStage(r, slog.LevelInfo, "oauth.consent",
+		"result", "approved",
+		"scope_count", len(chosenScopes),
+		"group_count", len(groupIDs),
+		"allow_uncategorized", allowUncat,
+	)
 	u, _ := url.Parse(redirectURI)
 	q := u.Query()
 	q.Set("code", code)
@@ -587,11 +640,13 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 	setOAuthNoStoreHeaders(w)
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 	if err := r.ParseForm(); err != nil {
+		s.logStage(r, slog.LevelWarn, "oauth.token", "result", "rejected", "reason", "malformed_request")
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "malformed form body")
 		return
 	}
 	clientID, clientSecret, usedBasic, usedPost, err := extractOAuthClientAuth(r)
 	if err != nil {
+		s.logStage(r, slog.LevelWarn, "oauth.token", "result", "rejected", "reason", "invalid_client")
 		mapServiceOAuthError(w, err)
 		return
 	}
@@ -611,9 +666,11 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 			UsedPost:     usedPost,
 		})
 		if err != nil {
+			s.logStage(r, slog.LevelWarn, "oauth.token", "grant_type", "authorization_code", "result", "rejected", "reason", classifyOAuthReason("", err.Error()))
 			mapServiceOAuthError(w, err)
 			return
 		}
+		s.logStage(r, slog.LevelInfo, "oauth.token", "grant_type", "authorization_code", "result", "issued", "has_refresh_token", tok.RefreshToken != "")
 		writeJSON(w, http.StatusOK, tok)
 	case "refresh_token":
 		tok, err := s.svc.RefreshOAuthToken(r.Context(), service.RefreshOAuthTokenInput{
@@ -627,11 +684,14 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 			UsedPost:     usedPost,
 		})
 		if err != nil {
+			s.logStage(r, slog.LevelWarn, "oauth.refresh", "result", "rejected", "reason", classifyOAuthReason("", err.Error()))
 			mapServiceOAuthError(w, err)
 			return
 		}
+		s.logStage(r, slog.LevelInfo, "oauth.refresh", "result", "rotated")
 		writeJSON(w, http.StatusOK, tok)
 	default:
+		s.logStage(r, slog.LevelWarn, "oauth.token", "result", "rejected", "reason", "unsupported_grant_type")
 		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "only authorization_code and refresh_token are supported")
 	}
 }
@@ -655,23 +715,37 @@ func (s *Server) handleOAuthRevoke(w http.ResponseWriter, r *http.Request) {
 		UsedBasic:    usedBasic,
 		UsedPost:     usedPost,
 	}); err != nil {
+		s.logStage(r, slog.LevelWarn, "oauth.revoke", "result", "rejected", "reason", classifyOAuthReason("", err.Error()))
 		mapServiceOAuthError(w, err)
 		return
 	}
+	s.logStage(r, slog.LevelInfo, "oauth.revoke", "result", "ok")
 	w.WriteHeader(http.StatusOK)
 }
 
 func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	setOAuthNoStoreHeaders(w)
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	if !s.cfg.OAuthAllowDCR {
+		s.logStage(r, slog.LevelWarn, "oauth.dcr", "result", "rejected", "reason", "dcr_disabled")
+		http.NotFound(w, r)
+		return
+	}
 	if !s.dcrLimiter.allow(r.RemoteAddr, time.Now().UTC()) {
+		s.logStage(r, slog.LevelWarn, "oauth.dcr", "result", "rejected", "reason", "rate_limited")
 		writeOAuthError(w, http.StatusTooManyRequests, "invalid_request", "dynamic client registration rate limit exceeded")
 		return
 	}
 	var in service.DynamicOAuthClientInput
 	if err := decodeJSONBody(r, &in, 64<<10); err != nil {
+		s.logStage(r, slog.LevelWarn, "oauth.dcr", "result", "rejected", "reason", "malformed_request")
 		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", err.Error())
 		return
 	}
+	hasClientName := strings.TrimSpace(in.ClientName) != ""
+	hasAuthMethod := strings.TrimSpace(in.TokenEndpointAuthMethod) != ""
+	hasScope := strings.TrimSpace(in.Scope) != ""
+	redirectCount := len(in.RedirectURIs)
 	client, secret, err := s.svc.RegisterDynamicOAuthClient(r.Context(), in)
 	if err != nil {
 		var apiErr *domain.APIError
@@ -680,12 +754,31 @@ func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, domain.ErrConflict) {
 				status = http.StatusTooManyRequests
 			}
+			s.logStage(r, slog.LevelWarn, "oauth.dcr",
+				"result", "rejected",
+				"reason", classifyOAuthReason(apiErr.Code, apiErr.Message),
+				"error_code", apiErr.Code,
+				"has_client_name", hasClientName,
+				"has_auth_method", hasAuthMethod,
+				"has_scope", hasScope,
+				"redirect_uri_count", redirectCount,
+			)
 			writeOAuthError(w, status, apiErr.Code, apiErr.Message)
 			return
 		}
+		s.logStage(r, slog.LevelError, "oauth.dcr", "result", "error", "reason", "internal_error")
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to register client")
 		return
 	}
+	s.logStage(r, slog.LevelInfo, "oauth.dcr",
+		"result", "registered",
+		"auth_method", client.TokenEndpointAuthMethod,
+		"has_client_name", hasClientName,
+		"has_auth_method", hasAuthMethod,
+		"has_scope", hasScope,
+		"redirect_uri_count", len(client.RedirectURIs),
+		"scope_count", len(client.Scopes),
+	)
 	resp := map[string]any{
 		"client_id":                  client.ID,
 		"client_name":                client.Name,
@@ -729,6 +822,7 @@ func (s *Server) handleCreateOAuthClient(w http.ResponseWriter, r *http.Request,
 	if secret != "" {
 		resp["client_secret"] = secret
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, resp)
 }
 
@@ -738,6 +832,33 @@ func (s *Server) handleRevokeOAuthClient(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
+}
+
+func (s *Server) handleRotateOAuthClientSecret(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	revokeGrants := true
+	if r.Body != nil && r.ContentLength != 0 {
+		var in struct {
+			RevokeGrants *bool `json:"revoke_grants,omitempty"`
+		}
+		if err := decodeJSONBody(r, &in, 16<<10); err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		if in.RevokeGrants != nil {
+			revokeGrants = *in.RevokeGrants
+		}
+	}
+	client, secret, err := s.svc.RotateOAuthClientSecret(r.Context(), actor, r.PathValue("client_id"), revokeGrants)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"client":         client,
+		"client_secret":  secret,
+		"grants_revoked": revokeGrants,
+	})
 }
 
 func (s *Server) handleListOAuthGrants(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {

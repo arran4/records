@@ -18,6 +18,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":      "ok",
 		"instance_id": s.svc.InstanceID(),
+		"version":     s.svc.AppVersion(),
 	})
 }
 
@@ -34,8 +35,9 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 func (s *Server) oauthStatusPayload() map[string]any {
 	enabled := s.cfg.PublicURL != ""
 	out := map[string]any{
-		"enabled":   enabled,
-		"allow_dcr": enabled && s.cfg.OAuthAllowDCR,
+		"enabled":        enabled,
+		"allow_dcr":      enabled && s.cfg.OAuthAllowDCR,
+		"cimd_supported": enabled && oauthCIMDSupported,
 	}
 	if enabled {
 		out["public_url"] = s.cfg.PublicURL
@@ -45,6 +47,7 @@ func (s *Server) oauthStatusPayload() map[string]any {
 }
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	needs, err := s.svc.NeedsBootstrap(r.Context())
 	if err != nil {
 		writeServiceError(w, err)
@@ -56,6 +59,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 			"needs_bootstrap": needs,
 			"authenticated":   false,
 			"instance_id":     s.svc.InstanceID(),
+			"version":         s.svc.AppVersion(),
 			"oauth":           s.oauthStatusPayload(),
 		})
 		return
@@ -68,6 +72,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"needs_bootstrap": needs,
 		"authenticated":   true,
 		"instance_id":     s.svc.InstanceID(),
+		"version":         s.svc.AppVersion(),
 		"csrf_token":      csrf,
 		"oauth":           s.oauthStatusPayload(),
 		"actor": map[string]any{
@@ -211,6 +216,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request, actor
 		writeServiceError(w, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"token":       raw,
 		"agent_token": tok,
@@ -224,6 +230,26 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request, actor
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "id": tokID})
+}
+
+func (s *Server) handleListPermissions(w http.ResponseWriter, _ *http.Request, _ *domain.Actor) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stories":        domain.PermissionStories(),
+		"agent_scopes":   service.AllAgentScopes(),
+		"oauth_scopes":   service.OAuthAllowedScopes(),
+		"default_scopes": service.DefaultOAuthScopes(),
+	})
+}
+
+func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	tokID := r.PathValue("token_id")
+	raw, tok, err := s.svc.RotateAgentToken(r.Context(), actor, tokID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"token": raw, "agent_token": tok})
 }
 
 func (s *Server) handleGetContext(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {

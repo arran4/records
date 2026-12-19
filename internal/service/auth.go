@@ -30,6 +30,7 @@ func AllAgentScopes() []string {
 		domain.ScopeTasksClaim,
 		domain.ScopeProposalsWrite,
 		domain.ScopeAssetsRead,
+		domain.ScopeVendorsWrite,
 		domain.ScopeHumanApprove,
 	}
 }
@@ -248,12 +249,13 @@ func (s *Service) Login(ctx context.Context, email, password string) (string, *d
 	sessID := id.New()
 
 	if err := s.q.InsertSession(ctx, sqlc.InsertSessionParams{
-		ID:        sessID,
-		AccountID: row.ID,
-		TokenHash: hashSecret(rawToken),
-		CsrfToken: csrfToken,
-		ExpiresAt: exp.Format(time.RFC3339Nano),
-		CreatedAt: now.Format(time.RFC3339Nano),
+		ID:         sessID,
+		AccountID:  row.ID,
+		TokenHash:  hashSecret(rawToken),
+		CsrfToken:  csrfToken,
+		AppVersion: s.cfg.AppVersion,
+		ExpiresAt:  exp.Format(time.RFC3339Nano),
+		CreatedAt:  now.Format(time.RFC3339Nano),
 	}); err != nil {
 		return "", nil, nil, fmt.Errorf("create session: %w", err)
 	}
@@ -299,6 +301,9 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (*do
 		_ = s.q.DeleteSessionByID(ctx, row.ID)
 		return nil, nil, domain.UnauthorizedError("session expired")
 	}
+	if row.AppVersion != s.cfg.AppVersion {
+		return nil, nil, domain.UnauthorizedError("session invalidated after server version change; please sign in again")
+	}
 
 	return &domain.Actor{
 			Kind:               domain.ActorHuman,
@@ -340,8 +345,9 @@ func (s *Service) AuthenticateBearerToken(ctx context.Context, rawToken string) 
 	for _, sc := range scopeList {
 		scopes[sc] = true
 	}
-	allowedGroups := make(map[string]bool, len(groupList))
-	for _, gid := range groupList {
+	groupAccess := domain.GroupAccessFromStored(groupList)
+	allowedGroups := make(map[string]bool, len(groupAccess.IDs))
+	for _, gid := range groupAccess.IDs {
 		if gid != "" {
 			allowedGroups[gid] = true
 		}
@@ -361,7 +367,7 @@ func (s *Service) AuthenticateBearerToken(ctx context.Context, rawToken string) 
 		TokenID:            row.ID,
 		Scopes:             scopes,
 		AllowedGroupIDs:    allowedGroups,
-		HasGroupFilter:     len(allowedGroups) > 0,
+		HasGroupFilter:     groupAccess.Mode != domain.GroupAccessAll,
 		AllowUncategorized: row.AllowUncategorized != 0,
 		IsAdmin:            false,
 	}, nil
@@ -369,7 +375,9 @@ func (s *Service) AuthenticateBearerToken(ctx context.Context, rawToken string) 
 
 type CreateAgentTokenInput struct {
 	Name               string   `json:"name"`
+	PermissionStories  []string `json:"permission_stories,omitempty"`
 	Scopes             []string `json:"scopes"`
+	GroupAccessMode    string   `json:"group_access_mode,omitempty"` // "" | "all" | "selected"
 	AllowedGroupIDs    []string `json:"allowed_group_ids,omitempty"`
 	AllowUncategorized *bool    `json:"allow_uncategorized,omitempty"`
 }
@@ -383,19 +391,24 @@ func (s *Service) CreateAgentToken(ctx context.Context, actor *domain.Actor, in 
 	if in.Name == "" {
 		return "", nil, domain.ValidationError("invalid_token_name", "token name is required", nil)
 	}
+	groupAccess, err := domain.ResolveGroupAccess(in.GroupAccessMode, in.AllowedGroupIDs)
+	if err != nil {
+		return "", nil, err
+	}
+	in.Scopes, err = domain.ResolvePermissionScopes(in.PermissionStories, in.Scopes, DefaultAgentScopes())
+	if err != nil {
+		return "", nil, err
+	}
 	validScopes := map[string]bool{}
 	for _, sc := range AllAgentScopes() {
 		validScopes[sc] = true
-	}
-	if len(in.Scopes) == 0 {
-		in.Scopes = DefaultAgentScopes()
 	}
 	for _, sc := range in.Scopes {
 		if !validScopes[sc] {
 			return "", nil, domain.ValidationError("invalid_scope", fmt.Sprintf("unknown scope %q", sc), nil)
 		}
 	}
-	for _, gid := range in.AllowedGroupIDs {
+	for _, gid := range groupAccess.IDs {
 		if err := requireGroupAccess(ctx, s.q, actor, gid); err != nil {
 			return "", nil, domain.ForbiddenError(fmt.Sprintf("cannot bind token to inaccessible group %q", gid))
 		}
@@ -421,11 +434,7 @@ func (s *Service) CreateAgentToken(ctx context.Context, actor *domain.Actor, in 
 	tokID := id.New()
 
 	scopesJSON := encodeJSON(in.Scopes)
-	groupIDs := in.AllowedGroupIDs
-	if groupIDs == nil {
-		groupIDs = []string{}
-	}
-	groupIDsJSON := encodeJSON(groupIDs)
+	groupIDsJSON := encodeJSON(groupAccess.StoredIDs())
 
 	if err := s.q.InsertAgentToken(ctx, sqlc.InsertAgentTokenParams{
 		ID:                  tokID,
@@ -447,7 +456,8 @@ func (s *Service) CreateAgentToken(ctx context.Context, actor *domain.Actor, in 
 		Name:               in.Name,
 		TokenPrefix:        prefix,
 		Scopes:             in.Scopes,
-		AllowedGroupIDs:    groupIDs,
+		GroupAccessMode:    groupAccess.Mode,
+		AllowedGroupIDs:    groupAccess.IDs,
 		AllowUncategorized: allowUncat,
 		CreatedAt:          now,
 	}, nil
@@ -498,10 +508,9 @@ func (s *Service) ListAgentTokens(ctx context.Context, actor *domain.Actor) ([]d
 			CreatedAt:          r.CreatedAt,
 		}
 		_ = json.Unmarshal([]byte(r.ScopesJson), &tok.Scopes)
-		_ = json.Unmarshal([]byte(r.AllowedGroupIdsJson), &tok.AllowedGroupIDs)
-		if tok.AllowedGroupIDs == nil {
-			tok.AllowedGroupIDs = []string{}
-		}
+		groupAccess := domain.GroupAccessFromStored(parseJSONSlice(r.AllowedGroupIdsJson))
+		tok.GroupAccessMode = groupAccess.Mode
+		tok.AllowedGroupIDs = groupAccess.IDs
 		out = append(out, tok)
 	}
 	return out, nil
@@ -524,6 +533,95 @@ func (s *Service) RevokeAgentToken(ctx context.Context, actor *domain.Actor, tok
 		return domain.NotFoundError("agent token not found")
 	}
 	return nil
+}
+
+// RotateAgentToken atomically replaces an active agent token's secret while preserving
+// its ID, name, scopes, allowed groups, and uncategorized flag. The new secret is returned once.
+func (s *Service) RotateAgentToken(ctx context.Context, actor *domain.Actor, tokenID string) (string, *domain.AgentToken, error) {
+	if err := requireHuman(actor); err != nil {
+		return "", nil, err
+	}
+	rawToken, err := randomToken("rec_tok_", 32)
+	if err != nil {
+		return "", nil, err
+	}
+	prefix := secretPrefix(rawToken)
+
+	var updated *domain.AgentToken
+	err = s.withTx(ctx, func(q *sqlc.Queries) error {
+		row, err := q.GetAgentTokenByIDForAccount(ctx, sqlc.GetAgentTokenByIDForAccountParams{
+			ID:        tokenID,
+			AccountID: actor.AccountID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.NotFoundError("agent token not found")
+		}
+		if err != nil {
+			return fmt.Errorf("lookup agent token: %w", err)
+		}
+		if row.RevokedAt.Valid && row.RevokedAt.String != "" {
+			return domain.ConflictError("token_revoked", "cannot regenerate a revoked agent token", nil)
+		}
+		n, err := q.RotateAgentTokenSecret(ctx, sqlc.RotateAgentTokenSecretParams{
+			TokenPrefix: prefix,
+			TokenHash:   hashSecret(rawToken),
+			ID:          tokenID,
+			AccountID:   actor.AccountID,
+		})
+		if err != nil {
+			return fmt.Errorf("rotate agent token: %w", err)
+		}
+		if n == 0 {
+			return domain.ConflictError("token_revoked", "cannot regenerate a revoked agent token", nil)
+		}
+		if err := q.RecordCredentialRotation(ctx, sqlc.RecordCredentialRotationParams{
+			ID: id.New(), CredentialKind: "agent_token", CredentialID: tokenID,
+			ActorAccountID: nullStr(actor.AccountID), CreatedAt: s.now().Format(time.RFC3339Nano),
+		}); err != nil {
+			return fmt.Errorf("record agent token rotation: %w", err)
+		}
+		tok := &domain.AgentToken{
+			ID:                 row.ID,
+			AccountID:          row.AccountID,
+			Name:               row.Name,
+			TokenPrefix:        prefix,
+			AllowUncategorized: row.AllowUncategorized != 0,
+			LastUsedAt:         row.LastUsedAt.String,
+			CreatedAt:          row.CreatedAt,
+		}
+		_ = json.Unmarshal([]byte(row.ScopesJson), &tok.Scopes)
+		groupAccess := domain.GroupAccessFromStored(parseJSONSlice(row.AllowedGroupIdsJson))
+		tok.GroupAccessMode = groupAccess.Mode
+		tok.AllowedGroupIDs = groupAccess.IDs
+		updated = tok
+		return nil
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	return rawToken, updated, nil
+}
+
+// RotateAgentTokenByEmail regenerates an active agent token for the specified account email (CLI usage).
+func (s *Service) RotateAgentTokenByEmail(ctx context.Context, email, tokenID string) (string, *domain.AgentToken, error) {
+	cleanEmail := strings.TrimSpace(strings.ToLower(email))
+	row, err := s.q.GetAccountLookupByEmail(ctx, cleanEmail)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, domain.NotFoundError(fmt.Sprintf("account %q not found", email))
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("lookup account %q: %w", email, err)
+	}
+	actor := &domain.Actor{
+		Kind:               domain.ActorHuman,
+		AccountID:          row.ID,
+		DisplayName:        row.DisplayName,
+		Email:              cleanEmail,
+		SelfContactID:      row.SelfContactID,
+		AllowUncategorized: true,
+		IsAdmin:            row.IsAdmin != 0,
+	}
+	return s.RotateAgentToken(ctx, actor, tokenID)
 }
 
 // ListAccounts returns local accounts visible to an admin user (or self if non-admin).

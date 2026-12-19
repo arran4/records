@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/arran4/records/internal/api"
 	"github.com/arran4/records/internal/domain"
@@ -25,14 +27,48 @@ const skillResourceURI = "records://skill/SKILL.md"
 func NewServer(svc *service.Service) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "records",
-		Version: "0.1.0",
+		Version: svc.AppVersion(),
 	}, &mcp.ServerOptions{
 		Instructions: "Records external-agent MCP server. Workflow: call records_get_context, discover tasks via records_list_ai_tasks, acquire a lease with records_claim_ai_task, inspect attachments (use derived preview or authenticated REST GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content for >5 MiB files), submit proposals with records_submit_proposal using base_revision_id + lease_id, and never fabricate missing data or expect automatic human approval. Full guidance: " + skillResourceURI,
 	})
 
+	srv.AddReceivingMiddleware(mcpLoggingMiddleware)
 	registerResources(srv)
 	registerTools(srv, svc)
 	return srv
+}
+
+func mcpLoggingMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		start := time.Now()
+		res, err := next(ctx, method, req)
+		attrs := []any{
+			"stage", "mcp.request",
+			"method", method,
+			"duration_ms", time.Since(start).Milliseconds(),
+		}
+		if rid := api.RequestIDFromContext(ctx); rid != "" {
+			attrs = append(attrs, "request_id", rid)
+		}
+		if actor := api.ActorFromContext(ctx); actor != nil {
+			attrs = append(attrs, "actor_kind", string(actor.Kind))
+		}
+		if callReq, ok := req.(*mcp.CallToolRequest); ok && callReq.Params != nil {
+			attrs = append(attrs, "tool", callReq.Params.Name)
+		}
+		if err != nil {
+			attrs = append(attrs, "result", "error")
+			slog.WarnContext(ctx, "records.event", attrs...)
+		} else {
+			attrs = append(attrs, "result", "ok")
+			level := slog.LevelInfo
+			if method == "notifications/initialized" || strings.HasPrefix(method, "notifications/") {
+				level = slog.LevelDebug
+			}
+			slog.Log(ctx, level, "records.event", attrs...)
+		}
+		return res, err
+	}
 }
 
 func registerResources(srv *mcp.Server) {
@@ -168,16 +204,17 @@ type ReadAttachmentOutput struct {
 }
 
 type SubmitProposalInput struct {
-	CaseID              string             `json:"case_id" jsonschema:"Target case UUID"`
-	BaseRevisionID      string             `json:"base_revision_id" jsonschema:"Required optimistic current revision UUID"`
-	LeaseID             string             `json:"lease_id,omitempty" jsonschema:"Optional lease UUID from records_claim_ai_task"`
-	SuggestedScope      *domain.Scope      `json:"suggested_scope,omitempty" jsonschema:"Suggested filing scope (does not auto-move private records)"`
-	Facts               domain.RecordFacts `json:"facts" jsonschema:"Structured extraction, line items, funding, allocations, and asset proposals"`
-	Model               string             `json:"model,omitempty" jsonschema:"Model identifier"`
-	SourceAttachmentIDs []string           `json:"source_attachment_ids,omitempty" jsonschema:"Attachment UUIDs inspected"`
-	RawExtraction       map[string]any     `json:"raw_extraction,omitempty" jsonschema:"Raw provenance metadata"`
-	Questions           []string           `json:"questions,omitempty" jsonschema:"Unresolved questions for human reviewer"`
-	Comment             string             `json:"comment,omitempty" jsonschema:"Reviewer-facing explanation"`
+	CaseID                string             `json:"case_id" jsonschema:"Target case UUID"`
+	BaseRevisionID        string             `json:"base_revision_id" jsonschema:"Required optimistic current revision UUID"`
+	LeaseID               string             `json:"lease_id,omitempty" jsonschema:"Optional lease UUID from records_claim_ai_task"`
+	SuggestedScope        *domain.Scope      `json:"suggested_scope,omitempty" jsonschema:"Suggested filing scope (does not auto-move private records)"`
+	CreateMissingMerchant bool               `json:"create_missing_merchant,omitempty" jsonschema:"Explicitly create a missing merchant or branch named in the proposal within the current case scope"`
+	Facts                 domain.RecordFacts `json:"facts" jsonschema:"Structured extraction, line items, funding, allocations, and asset proposals"`
+	Model                 string             `json:"model,omitempty" jsonschema:"Model identifier"`
+	SourceAttachmentIDs   []string           `json:"source_attachment_ids,omitempty" jsonschema:"Attachment UUIDs inspected"`
+	RawExtraction         map[string]any     `json:"raw_extraction,omitempty" jsonschema:"Raw provenance metadata"`
+	Questions             []string           `json:"questions,omitempty" jsonschema:"Unresolved questions for human reviewer"`
+	Comment               string             `json:"comment,omitempty" jsonschema:"Reviewer-facing explanation"`
 }
 
 type AddCommentInput struct {
@@ -414,15 +451,16 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 			return nil, nil, formatErr(err)
 		}
 		c, err := svc.SubmitProposal(ctx, actor, in.CaseID, service.SubmitProposalInput{
-			BaseRevisionID:      in.BaseRevisionID,
-			LeaseID:             in.LeaseID,
-			SuggestedScope:      in.SuggestedScope,
-			Facts:               in.Facts,
-			Model:               in.Model,
-			SourceAttachmentIDs: in.SourceAttachmentIDs,
-			RawExtraction:       in.RawExtraction,
-			Questions:           in.Questions,
-			Comment:             in.Comment,
+			BaseRevisionID:        in.BaseRevisionID,
+			LeaseID:               in.LeaseID,
+			SuggestedScope:        in.SuggestedScope,
+			CreateMissingMerchant: in.CreateMissingMerchant,
+			Facts:                 in.Facts,
+			Model:                 in.Model,
+			SourceAttachmentIDs:   in.SourceAttachmentIDs,
+			RawExtraction:         in.RawExtraction,
+			Questions:             in.Questions,
+			Comment:               in.Comment,
 		})
 		return nil, c, formatErr(err)
 	})
@@ -437,6 +475,30 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 		}
 		ev, err := svc.AddComment(ctx, actor, in.CaseID, in.Comment)
 		return nil, ev, formatErr(err)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "records_create_vendor", Description: "Create a canonical merchant in an authorized scope. Requires vendors:write.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in service.CreateVendorInput) (*mcp.CallToolResult, *domain.Vendor, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		vendor, err := svc.CreateVendor(ctx, actor, in)
+		return nil, vendor, formatErr(err)
+	})
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "records_create_vendor_location", Description: "Create a branch of an authorized merchant. Requires vendors:write.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+		VendorID string `json:"vendor_id"`
+		service.CreateVendorLocationInput
+	}) (*mcp.CallToolResult, *domain.VendorLocation, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		location, err := svc.CreateVendorLocation(ctx, actor, in.VendorID, in.CreateVendorLocationInput)
+		return nil, location, formatErr(err)
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{

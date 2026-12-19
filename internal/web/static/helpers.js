@@ -240,6 +240,42 @@ export function deriveReviewActions(c) {
   };
 }
 
+export function renderPermissionFields(policy, prefix, groups, oauth = false) {
+  const scopes = (oauth ? policy.oauth_scopes : policy.agent_scopes).filter((scope) => scope !== 'human:approve' && scope !== 'offline_access');
+  return `
+    <div class="fields">
+      <label class="field">Private Uncategorized access<select id="${prefix}Uncat"><option value="false">Denied</option><option value="true">Allowed</option></select></label>
+      <label class="field">Group access<select id="${prefix}GroupMode"><option value="none">No groups</option><option value="selected">Only selected groups below</option><option value="all">All my accessible groups</option></select></label>
+    </div>
+    <div class="stack" style="gap:4px">
+      <small><b>What this assistant can do</b></small>
+      ${policy.stories.map((story) => `
+        <label style="display:flex;align-items:flex-start;gap:6px;font-size:0.86rem">
+          <input type="checkbox" class="${prefix}-story" value="${esc(story.id)}" ${story.implemented ? (story.default ? 'checked' : '') : 'disabled'}>
+          <span><strong>${esc(story.label)}</strong>${story.implemented ? '' : ' (planned)'} — ${esc(story.description)}<br><small>${esc(story.restrictions)}</small><br><small>${esc(story.scopes.join(', '))}</small></span>
+        </label>`).join('')}
+    </div>
+    <div class="stack" style="gap:4px">
+      <small><b>Selected groups</b> (used only with selected group access)</small>
+      <div class="row wrap" style="gap:10px">
+        ${groups.map((group) => `<label><input type="checkbox" class="${prefix}-group" value="${esc(group.id)}"> ${esc(group.display_name)}</label>`).join('')}
+      </div>
+    </div>
+    ${oauth ? `<label><input type="checkbox" id="${prefix}Offline"> Allow persistent OAuth access if consented (offline_access)</label>` : ''}
+    <details>
+      <summary>Advanced: extra or custom machine scopes</summary>
+      <div class="row wrap" style="gap:10px;margin-top:6px">
+        ${scopes.map((scope) => `<label><input type="checkbox" class="${prefix}-scope" value="${esc(scope)}"> <code>${esc(scope)}</code></label>`).join('')}
+      </div>
+    </details>`;
+}
+
+export function credentialBoundaryText(credential, groups) {
+  const groupNames = (credential.allowed_group_ids || []).map((id) => groups.find((group) => group.id === id)?.display_name || id);
+  const groupAccess = credential.group_access_mode === 'none' ? 'No groups' : groupNames.length ? groupNames.join(', ') : 'All accessible groups';
+  return `${groupAccess} / ${credential.allow_uncategorized ? 'Uncategorized allowed' : 'No Uncategorized'}`;
+}
+
 /**
  * Builds credential-free AI connection metadata and diagnostic checks for the AI Connections & MCP page.
  * @param {object} oauthStatus - auth.oauth object from /api/v1/auth/status
@@ -249,39 +285,38 @@ export function buildConnectionDiagnostics(oauthStatus, currentOrigin = '') {
   const oauth = oauthStatus || {};
   const enabled = Boolean(oauth.enabled && oauth.public_url);
   const allowDCR = Boolean(enabled && oauth.allow_dcr);
-  const base = (enabled ? String(oauth.public_url) : String(currentOrigin || 'http://127.0.0.1:8080')).replace(/\/+$/, '');
+  const cimdSupported = Boolean(enabled && oauth.cimd_supported);
+  const browserUrl = String(currentOrigin || oauth.public_url || 'http://127.0.0.1:8080').replace(/\/+$/, '');
+  const base = enabled ? String(oauth.public_url).replace(/\/+$/, '') : browserUrl;
   const mcpUrl = enabled && oauth.mcp_url ? String(oauth.mcp_url) : `${base}/mcp`;
   const prmUrl = `${base}/.well-known/oauth-protected-resource/mcp`;
   const asUrl = `${base}/.well-known/oauth-authorization-server`;
   const openApiUrl = `${base}/openapi.yaml`;
+  // Quote even configured paths so pasting commands into a shell treats URLs as data.
+  const quote = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
 
   let recommendedMethod = 'local_or_configure';
-  let statusSummary = 'Remote OAuth discovery is disabled because RECORDS_PUBLIC_URL is not configured. Set RECORDS_PUBLIC_URL to your public HTTPS origin and restart Records.';
-  if (enabled && allowDCR) {
+  let statusSummary = 'Remote OAuth discovery is disabled because RECORDS_PUBLIC_URL is unset. Set it to your public HTTPS URL and restart Records.';
+  if (enabled && (allowDCR || cimdSupported)) {
     recommendedMethod = 'dcr_url_only';
-    statusSummary = 'Automatic URL-only OAuth onboarding (DCR) is enabled. Registration is NOT anonymous access — interactive user sign-in and consent are always required.';
+    statusSummary = 'Automatic OAuth registration establishes the client identity. User sign-in and consent are required for data access.';
   } else if (enabled) {
     recommendedMethod = 'manual_oauth';
-    statusSummary = 'OAuth 2.1 discovery is enabled for pre-registered clients (manual App ID and Client Secret). Automatic DCR is disabled.';
+    statusSummary = 'OAuth discovery is enabled for pre-registered clients. Automatic registration is disabled.';
   }
-
+  const metadataExpected = enabled ? 'HTTP 200, JSON metadata' : 'HTTP 404 while OAuth is disabled';
   return {
-    enabled,
-    allowDCR,
-    recommendedMethod,
-    statusSummary,
-    browserUrl: base,
-    openApiUrl,
-    mcpUrl,
+    enabled, allowDCR, cimdSupported, recommendedMethod, statusSummary,
+    browserUrl, openApiUrl, mcpUrl,
     discoveryUrls: {
       protectedResource: prmUrl,
       authorizationServer: asUrl,
       openidConfiguration: `${base}/.well-known/openid-configuration`,
     },
     diagnosticCommands: [
-      { label: 'Protected resource metadata (RFC 9728)', command: `curl -fsS ${prmUrl}` },
-      { label: 'Authorization server metadata (RFC 8414)', command: `curl -fsS ${asUrl}` },
-      { label: 'Unauthenticated /mcp 401 challenge', command: `curl -sS -i -X POST ${mcpUrl} -H "Content-Type: application/json" -d '{}'` },
+      { label: 'Protected resource metadata (RFC 9728)', command: `curl -sS -i -- ${quote(prmUrl)}`, expected: metadataExpected },
+      { label: 'Authorization server metadata (RFC 8414)', command: `curl -sS -i -- ${quote(asUrl)}`, expected: metadataExpected },
+      { label: 'Unauthenticated MCP challenge', command: `curl -sS -i -X POST -H "Content-Type: application/json" -d '{}' -- ${quote(mcpUrl)}`, expected: enabled ? 'HTTP 401 with WWW-Authenticate resource_metadata' : 'HTTP 401; OAuth discovery is disabled' },
     ],
   };
 }

@@ -146,6 +146,7 @@ Explicit CLI flags override environment variables:
 | `RECORDS_MAX_UPLOAD_MB` | `50` | Maximum attachment upload size (MiB) |
 | `RECORDS_COOKIE_SECURE` | `false` (`true` in the HTTPS Compose example) | Set `Secure` attribute on session/CSRF cookies |
 | `RECORDS_LEASE_MINUTES` | `10` | AI task lease duration in minutes |
+| `RECORDS_LOG_LEVEL` | `info` | Structured log level on stderr: `debug`, `info`, `warn`, or `error` |
 | `RECORDS_PUBLIC_URL` | unset | Explicit public HTTPS base URL (e.g. `https://records.example.com`) enabling OAuth 2.1 discovery & `/oauth/*` endpoints (never inferred from `X-Forwarded-*`) |
 | `RECORDS_OAUTH_ALLOW_DCR` | `false` | Opt-in hardened RFC 7591 Dynamic Client Registration (`/oauth/register`, rate-limited and capped; registration alone grants zero data access) |
 | `RECORDS_AGENT_TOKEN` | unset | Bearer token used by `records mcp` stdio mode |
@@ -156,6 +157,16 @@ Inspect resolved settings (with secrets redacted):
 
 ```bash
 records config --data-dir ./data
+```
+
+### Troubleshooting Logs
+
+Records emits structured `log/slog` entries to `stderr` (quiet on normal `/healthz` and static asset requests at `info` level). Every REST, OAuth, and MCP request receives a correlation `request_id` (`X-Request-Id`), and OAuth/MCP events record safe stage and reason codes without logging passwords, tokens, codes, secrets, full redirect URIs, query strings, or receipt content.
+
+For live OAuth or MCP troubleshooting, set `RECORDS_LOG_LEVEL=debug` (or pass `--log-level debug`) and inspect `stderr` or container logs:
+
+```bash
+docker compose logs -f records
 ```
 
 ## Agent Skill & Connecting an External MCP Agent
@@ -193,11 +204,15 @@ Use a release that includes OAuth support (introduced for the v0.0.3 release). W
 
 All OAuth grants map to the scoped Agent actor (`IsAdmin: false`), **never** grant `human:approve`, enforce exact redirect URI matching and RFC 8707 `resource` audience checks, and preserve `human_only` / unreleased `human_first` privacy isolation.
 
-**Connecting Gemini Connected Apps (manual client registration):**
+Open **AI Connections & MCP** in Records to copy the canonical MCP address and see the configured OAuth and registration status. The page distinguishes the browser URL, REST OpenAPI contract, and MCP endpoint.
+
+**Automatic onboarding when supported:** If the server has `RECORDS_PUBLIC_URL` configured and Dynamic Client Registration enabled, paste the MCP URL into a compatible assistant and let it register its application identity. Complete user sign-in and consent to authorize data access. A separate manually registered App ID or secret is needed only for clients that require this fallback. CIMD is currently unsupported. Hosted client compatibility depends on live deployment and client behavior.
+
+**Manual OAuth fallback (e.g. Gemini Connected Apps):**
 
 1. Set `RECORDS_PUBLIC_URL=https://records.example.com` and `RECORDS_COOKIE_SECURE=true` on your Records deployment and restart/upgrade the container (embedded Goose migrations apply automatically).
 2. In Gemini's custom MCP connection dialog, enter your MCP URL (`https://records.example.com/mcp`), open additional OAuth settings, and click **Copy redirect URI**.
-3. Register a confidential client in Records **Settings & MCP tokens -> OAuth 2.1 Clients** (or via CLI below), pasting that exact callback URI and selecting any group/uncategorized ceiling:
+3. Register a confidential client in Records **AI Connections & MCP → Manual OAuth client registration** (or via CLI below), pasting that exact callback URI and selecting any group/uncategorized ceiling:
 
 ```bash
 records oauth client-create \
@@ -208,12 +223,14 @@ records oauth client-create \
 ```
 
 4. Copy the generated `client_id` and one-time `client_secret` into Gemini, then complete sign-in and consent when redirected to Records.
-5. Manage or revoke clients and active grants at any time from **Settings & MCP tokens** or via CLI (`records oauth client-list`, `client-revoke`, `grant-list`, `grant-revoke`).
+5. Manage or revoke clients and active grants at any time from **AI Connections & MCP** or via CLI (`records oauth client-list`, `client-revoke`, `grant-list`, `grant-revoke`).
+
+To regenerate a lost confidential client secret, use **Regenerate secret** in AI Connections & MCP or run `records oauth client-rotate-secret --client-id <app-id>`. The App ID and permission ceilings stay the same. Existing grants and pending authorization codes are invalidated by default, so reconnect. Use `--revoke-grants=false` for planned rotation when you intend to preserve grants. Refresh and code exchange require the new secret. Public PKCE clients have no secret to regenerate.
 
 *Compatibility & limitations*:
 - **Dynamic Client Registration (`POST /oauth/register`)** is **off by default** (`RECORDS_OAUTH_ALLOW_DCR=false`); enable it only if a client requires URL-only automated registration. Registration never grants data access without interactive user login and consent, and is rate-limited/capped with private/reserved IP redirect rejection.
 - **Client ID Metadata Documents (CIMD)** are not currently enabled (`client_id_metadata_document_supported: false`) to avoid outbound server-side metadata fetches/SSRF until explicitly needed.
-- Hosted client UIs (Gemini Connected Apps, ChatGPT custom MCP, Muse) differ in callback formats, PKCE handling, and refresh behavior; verify live connectivity against your own deployed HTTPS instance after upgrading.
+- Hosted client UIs differ in callback formats, PKCE handling, and refresh behavior. Use the connection diagnostics on the page from the assistant’s network. For OAuth deployments, discovery endpoints should return JSON and an unauthenticated request to `/mcp` should return `401` with `WWW-Authenticate: Bearer resource_metadata="..."`. Internal configuration status alone cannot verify reverse-proxy reachability.
 
 ### 2. Create a Constrained Manual Agent Token (CLI / Local MCP)
 
@@ -229,13 +246,17 @@ records token create \
   --groups "<group-uuid>"
 ```
 
-Available scopes: `cases:capture`, `cases:read`, `tasks:claim`, `proposals:write`, `context:read`, `attachments:read`, `attachments:preview_only`, `human:approve`.
+Choose workflow stories in AI Connections & MCP or use `--stories upload_receipts,process_inbox,find_records,manage_merchants` with the CLI, selecting only the workflows required. The advanced scopes are `cases:capture`, `cases:read`, `tasks:claim`, `proposals:write`, `context:read`, `attachments:read`, `attachments:preview_only`, `assets:read`, and `vendors:write`. Approval requires a human session. `organise_records` is planned and grants no permissions.
+
+Use `--group-access-mode selected --groups <group-id>` to restrict access, or `--group-access-mode none --allow-uncategorized=true` for private-only access. `all` means all accessible groups. Private access is independent. OAuth also exposes `offline_access` as an independent consent choice.
 
 Privacy and scope boundaries are enforced identically in the shared service layer:
 - Cases marked `human_only` or unreleased `human_first`, their linked inventory assets, and repayments linked to them are hidden (`404` / omitted from queues, search, ledger, and context) from agents.
 - Restricted-token group/uncategorized visibility is filtered before `LIMIT` and pagination cursors.
 - Nested groups do not inherit visibility or obligations from parents or children.
 - Tokens with `--allow-uncategorized=false` cannot access private Uncategorized cases, Personal items, or private vendors/notes/rules.
+
+A lost manual token can be regenerated with **Regenerate** or `records token rotate --email <account-email> --token-id <token-id>`. The old token stops working immediately. Copy the new token when issued.
 
 ### 3. Streamable HTTP MCP (`/mcp`) & Gemini CLI Configuration
 
@@ -339,8 +360,9 @@ Requires **Go 1.25+** and **Node.js 20+** (for `node --test` JS helper checks). 
 go generate ./internal/db/...
 
 # Validate and regenerate CLI wiring (do not hand-edit cmd/)
+# The project template forwards the generated runtime build metadata to Records.
 gosubc validate --dir .
-gosubc generate --dir .
+gosubc generate --dir . --config gosubc.mdc
 
 # Run full verification suite
 go vet ./...

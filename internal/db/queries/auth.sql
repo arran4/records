@@ -36,8 +36,11 @@ WHERE id = ?
 ORDER BY created_at ASC;
 
 -- name: InsertSession :exec
-INSERT INTO sessions (id, account_id, token_hash, csrf_token, expires_at, created_at)
-VALUES (?, ?, ?, ?, ?, ?);
+INSERT INTO sessions (id, account_id, token_hash, csrf_token, app_version, expires_at, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?);
+
+-- name: DeleteSessionsFromOtherVersions :exec
+DELETE FROM sessions WHERE app_version <> ?;
 
 -- name: DeleteSessionByTokenHash :exec
 DELETE FROM sessions WHERE token_hash = ?;
@@ -46,7 +49,7 @@ DELETE FROM sessions WHERE token_hash = ?;
 DELETE FROM sessions WHERE id = ?;
 
 -- name: GetSessionWithAccount :one
-SELECT s.id, s.account_id, s.csrf_token, s.expires_at,
+SELECT s.id, s.account_id, s.csrf_token, s.app_version, s.expires_at,
        a.email, a.display_name, a.is_admin, a.self_contact_id, a.created_at
 FROM sessions s
 JOIN accounts a ON a.id = s.account_id
@@ -75,4 +78,14 @@ ORDER BY created_at DESC;
 -- name: RevokeAgentToken :execrows
 UPDATE agent_tokens
 SET revoked_at = COALESCE(revoked_at, ?)
+WHERE id = ? AND account_id = ?;
+
+-- name: RotateAgentTokenSecret :execrows
+UPDATE agent_tokens
+SET token_prefix = ?, token_hash = ?
+WHERE id = ? AND account_id = ? AND revoked_at IS NULL;
+
+-- name: GetAgentTokenByIDForAccount :one
+SELECT id, account_id, name, token_prefix, scopes_json, allowed_group_ids_json, allow_uncategorized, revoked_at, last_used_at, created_at
+FROM agent_tokens
 WHERE id = ? AND account_id = ?;

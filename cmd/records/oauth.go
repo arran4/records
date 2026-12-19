@@ -156,6 +156,12 @@ func (c *RootCmd) NewOauth() *Oauth {
 	}
 
 	{
+		subCmd := NewLazyCommand(func() Cmd { return v.NewOauthClientRotateSecret() })
+		v.SubCommands["client-rotate-secret"] = subCmd
+
+	}
+
+	{
 		subCmd := NewLazyCommand(func() Cmd { return v.NewOauthGrantList() })
 		v.SubCommands["grant-list"] = subCmd
 

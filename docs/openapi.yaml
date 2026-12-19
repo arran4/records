@@ -20,10 +20,27 @@ paths:
       responses:
         '200':
           description: Auth status
+          headers:
+            X-Records-Version:
+              description: Running Records build version
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 type: object
+                properties:
+                  version:
+                    type: string
+                    description: Running Records build version
+                  oauth:
+                    type: object
+                    properties:
+                      enabled: { type: boolean }
+                      allow_dcr: { type: boolean }
+                      cimd_supported: { type: boolean }
+                      public_url: { type: string, format: uri }
+                      mcp_url: { type: string, format: uri }
   /auth/bootstrap:
     post:
       operationId: bootstrap
@@ -66,6 +83,32 @@ paths:
           description: Account created
         '403':
           $ref: '#/components/responses/Forbidden'
+  /permissions:
+    get:
+      operationId: listPermissions
+      summary: List workflow permission stories and supported machine scopes
+      responses:
+        '200':
+          description: Shared permission registry
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  stories:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        label: { type: string }
+                        description: { type: string }
+                        restrictions: { type: string }
+                        scopes: { type: array, items: { type: string } }
+                        implemented: { type: boolean }
+                        default: { type: boolean }
+                  agent_scopes: { type: array, items: { type: string } }
+                  oauth_scopes: { type: array, items: { type: string } }
   /tokens:
     get:
       operationId: listAgentTokens
@@ -75,7 +118,18 @@ paths:
           description: Token list
     post:
       operationId: createAgentToken
-      summary: Issue a revocable, scope-bound agent Bearer token
+      summary: Issue a revocable, scope-bound agent Bearer token (human only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/PermissionSelection'
+                - type: object
+                  required: [name]
+                  properties:
+                    name: { type: string }
       responses:
         '201':
           description: Token issued (secret returned once)
@@ -91,6 +145,32 @@ paths:
       responses:
         '200':
           description: Token revoked
+  /tokens/{token_id}/rotate:
+    post:
+      operationId: rotateAgentToken
+      summary: Atomically regenerate an active agent Bearer token secret while keeping ID and permissions (human only)
+      security:
+        - browserSession: []
+      parameters:
+        - name: token_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: New token returned once (old secret immediately invalidated)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, agent_token]
+                properties:
+                  token: { type: string }
+                  agent_token: { type: object }
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /oauth/clients:
     get:
       operationId: listOAuthClients
@@ -101,6 +181,20 @@ paths:
     post:
       operationId: createOAuthClient
       summary: Register a manual OAuth 2.1 client bound to exact redirect URIs (humans only; never grants human:approve)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/PermissionSelection'
+                - type: object
+                  required: [name, redirect_uris]
+                  properties:
+                    name: { type: string }
+                    redirect_uris: { type: array, items: { type: string } }
+                    token_endpoint_auth_method: { type: string, enum: [client_secret_basic, client_secret_post, none] }
+                    grant_types: { type: array, items: { type: string, enum: [authorization_code, refresh_token] } }
       responses:
         '201':
           description: Client registered (client_secret returned once for confidential clients)
@@ -118,6 +212,43 @@ paths:
       responses:
         '200':
           description: Client revoked
+  /oauth/clients/{client_id}/rotate-secret:
+    post:
+      operationId: rotateOAuthClientSecret
+      summary: Atomically regenerate a confidential OAuth client secret while keeping App ID (client_id) stable (human only)
+      security:
+        - browserSession: []
+      parameters:
+        - name: client_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                revoke_grants: { type: boolean, default: true }
+      responses:
+        '200':
+          description: New secret returned once. By default existing grants and pending authorization codes are invalidated; with revoke_grants=false, grants and codes continue and token requests require the new secret.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [client, client_secret, grants_revoked]
+                properties:
+                  client: { type: object }
+                  client_secret: { type: string }
+                  grants_revoked: { type: boolean }
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /oauth/grants:
     get:
       operationId: listOAuthGrants
@@ -345,7 +476,7 @@ paths:
           description: Vendor list
     post:
       operationId: createVendor
-      summary: Create a canonical vendor with aliases
+      summary: Create a canonical vendor with aliases (human or vendors:write permission)
       responses:
         '201':
           description: Created vendor
@@ -363,7 +494,7 @@ paths:
           description: Vendor locations
     post:
       operationId: createVendorLocation
-      summary: Add a vendor branch/location
+      summary: Add a vendor branch/location (human or vendors:write permission)
       parameters:
         - name: vendor_id
           in: path
@@ -570,6 +701,20 @@ paths:
     post:
       operationId: submitProposal
       summary: Submit a versioned AI extraction/classification/allocation/asset proposal
+      description: A proposal never files or approves the record. Set create_missing_merchant to explicitly add the named missing merchant or branch within the current case scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [base_revision_id, facts]
+              properties:
+                base_revision_id: { type: string }
+                lease_id: { type: string }
+                facts: { type: object }
+                suggested_scope: { type: object }
+                create_missing_merchant: { type: boolean, default: false }
       parameters:
         - $ref: '#/components/parameters/CaseID'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -581,7 +726,7 @@ paths:
   /cases/{case_id}/approve:
     post:
       operationId: approveRevision
-      summary: Approve exact revision, promoting marked assets once; discrepancy override and pre-AI skip are human-only and audited
+      summary: Approve exact revision as a human, promoting marked assets once; discrepancy override and pre-AI skip are audited
       description: >
         For `normal` or `human_first` cases with no prior `ai_proposal` revision, ordinary approval requires `skip_ai: true`
         (human-only) which audits the deliberate skip and cancels open AI tasks.
@@ -702,6 +847,18 @@ components:
       required: false
       schema: { type: string }
   schemas:
+    PermissionSelection:
+      type: object
+      description: Chosen story IDs are expanded to concrete scopes at issuance. Explicit empty selections are rejected; omitted scopes and stories retain legacy defaults. Uncategorized and group access are independent.
+      properties:
+        permission_stories: { type: array, items: { type: string } }
+        scopes: { type: array, items: { type: string } }
+        group_access_mode:
+          type: string
+          enum: [all, selected, none]
+          description: Selected requires at least one group ID. All and none require an empty group list. Omitting mode preserves the legacy allow-list semantics.
+        allowed_group_ids: { type: array, items: { type: string, format: uuid } }
+        allow_uncategorized: { type: boolean }
     Error:
       type: object
       properties:

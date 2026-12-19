@@ -5,10 +5,12 @@ Issue a revocable scoped agent Bearer token.
 
 
 Flags:
-    {{formatFlagRow 23 24 "--data-dir string" "" "Persistent data directory"}}
-    {{formatFlagRow 23 24 "--email string" "(required)" "Account email address"}}
-    {{formatFlagRow 23 24 "--name string" "(default: \"cli-agent\")" "Token label"}}
-    {{formatFlagRow 23 24 "--scopes string" "" "Comma-separated scopes (defaults to standard agent scopes)"}}
-    {{formatFlagRow 23 24 "--allow-uncategorized" "(default: true)" "Permit private uncategorized access"}}
-    {{formatFlagRow 23 24 "--groups string" "" "Comma-separated allowed group UUIDs"}}
-    {{formatFlagRow 23 24 "-h, --help" "" "Print this help message"}}
+    {{formatFlagRow 28 24 "--data-dir string" "" "Persistent data directory"}}
+    {{formatFlagRow 28 24 "--email string" "(required)" "Account email address"}}
+    {{formatFlagRow 28 24 "--name string" "(default: \"cli-agent\")" "Token label"}}
+    {{formatFlagRow 28 24 "--scopes string" "" "Comma-separated scopes (defaults to standard agent scopes)"}}
+    {{formatFlagRow 28 24 "--allow-uncategorized" "(default: true)" "Permit private uncategorized access"}}
+    {{formatFlagRow 28 24 "--groups string" "" "Comma-separated allowed group UUIDs"}}
+    {{formatFlagRow 28 24 "--stories string" "" "Comma-separated workflow permission story IDs"}}
+    {{formatFlagRow 28 24 "--group-access-mode string" "" "all, selected, or none (defaults to legacy group list semantics)"}}
+    {{formatFlagRow 28 24 "-h, --help" "" "Print this help message"}}

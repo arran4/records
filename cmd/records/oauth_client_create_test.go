@@ -37,6 +37,10 @@ func TestOauthClientCreate_Execute(t *testing.T) {
 	args = append(args, "--groups")
 	args = append(args, "test")
 	args = append(args, "--allow-uncategorized")
+	args = append(args, "--stories")
+	args = append(args, "test")
+	args = append(args, "--group-access-mode")
+	args = append(args, "test")
 
 	err := cmd.Execute(args)
 	if err != nil {
@@ -70,6 +74,12 @@ func TestOauthClientCreate_Execute(t *testing.T) {
 	}
 	if cmd.allowUncat != true {
 		t.Errorf("Expected allowUncat to be true, got '%v'", cmd.allowUncat)
+	}
+	if cmd.storiesCSV != "test" {
+		t.Errorf("Expected storiesCSV to be 'test', got '%v'", cmd.storiesCSV)
+	}
+	if cmd.groupMode != "test" {
+		t.Errorf("Expected groupMode to be 'test', got '%v'", cmd.groupMode)
 	}
 }
 

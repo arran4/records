@@ -527,6 +527,9 @@ func (s *Service) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 		if err != nil {
 			return err
 		}
+		if err := requireHuman(actor); err != nil {
+			return err
+		}
 		state, err := s.loadCaseRevisionStateTx(ctx, q, caseID)
 		if err != nil {
 			return err

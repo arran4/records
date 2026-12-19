@@ -12,6 +12,8 @@ import {
   upsertAllocationList,
   deriveReviewActions,
   buildAIQueueRequest,
+  renderPermissionFields,
+  credentialBoundaryText,
   buildConnectionDiagnostics,
 } from './helpers.js';
 
@@ -215,6 +217,22 @@ test('buildAIQueueRequest preserves the existing initial task unless facts or fe
   assert.equal(c.facts.lines[0].description, 'Item');
 });
 
+test('permission controls keep group, Uncategorized and persistent OAuth access independent', () => {
+  const policy = { stories: [{ id: 'process_inbox', label: 'Process receipts', description: 'Process evidence', restrictions: 'No approval', scopes: ['cases:read'], implemented: true, default: true }], agent_scopes: ['cases:read', 'human:approve'], oauth_scopes: ['cases:read', 'offline_access'] };
+  const groups = [{ id: 'g1', display_name: 'Household' }];
+  const manual = renderPermissionFields(policy, 't', groups);
+  assert.match(manual, /id="tUncat"><option value="false">Denied/);
+  assert.match(manual, /id="tGroupMode"><option value="none">No groups/);
+  assert.match(manual, /class="t-story" value="process_inbox" checked/);
+  assert.doesNotMatch(manual, /human:approve|tOffline/);
+  const oauth = renderPermissionFields(policy, 'oc', groups, true);
+  assert.match(oauth, /id="ocOffline">/);
+  assert.doesNotMatch(oauth, /class="oc-scope" value="offline_access"/);
+  assert.equal(credentialBoundaryText({ group_access_mode: 'none', allowed_group_ids: [], allow_uncategorized: true }, groups), 'No groups / Uncategorized allowed');
+  assert.equal(credentialBoundaryText({ group_access_mode: 'selected', allowed_group_ids: ['g1'], allow_uncategorized: false }, groups), 'Household / No Uncategorized');
+  assert.equal(credentialBoundaryText({ allowed_group_ids: [], allow_uncategorized: false }, groups), 'All accessible groups / No Uncategorized');
+});
+
 test('buildConnectionDiagnostics distinguishes OAuth disabled, manual OAuth, and DCR URL-only onboarding', () => {
   const disabled = buildConnectionDiagnostics({ enabled: false, allow_dcr: false }, 'http://127.0.0.1:8080');
   assert.equal(disabled.enabled, false);
@@ -231,5 +249,12 @@ test('buildConnectionDiagnostics distinguishes OAuth disabled, manual OAuth, and
 
   const dcr = buildConnectionDiagnostics({ enabled: true, allow_dcr: true, public_url: 'https://records.example.com', mcp_url: 'https://records.example.com/mcp' });
   assert.equal(dcr.recommendedMethod, 'dcr_url_only');
-  assert.match(dcr.statusSummary, /NOT anonymous/i);
+  assert.match(dcr.statusSummary, /sign-in and consent/);
+  assert.equal(dcr.cimdSupported, false);
+  assert.match(disabled.diagnosticCommands[0].expected, /404/);
+  assert.match(dcr.diagnosticCommands[2].expected, /WWW-Authenticate resource_metadata/);
+  const proxied = buildConnectionDiagnostics({ enabled: true, allow_dcr: true, public_url: "https://records.example.com/service's" }, "http://127.0.0.1:8080");
+  assert.equal(proxied.browserUrl, "http://127.0.0.1:8080");
+  assert.equal(proxied.mcpUrl, "https://records.example.com/service's/mcp");
+  assert.match(proxied.diagnosticCommands[0].command, /service'"'"'s/);
 });
