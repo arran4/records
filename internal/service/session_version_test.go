@@ -3,12 +3,16 @@ package service_test
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/arran4/records/internal/db"
+	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
@@ -20,7 +24,7 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 	dbPath := filepath.Join(tmp, "records.db")
 	blobsDir := filepath.Join(tmp, "blobs")
 
-	openAt := func(ver string) (*service.Service, func()) {
+	openAt := func(ver string) (*service.Service, *sql.DB, func()) {
 		t.Helper()
 		sqlDB, err := db.Open(ctx, dbPath)
 		if err != nil {
@@ -36,11 +40,11 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 			_ = sqlDB.Close()
 			t.Fatalf("new service: %v", err)
 		}
-		return svc, func() { _ = sqlDB.Close() }
+		return svc, sqlDB, func() { _ = sqlDB.Close() }
 	}
 
 	// Start v0.0.3, bootstrap, sign in, create durable agent token & OAuth client.
-	svc1, close1 := openAt("v0.0.3")
+	svc1, _, close1 := openAt("v0.0.3")
 	acc, err := svc1.Bootstrap(ctx, service.BootstrapInput{
 		Email:       "owner@example.test",
 		DisplayName: "Owner",
@@ -106,14 +110,14 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 	close1()
 
 	// Same-version restart keeps browser session valid.
-	svcSame, closeSame := openAt("v0.0.3")
+	svcSame, _, closeSame := openAt("v0.0.3")
 	if _, _, err := svcSame.AuthenticateSession(ctx, sessTok); err != nil {
 		t.Fatalf("expected session to survive same-version restart, got %v", err)
 	}
 	closeSame()
 
 	// Upgrade to v0.0.4 invalidates old browser session, preserves durable token & OAuth client.
-	svcUp, closeUp := openAt("v0.0.4")
+	svcUp, upgradeDB, closeUp := openAt("v0.0.4")
 	if _, _, err := svcUp.AuthenticateSession(ctx, presentedTok); err == nil {
 		t.Fatalf("expected v0.0.3 session to be invalidated on v0.0.4 upgrade")
 	}
@@ -134,9 +138,15 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 	if _, _, err := svcUp.AuthenticateSession(ctx, sessTokUp); err != nil {
 		t.Fatalf("new session must work after upgrade: %v", err)
 	}
+	// v0.0.3 and older binaries compute SHA-256 directly from the raw cookie.
+	// They must not find a new session even if they ignore app_version.
+	legacyHash := sha256.Sum256([]byte(sessTokUp))
+	if _, err := sqlc.New(upgradeDB).GetSessionWithAccount(ctx, hex.EncodeToString(legacyHash[:])); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("new session could be recognized by a legacy server: %v", err)
+	}
 	closeUp()
 
-	svcBack, closeBack := openAt("v0.0.3")
+	svcBack, _, closeBack := openAt("v0.0.3")
 	defer closeBack()
 	if _, _, err := svcBack.AuthenticateSession(ctx, sessTokUp); err == nil {
 		t.Fatalf("expected v0.0.4 session to be invalidated on rollback to v0.0.3")
