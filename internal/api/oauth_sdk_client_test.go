@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/arran4/records/internal/domain"
@@ -75,6 +76,8 @@ func driveBrowserConsent(t *testing.T, serverURL, authURL string) *auth.Authoriz
 
 	form := url.Values{
 		"csrf_token":            {csrf},
+		"requested_scope":       {stdhtml.UnescapeString(extractHiddenInput(t, html, "requested_scope"))},
+		"consent_proof":         {extractHiddenInput(t, html, "consent_proof")},
 		"client_id":             {clientID},
 		"redirect_uri":          {redirectURI},
 		"response_type":         {"code"},
@@ -85,8 +88,12 @@ func driveBrowserConsent(t *testing.T, serverURL, authURL string) *auth.Authoriz
 		"action":                {"approve"},
 		"allow_uncategorized":   {"true"},
 	}
-	for _, sc := range service.OAuthAllowedScopes() {
-		form.Add("scope", sc)
+	for _, sc := range strings.Fields(form.Get("requested_scope")) {
+		if sc == domain.ScopeOfflineAccess {
+			form.Set("offline_access", "true")
+		} else {
+			form.Add("scope", sc)
+		}
 	}
 	resp, err = hc.PostForm(serverURL+"/oauth/authorize", form)
 	if err != nil {

@@ -34,6 +34,10 @@ func TestTokenCreate_Execute(t *testing.T) {
 	args = append(args, "--allow-uncategorized")
 	args = append(args, "--groups")
 	args = append(args, "test")
+	args = append(args, "--stories")
+	args = append(args, "test")
+	args = append(args, "--group-access-mode")
+	args = append(args, "test")
 
 	err := cmd.Execute(args)
 	if err != nil {
@@ -61,6 +65,12 @@ func TestTokenCreate_Execute(t *testing.T) {
 	}
 	if cmd.groupsCSV != "test" {
 		t.Errorf("Expected groupsCSV to be 'test', got '%v'", cmd.groupsCSV)
+	}
+	if cmd.storiesCSV != "test" {
+		t.Errorf("Expected storiesCSV to be 'test', got '%v'", cmd.storiesCSV)
+	}
+	if cmd.groupMode != "test" {
+		t.Errorf("Expected groupMode to be 'test', got '%v'", cmd.groupMode)
 	}
 }
 

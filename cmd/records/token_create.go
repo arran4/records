@@ -26,6 +26,8 @@ type TokenCreate struct {
 	scopesCSV     string
 	allowUncat    bool
 	groupsCSV     string
+	storiesCSV    string
+	groupMode     string
 	SubCommands   map[string]func() Cmd
 	CommandAction func(c *TokenCreate) error
 }
@@ -150,6 +152,28 @@ func (c *TokenCreate) Execute(args []string) (err error) {
 					}
 				}
 				c.groupsCSV = value
+
+			case "storiesCSV", "stories":
+				if !hasValue {
+					if i+1 < len(args) {
+						value = args[i+1]
+						i++
+					} else {
+						return c.usageError(cmd.UsageMissingFlagValue, name, nil, "flag %s requires a value", name)
+					}
+				}
+				c.storiesCSV = value
+
+			case "groupMode", "group-access-mode":
+				if !hasValue {
+					if i+1 < len(args) {
+						value = args[i+1]
+						i++
+					} else {
+						return c.usageError(cmd.UsageMissingFlagValue, name, nil, "flag %s requires a value", name)
+					}
+				}
+				c.groupMode = value
 			default:
 				return c.usageError(cmd.UsageUnknownFlag, name, nil, "unknown flag: --%s", name)
 			}
@@ -234,11 +258,15 @@ func (c *Token) NewTokenCreate() *TokenCreate {
 	set.BoolVar(&v.allowUncat, "allow-uncategorized", true, "Permit private uncategorized access")
 
 	set.StringVar(&v.groupsCSV, "groups", "", "Comma-separated allowed group UUIDs")
+
+	set.StringVar(&v.storiesCSV, "stories", "", "Comma-separated workflow permission story IDs")
+
+	set.StringVar(&v.groupMode, "group-access-mode", "", "all, selected, or none (defaults to legacy group list semantics)")
 	set.Usage = v.Usage
 
 	v.CommandAction = func(c *TokenCreate) error {
 
-		err := cli.TokenCreate(c.dataDir, c.email, c.name, c.scopesCSV, c.allowUncat, c.groupsCSV)
+		err := cli.TokenCreate(c.dataDir, c.email, c.name, c.scopesCSV, c.allowUncat, c.groupsCSV, c.storiesCSV, c.groupMode)
 		if err != nil {
 			var exitCode *cmd.ErrExitCode
 			if errors.As(err, &exitCode) {

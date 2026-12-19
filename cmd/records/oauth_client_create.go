@@ -28,6 +28,8 @@ type OauthClientCreate struct {
 	scopesCSV     string
 	groupsCSV     string
 	allowUncat    bool
+	storiesCSV    string
+	groupMode     string
 	SubCommands   map[string]func() Cmd
 	CommandAction func(c *OauthClientCreate) error
 }
@@ -176,6 +178,28 @@ func (c *OauthClientCreate) Execute(args []string) (err error) {
 				} else {
 					c.allowUncat = true
 				}
+
+			case "storiesCSV", "stories":
+				if !hasValue {
+					if i+1 < len(args) {
+						value = args[i+1]
+						i++
+					} else {
+						return c.usageError(cmd.UsageMissingFlagValue, name, nil, "flag %s requires a value", name)
+					}
+				}
+				c.storiesCSV = value
+
+			case "groupMode", "group-access-mode":
+				if !hasValue {
+					if i+1 < len(args) {
+						value = args[i+1]
+						i++
+					} else {
+						return c.usageError(cmd.UsageMissingFlagValue, name, nil, "flag %s requires a value", name)
+					}
+				}
+				c.groupMode = value
 			default:
 				return c.usageError(cmd.UsageUnknownFlag, name, nil, "unknown flag: --%s", name)
 			}
@@ -270,11 +294,15 @@ func (c *Oauth) NewOauthClientCreate() *OauthClientCreate {
 	set.StringVar(&v.groupsCSV, "groups", "", "Comma-separated allowed group UUID ceiling")
 
 	set.BoolVar(&v.allowUncat, "allow-uncategorized", true, "Permit private uncategorized access ceiling")
+
+	set.StringVar(&v.storiesCSV, "stories", "", "Comma-separated workflow permission story IDs")
+
+	set.StringVar(&v.groupMode, "group-access-mode", "", "all, selected, or none (defaults to legacy group list semantics)")
 	set.Usage = v.Usage
 
 	v.CommandAction = func(c *OauthClientCreate) error {
 
-		err := cli.OAuthClientCreate(c.dataDir, c.email, c.name, c.redirectCSV, c.public, c.scopesCSV, c.groupsCSV, c.allowUncat)
+		err := cli.OAuthClientCreate(c.dataDir, c.email, c.name, c.redirectCSV, c.public, c.scopesCSV, c.groupsCSV, c.allowUncat, c.storiesCSV, c.groupMode)
 		if err != nil {
 			var exitCode *cmd.ErrExitCode
 			if errors.As(err, &exitCode) {

@@ -258,15 +258,16 @@ func (s *Service) ClaimAITask(ctx context.Context, actor *domain.Actor, taskID s
 }
 
 type SubmitProposalInput struct {
-	BaseRevisionID      string             `json:"base_revision_id"`
-	LeaseID             string             `json:"lease_id,omitempty"`
-	SuggestedScope      *domain.Scope      `json:"suggested_scope,omitempty"`
-	Facts               domain.RecordFacts `json:"facts"`
-	Model               string             `json:"model,omitempty"`
-	SourceAttachmentIDs []string           `json:"source_attachment_ids,omitempty"`
-	RawExtraction       map[string]any     `json:"raw_extraction,omitempty"`
-	Questions           []string           `json:"questions,omitempty"`
-	Comment             string             `json:"comment,omitempty"`
+	BaseRevisionID        string             `json:"base_revision_id"`
+	LeaseID               string             `json:"lease_id,omitempty"`
+	SuggestedScope        *domain.Scope      `json:"suggested_scope,omitempty"`
+	CreateMissingMerchant bool               `json:"create_missing_merchant,omitempty"`
+	Facts                 domain.RecordFacts `json:"facts"`
+	Model                 string             `json:"model,omitempty"`
+	SourceAttachmentIDs   []string           `json:"source_attachment_ids,omitempty"`
+	RawExtraction         map[string]any     `json:"raw_extraction,omitempty"`
+	Questions             []string           `json:"questions,omitempty"`
+	Comment               string             `json:"comment,omitempty"`
 }
 
 func (s *Service) SubmitProposal(ctx context.Context, actor *domain.Actor, caseID string, in SubmitProposalInput) (*domain.Case, error) {
@@ -339,6 +340,12 @@ func (s *Service) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 			return domain.ValidationError("invalid_proposal_facts", strings.Join(validation.BlockingErrors, "; "), map[string]any{
 				"blocking_errors": validation.BlockingErrors,
 			})
+		}
+
+		if in.CreateMissingMerchant {
+			if err := recordProposalMerchantTx(ctx, q, actor, scope, &facts); err != nil {
+				return err
+			}
 		}
 
 		now := nowUTC()

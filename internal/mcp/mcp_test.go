@@ -612,3 +612,46 @@ func TestMCPSkillResourceAndLargeAttachmentFallback(t *testing.T) {
 		t.Fatalf("reloaded 6 MiB attachment bytes mismatch after restart")
 	}
 }
+
+func TestMCPMerchantPermissionStory(t *testing.T) {
+	svc, human, defaultToken, ts := setupMCPFixture(t)
+	ctx := t.Context()
+	groups, err := svc.ListGroups(ctx, human)
+	if err != nil || len(groups) == 0 {
+		t.Fatalf("fixture groups: %v", err)
+	}
+	groupID := groups[0].ID
+	denyPrivate := false
+	merchantToken, _, err := svc.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{
+		Name: "Merchant manager", PermissionStories: []string{"manage_merchants"}, GroupAccessMode: "selected",
+		AllowedGroupIDs: []string{groupID}, AllowUncategorized: &denyPrivate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := func(token string) *mcp.ClientSession {
+		t.Helper()
+		client := mcp.NewClient(&mcp.Implementation{Name: "merchant-test", Version: "1"}, nil)
+		session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: ts.URL + "/mcp", HTTPClient: &http.Client{Transport: &bearerTransport{token: token, base: http.DefaultTransport}}, DisableStandaloneSSE: true}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+		return session
+	}
+	standard := connect(defaultToken)
+	res, err := standard.CallTool(ctx, &mcp.CallToolParams{Name: "records_create_vendor", Arguments: map[string]any{"canonical_name": "Denied", "group_id": groupID}})
+	if err == nil && !res.IsError {
+		t.Fatal("standard scope permitted independent merchant creation")
+	}
+	merchant := connect(merchantToken)
+	created := callToolJSON(t, merchant, "records_create_vendor", map[string]any{"canonical_name": "Merchant fixture", "group_id": groupID})
+	location := callToolJSON(t, merchant, "records_create_vendor_location", map[string]any{"vendor_id": created["id"], "display_name": "Branch fixture"})
+	if location["vendor_id"] != created["id"] {
+		t.Fatal("branch did not use created merchant")
+	}
+	res, err = merchant.CallTool(ctx, &mcp.CallToolParams{Name: "records_create_vendor", Arguments: map[string]any{"canonical_name": "Private denied"}})
+	if err == nil && !res.IsError {
+		t.Fatal("group-only merchant manager created private merchant")
+	}
+}

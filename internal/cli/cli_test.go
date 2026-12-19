@@ -86,7 +86,7 @@ func TestCLISubcommandsAndStdioMCPSilence(t *testing.T) {
 	if out, err := exec.Command(bin, "user", "create", "--data-dir", dataDir, "--email", "alex@cli.test", "--name", "Alex", "--password", "password123").CombinedOutput(); err != nil {
 		t.Fatalf("user create failed: %v\n%s", err, out)
 	}
-	tokOut, err := exec.Command(bin, "token", "create", "--data-dir", dataDir, "--email", "you@cli.test", "--name", "stdio-test", "--allow-uncategorized=true").CombinedOutput()
+	tokOut, err := exec.Command(bin, "token", "create", "--data-dir", dataDir, "--email", "you@cli.test", "--name", "stdio-test", "--stories", "upload_receipts,find_records", "--group-access-mode", "none", "--allow-uncategorized=true").CombinedOutput()
 	if err != nil {
 		t.Fatalf("token create failed: %v\n%s", err, tokOut)
 	}
@@ -485,7 +485,7 @@ func TestCLIOAuthClientAndGrantCommands(t *testing.T) {
 	}
 
 	// Create confidential client.
-	createCmd := exec.Command(bin, "oauth", "client-create", "--data-dir", dataDir, "--email", "owner@example.test", "--name", "Gemini App", "--redirect-uri", "https://oauth-redirect.googleusercontent.com/r/records-test")
+	createCmd := exec.Command(bin, "oauth", "client-create", "--data-dir", dataDir, "--email", "owner@example.test", "--name", "Gemini App", "--redirect-uri", "https://oauth-redirect.googleusercontent.com/r/records-test", "--stories", "find_records", "--group-access-mode", "none")
 	createOut, err := createCmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("oauth client-create failed: %v\n%s", err, createOut)
@@ -499,7 +499,7 @@ func TestCLIOAuthClientAndGrantCommands(t *testing.T) {
 
 	// List clients.
 	listOut, err := exec.Command(bin, "oauth", "client-list", "--data-dir", dataDir).CombinedOutput()
-	if err != nil || !strings.Contains(string(listOut), clientID) || !strings.Contains(string(listOut), "status=active") {
+	if err != nil || !strings.Contains(string(listOut), clientID) || !strings.Contains(string(listOut), "status=active") || !strings.Contains(string(listOut), "group_access_mode=none") || !strings.Contains(string(listOut), "assets:read") || strings.Contains(string(listOut), "vendors:write") {
 		t.Fatalf("oauth client-list unexpected: err=%v\n%s", err, listOut)
 	}
 

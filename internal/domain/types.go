@@ -91,6 +91,7 @@ type AgentToken struct {
 	Name               string   `json:"name"`
 	TokenPrefix        string   `json:"token_prefix"`
 	Scopes             []string `json:"scopes"`
+	GroupAccessMode    string   `json:"group_access_mode"`
 	AllowedGroupIDs    []string `json:"allowed_group_ids"`
 	AllowUncategorized bool     `json:"allow_uncategorized"`
 	RevokedAt          string   `json:"revoked_at,omitempty"`
@@ -109,6 +110,7 @@ type OAuthClient struct {
 	RedirectURIs            []string `json:"redirect_uris"`
 	GrantTypes              []string `json:"grant_types"`
 	Scopes                  []string `json:"scopes"`
+	GroupAccessMode         string   `json:"group_access_mode"`
 	AllowedGroupIDs         []string `json:"allowed_group_ids"`
 	AllowUncategorized      bool     `json:"allow_uncategorized"`
 	RevokedAt               string   `json:"revoked_at,omitempty"`
@@ -125,6 +127,7 @@ type OAuthGrant struct {
 	AccountID                string   `json:"account_id"`
 	Resource                 string   `json:"resource"`
 	Scopes                   []string `json:"scopes"`
+	GroupAccessMode          string   `json:"group_access_mode"`
 	AllowedGroupIDs          []string `json:"allowed_group_ids"`
 	AllowUncategorized       bool     `json:"allow_uncategorized"`
 	LastUsedAt               string   `json:"last_used_at,omitempty"`

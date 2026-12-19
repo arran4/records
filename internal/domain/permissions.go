@@ -32,8 +32,8 @@ func PermissionStories() []PermissionStory {
 		{
 			ID:           "process_inbox",
 			Label:        "Process receipts in inbox",
-			Description:  "Read eligible evidence/context, claim AI tasks, and submit extraction/allocation proposals (including suggested merchant names).",
-			Restrictions: "Cannot approve filings, move scopes directly, create standalone vendors, or view human_only records.",
+			Description:  "Read eligible evidence/context, claim AI tasks, and submit extraction/allocation proposals. Add missing merchant/location names needed for a proposal and suggest a destination.",
+			Restrictions: "Cannot approve filings, move scopes directly, independently manage merchants, or view human-only records.",
 			Scopes:       []string{ScopeContextRead, ScopeCasesRead, ScopeAttachmentsRead, ScopeTasksClaim, ScopeProposalsWrite},
 			Implemented:  true,
 			Default:      true,
@@ -104,20 +104,90 @@ func ExpandPermissionStories(storyIDs []string, customScopes []string) ([]string
 	return out, nil
 }
 
-// ValidateGroupAccessMode ensures an explicit "selected" mode never silently widens to all groups when empty.
-// Empty mode preserves backwards compatibility with callers that omit group_access_mode.
-func ValidateGroupAccessMode(mode string, groupIDs []string) error {
-	clean := strings.TrimSpace(strings.ToLower(mode))
-	switch clean {
-	case "", "all":
-		return nil
-	case "selected":
-		hasAny := slices.ContainsFunc(groupIDs, func(g string) bool { return strings.TrimSpace(g) != "" })
-		if !hasAny {
-			return ValidationError("invalid_group_selection", "select at least one group when group access is set to selected groups only", nil)
+// GroupAccess is the group portion of a credential boundary. Private Uncategorized
+// access is an independent flag on the credential.
+type GroupAccess struct {
+	Mode string
+	IDs  []string
+}
+
+const (
+	GroupAccessAll      = "all"
+	GroupAccessSelected = "selected"
+	GroupAccessNone     = "none"
+	// Group identifiers are UUIDs. Retain a nonempty, impossible group ID in the
+	// persisted allow-list for private-only credentials so older binaries also
+	// deny group access if an installation rolls back after creating one.
+	noGroupAccessID = "no-group-access"
+)
+
+func ResolveGroupAccess(mode string, ids []string) (GroupAccess, error) {
+	clean := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id != "" && !slices.Contains(clean, id) {
+			clean = append(clean, id)
 		}
-		return nil
-	default:
-		return ValidationError("invalid_group_access_mode", fmt.Sprintf("unknown group_access_mode %q (use all or selected)", mode), nil)
 	}
+	mode = strings.TrimSpace(strings.ToLower(mode))
+	if mode == "" {
+		mode = GroupAccessAll
+		if len(clean) > 0 {
+			mode = GroupAccessSelected
+		}
+	}
+	switch mode {
+	case GroupAccessAll, GroupAccessNone:
+		if len(clean) != 0 {
+			return GroupAccess{}, ValidationError("invalid_group_selection", "group IDs are only permitted with selected group access", nil)
+		}
+	case GroupAccessSelected:
+		if len(clean) == 0 {
+			return GroupAccess{}, ValidationError("invalid_group_selection", "select at least one group or choose no groups", nil)
+		}
+	default:
+		return GroupAccess{}, ValidationError("invalid_group_access_mode", "group access must be all, selected, or none", nil)
+	}
+	return GroupAccess{Mode: mode, IDs: clean}, nil
+}
+
+// GroupAccessFromStored reads both existing allow-lists and explicit no-group access.
+func GroupAccessFromStored(ids []string) GroupAccess {
+	if slices.Equal(ids, []string{noGroupAccessID}) {
+		return GroupAccess{Mode: GroupAccessNone, IDs: []string{}}
+	}
+	if len(ids) == 0 {
+		return GroupAccess{Mode: GroupAccessAll, IDs: []string{}}
+	}
+	return GroupAccess{Mode: GroupAccessSelected, IDs: ids}
+}
+
+func (g GroupAccess) StoredIDs() []string {
+	if g.Mode == GroupAccessNone {
+		return []string{noGroupAccessID}
+	}
+	return g.IDs
+}
+
+// Allows checks this credential's group ceiling. Membership is checked separately by the service.
+func (g GroupAccess) Allows(groupID string) bool {
+	return g.Mode == GroupAccessAll || (g.Mode == GroupAccessSelected && slices.Contains(g.IDs, groupID))
+}
+
+// ResolvePermissionScopes preserves legacy omitted defaults and rejects explicitly empty selections.
+func ResolvePermissionScopes(storyIDs, scopes, defaults []string) ([]string, error) {
+	if storyIDs == nil && scopes == nil {
+		return defaults, nil
+	}
+	if storyIDs != nil && slices.Contains(scopes, ScopeHumanApprove) {
+		return nil, ValidationError("invalid_scope", "human approval cannot be part of AI workflow permissions", nil)
+	}
+	expanded, err := ExpandPermissionStories(storyIDs, scopes)
+	if err != nil {
+		return nil, err
+	}
+	if len(expanded) == 0 {
+		return nil, ValidationError("invalid_scope", "select at least one permission or custom scope", nil)
+	}
+	return expanded, nil
 }

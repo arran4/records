@@ -57,14 +57,16 @@
       <input type="hidden" name="code_challenge" value="{{.CodeChallenge}}">
       <input type="hidden" name="code_challenge_method" value="{{.CodeChallengeMethod}}">
       <input type="hidden" name="resource" value="{{.Resource}}">
+      <input type="hidden" name="requested_scope" value="{{.RequestedScope}}">
+      <input type="hidden" name="consent_proof" value="{{.ConsentProof}}">
 
       {{if .Stories}}
         <h2>What this assistant is allowed to do</h2>
         <div class="list">
           {{range .Stories}}
             <label class="check">
-              <input type="checkbox" name="story" value="{{.ID}}" {{if .Checked}}checked{{end}}>
-              <span><strong>{{.Label}}</strong><br><small>{{.Description}} <em>{{.Restrictions}}</em></small></span>
+              <input type="checkbox" name="story" value="{{.ID}}" >
+              <span><strong>{{.Label}}</strong><br><small>{{.Description}} <em>{{.Restrictions}}</em></small><br><small>Scopes: {{range .Scopes}}<code>{{.}}</code> {{end}}</small></span>
             </label>
           {{end}}
         </div>
@@ -74,18 +76,18 @@
         <h2>Persistent access</h2>
         <div class="list">
           <label class="check">
-            <input type="checkbox" name="offline_access" value="true" {{if .OfflineChecked}}checked{{end}}>
+            <input type="checkbox" name="offline_access" value="true" >
             <span><code>offline_access</code> &mdash; Keep this assistant connected using rotating refresh tokens</span>
           </label>
         </div>
       {{end}}
 
-      <details style="margin:12px 0">
-        <summary style="cursor:pointer;font-size:0.88rem;font-weight:600">Advanced: underlying machine scopes</summary>
+      <details style="margin:12px 0" {{if not .Stories}}open{{end}}>
+        <summary style="cursor:pointer;font-size:0.88rem;font-weight:600">Advanced: choose extra or custom machine scopes</summary>
         <div class="list" style="margin-top:8px">
           {{range .Scopes}}
             <label class="check">
-              <input type="checkbox" name="scope" value="{{.Name}}" {{if .Checked}}checked{{end}}>
+              <input type="checkbox" name="scope" value="{{.Name}}" >
               <span><code>{{.Name}}</code> &mdash; {{.Label}}</span>
             </label>
           {{end}}
@@ -96,32 +98,28 @@
         <h2>Private Uncategorized access</h2>
         <div class="list">
           <label class="check">
-            <input type="checkbox" name="allow_uncategorized" value="true" {{if .AllowUncatChecked}}checked{{end}}>
-            <span>Allow reading/proposing on private Uncategorized records</span>
+            <input type="checkbox" name="allow_uncategorized" value="true" >
+            <span>Allow the chosen permissions on my private Uncategorized records</span>
           </label>
         </div>
       {{end}}
 
+      <h2>Group access</h2>
+      <div class="list" style="margin-bottom:6px">
+        <label class="check"><input type="radio" name="group_access_mode" value="none" checked> <span>No groups</span></label>
+        {{if .AllowAllGroups}}<label class="check"><input type="radio" name="group_access_mode" value="all"> <span>All my accessible groups</span></label>{{end}}
+        {{if .Groups}}<label class="check"><input type="radio" name="group_access_mode" value="selected"> <span>Only selected groups below</span></label>{{end}}
+      </div>
       {{if .Groups}}
-        <h2>Group access</h2>
-        {{if .HasGroupCeiling}}
-          <input type="hidden" name="group_access_mode" value="selected">
-          <p class="muted" style="margin-bottom:6px">Restricted to groups permitted by this client:</p>
-        {{else}}
-          <div class="list" style="margin-bottom:6px">
-            <label class="check"><input type="radio" name="group_access_mode" value="all" checked> <span>All my accessible groups</span></label>
-            <label class="check"><input type="radio" name="group_access_mode" value="selected"> <span>Only the selected groups below</span></label>
-          </div>
+      <div class="list">
+        {{range .Groups}}
+          <label class="check">
+            <input type="checkbox" name="group_id" value="{{.ID}}">
+            <span>{{.DisplayName}}</span>
+          </label>
         {{end}}
-        <div class="list">
-          {{range .Groups}}
-            <label class="check">
-              <input type="checkbox" name="group_id" value="{{.ID}}" {{if .Checked}}checked{{end}}>
-              <span>{{.DisplayName}}</span>
-            </label>
-          {{end}}
-        </div>
-      {{end}}
+      </div>
+      {{else}}<p class="muted">No groups are available within this client's access ceiling.</p>{{end}}
 
       <div class="actions">
         <button type="submit" name="action" value="deny" class="secondary">Deny</button>

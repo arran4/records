@@ -3,7 +3,9 @@ package service_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/arran4/records/internal/db"
@@ -51,6 +53,9 @@ func TestStoryBasedPermissionsAndExplicitGroupSelection(t *testing.T) {
 		t.Fatalf("create group: %v", err)
 	}
 
+	if _, _, err := svc.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{Name: "empty", PermissionStories: []string{}, Scopes: []string{}}); err == nil {
+		t.Fatal("explicit empty permission selection silently granted defaults")
+	}
 	// Empty selected-groups list must be rejected (never silently widens to all groups).
 	if _, _, err := svc.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{
 		Name:              "Bad empty selected",
@@ -119,11 +124,108 @@ func TestStoryBasedPermissionsAndExplicitGroupSelection(t *testing.T) {
 	if _, err := svc.CreateVendor(ctx, processor, service.CreateVendorInput{CanonicalName: "Standalone", GroupID: &grp.ID}); err == nil {
 		t.Fatalf("process_inbox must not permit standalone vendor creation without vendors:write")
 	}
+	groupScope := domain.Scope{Kind: domain.ScopeGroup, GroupID: grp.ID}
+	otherName := "Restricted"
+	otherGroup, err := svc.CreateGroup(ctx, human, service.CreateGroupInput{Name: &otherName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherScope := domain.Scope{Kind: domain.ScopeGroup, GroupID: otherGroup.ID}
 	if _, err := svc.SubmitProposal(ctx, processor, created[0].ID, service.SubmitProposalInput{
-		BaseRevisionID: created[0].RevisionID,
-		Facts:          domain.RecordFacts{DocumentKind: domain.KindReceipt, VendorName: "Suggested Hardware", Currency: "AUD"},
-	}); err != nil {
-		t.Fatalf("process_inbox should allow suggesting vendor_name inside proposal: %v", err)
+		BaseRevisionID: created[0].RevisionID, SuggestedScope: &otherScope,
+		Facts: domain.RecordFacts{DocumentKind: domain.KindReceipt, VendorName: "Outside scope", Currency: "AUD"}, CreateMissingMerchant: true,
+	}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("inaccessible destination accepted: %v", err)
+	}
+	proposed, err := svc.SubmitProposal(ctx, processor, created[0].ID, service.SubmitProposalInput{
+		BaseRevisionID: created[0].RevisionID, SuggestedScope: &groupScope, CreateMissingMerchant: true,
+		Facts: domain.RecordFacts{DocumentKind: domain.KindReceipt, VendorName: "Suggested Hardware", VendorLocationName: "Local branch", Currency: "AUD"},
+	})
+	if err != nil {
+		t.Fatalf("process_inbox should permit incidental merchant and branch on proposal: %v", err)
+	}
+	if proposed.Facts.VendorID == "" || proposed.Facts.VendorLocationID == "" || proposed.ApprovedRevisionID != "" || proposed.Scope != groupScope {
+		t.Fatal("proposal did not preserve human review and original scope with new merchant/location")
+	}
+	if _, err := svc.MoveCaseScope(ctx, processor, proposed.ID, service.MoveCaseScopeInput{BaseRevisionID: proposed.RevisionID, Scope: groupScope}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("processor could move case: %v", err)
+	}
+	if _, err := svc.ApproveRevision(ctx, processor, proposed.ID, service.ApproveInput{BaseRevisionID: proposed.RevisionID}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("processor could approve case: %v", err)
+	}
+	for _, mode := range []domain.ProcessingMode{domain.ModeHumanOnly, domain.ModeHumanFirst} {
+		hidden, err := svc.CaptureCases(ctx, human, service.CaptureCaseInput{Scope: groupScope, ProcessingMode: mode, CaptureNote: "private evidence"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.GetCase(ctx, processor, hidden[0].ID); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("processor could read hidden %s case: %v", mode, err)
+		}
+	}
+
+	// Find records is read-only, including proof and warranty information.
+	findRaw, _, err := svc.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{Name: "Finder", PermissionStories: []string{"find_records"}, GroupAccessMode: "selected", AllowedGroupIDs: []string{grp.ID}, AllowUncategorized: boolPointer(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finder, err := svc.AuthenticateBearerToken(ctx, findRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.GetCase(ctx, finder, proposed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !finder.HasScope(domain.ScopeAttachmentsRead) || finder.HasScope(domain.ScopeTasksClaim) {
+		t.Fatal("finder attachment and task scopes are incorrect")
+	}
+	asset, err := svc.CreateAsset(ctx, human, service.CreateAssetInput{Scope: groupScope, Name: "Warranty fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets, err := svc.ListAssets(ctx, finder, service.ListAssetsFilter{View: "all"})
+	if err != nil || !slices.ContainsFunc(assets, func(item domain.Asset) bool { return item.ID == asset.ID }) {
+		t.Fatalf("finder cannot read asset: %v", err)
+	}
+	if _, err := svc.CaptureCases(ctx, finder, service.CaptureCaseInput{Scope: groupScope}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("finder can upload: %v", err)
+	}
+	if _, err := svc.SubmitProposal(ctx, finder, proposed.ID, service.SubmitProposalInput{BaseRevisionID: proposed.RevisionID}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("finder can propose: %v", err)
+	}
+
+	// Private-only is distinct from unrestricted and survives rotation.
+	private, err := svc.CaptureCases(ctx, human, service.CaptureCaseInput{CaptureNote: "private"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateRaw, privateToken, err := svc.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{Name: "Private finder", PermissionStories: []string{"find_records"}, GroupAccessMode: "none", AllowUncategorized: boolPointer(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateActor, err := svc.AuthenticateBearerToken(ctx, privateRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if privateActor.CanAccessGroup(grp.ID) || !privateActor.CanAccessUncategorized() {
+		t.Fatal("private-only credential has incorrect boundaries")
+	}
+	if _, err := svc.GetCase(ctx, privateActor, private[0].ID); err != nil {
+		t.Fatalf("private-only credential cannot read private record: %v", err)
+	}
+	if _, err := svc.GetCase(ctx, privateActor, proposed.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("private-only credential read group record: %v", err)
+	}
+	groups, err := svc.ListGroups(ctx, privateActor)
+	if err != nil || len(groups) != 0 {
+		t.Fatalf("private-only credential saw groups: %v", err)
+	}
+	rotatedRaw, rotated, err := svc.RotateAgentToken(ctx, human, privateToken.ID)
+	if err != nil || rotated.GroupAccessMode != "none" || !slices.Equal(rotated.Scopes, privateToken.Scopes) {
+		t.Fatalf("rotation changed permissions: %v", err)
+	}
+	privateActor, err = svc.AuthenticateBearerToken(ctx, rotatedRaw)
+	if err != nil || privateActor.CanAccessGroup(grp.ID) {
+		t.Fatal("rotation widened group access")
 	}
 
 	// 3. manage_merchants: can create group vendor + location, cannot create private vendor when allow_uncategorized=false.
@@ -155,3 +257,5 @@ func TestStoryBasedPermissionsAndExplicitGroupSelection(t *testing.T) {
 		t.Fatalf("manage_merchants must not read cases")
 	}
 }
+
+func boolPointer(value bool) *bool { return &value }
