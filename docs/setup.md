@@ -28,32 +28,76 @@ Run the embedded scenario assertion suite via CLI:
 go run ./cmd/records scenario verify
 ```
 
-## Docker Deployment (Persistent Storage)
+## Installing and Running Records
 
-### Option A: Local Source Build (`docker-compose.yml`)
-
-```bash
-docker compose up -d --build
-```
-
-`docker-compose.yml` builds from source, binds `127.0.0.1:${RECORDS_PORT:-8080}:8080`, and persists SQLite (`records.db`) and immutable blobs (`blobs/`) in the `records_data` volume mounted at `/data` (running as non-root UID `10001`).
-
-### Option B: Pinned GHCR Release Image (`docker-compose.ghcr.yml`)
-
-Choose an existing tag from [Releases](https://github.com/arran4/records/releases). The Compose file is a deployment reference; explicitly set the image tag rather than relying on its default.
+A native installation does not require Docker or Docker Compose. Download a binary from [Releases](https://github.com/arran4/records/releases) and run:
 
 ```bash
-export RECORDS_IMAGE_TAG='REPLACE_WITH_PUBLISHED_TAG'
-docker compose -f docker-compose.ghcr.yml pull
-docker compose -f docker-compose.ghcr.yml up -d
+records serve --listen 127.0.0.1:8080
 ```
 
-For HTTPS reverse-proxy deployments (recommended outside localhost), keep `RECORDS_COOKIE_SECURE=true` (the default in `docker-compose.ghcr.yml`), keep port `8080` bound to `127.0.0.1`, and forward requests from Caddy or Nginx:
+Or run from the repository with Go installed:
+
+```bash
+go run ./cmd/records serve --listen 127.0.0.1:8080
+```
+
+These commands keep persistent data in `./data` by default. Open `http://127.0.0.1:8080` to set up the first account. Use `records scenario serve` instead when you want disposable sample data.
+
+### Optional Docker Compose deployment example
+
+The published container image is available at `ghcr.io/arran4/records`. It runs as non-root UID 10001 and stores the database and original files under `/data`. Docker Compose is an optional way to manage a hosted deployment, not a development prerequisite.
+
+In a directory on your server, save the following as `compose.yaml`:
+
+```yaml
+services:
+  records:
+    image: ghcr.io/arran4/records:${RECORDS_IMAGE_TAG:?Set a published release tag}
+    ports:
+      - "127.0.0.1:${RECORDS_PORT:-8080}:8080"
+    environment:
+      RECORDS_PUBLIC_URL: "${RECORDS_PUBLIC_URL:?Set the public HTTPS URL}"
+      RECORDS_COOKIE_SECURE: "true"
+    volumes:
+      - records_data:/data
+    restart: unless-stopped
+
+volumes:
+  records_data:
+```
+
+Create a `.env` in the same directory with your deployment details (choose an existing release tag):
+
+```dotenv
+RECORDS_IMAGE_TAG=REPLACE_WITH_PUBLISHED_TAG
+RECORDS_PUBLIC_URL=https://records.example.com
+```
+
+Configure an HTTPS reverse proxy, for example with Caddy running on the same host:
 
 ```caddyfile
 records.example.com {
   reverse_proxy 127.0.0.1:8080
 }
+```
+
+Substitute your real hostname in both the public URL and proxy configuration. If the reverse proxy runs in a different container or on another host, adapt networking so it can reach Records without exposing the backend directly to the internet. See the configuration reference below for optional settings, including OAuth client registration.
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+Open your HTTPS site to create the initial account. Preserve the same volume and Compose project when upgrading.
+
+**Already running Records?** Existing Compose files remain valid; you do not need to replace them. Keep your existing data mount (whether a named volume or a bind mount) and update the image tag and relevant configuration in place.
+
+For container development or smoke testing, the repository's `Dockerfile` remains available:
+
+```bash
+docker build -t records:local .
+docker run --rm records:local scenario verify
 ```
 
 ## Account Bootstrap & Users
@@ -91,10 +135,10 @@ Explicit CLI flags override environment variables:
 | `RECORDS_DB_PATH` | `<RECORDS_DATA_DIR>/records.db` | Override SQLite database file path |
 | `RECORDS_BLOBS_DIR` | `<RECORDS_DATA_DIR>/blobs` | Override immutable blob storage directory |
 | `RECORDS_LISTEN` | `:8080` | HTTP listen address (`serve`) |
-| `RECORDS_PORT` | `8080` | Loopback host port in Docker Compose |
-| `RECORDS_IMAGE_TAG` | Set explicitly to a published release | Image tag used by `docker-compose.ghcr.yml` |
+| `RECORDS_PORT` | `8080` | Loopback host port in the Compose example |
+| `RECORDS_IMAGE_TAG` | Set explicitly to a published release | Image tag used by the optional Compose example |
 | `RECORDS_MAX_UPLOAD_MB` | `50` | Maximum attachment upload size (MiB) |
-| `RECORDS_COOKIE_SECURE` | `false` (`true` in `docker-compose.ghcr.yml`) | Set `Secure` attribute on session/CSRF cookies |
+| `RECORDS_COOKIE_SECURE` | `false` (`true` in the HTTPS Compose example) | Set `Secure` attribute on session/CSRF cookies |
 | `RECORDS_LEASE_MINUTES` | `10` | AI task lease duration in minutes |
 | `RECORDS_PUBLIC_URL` | unset | Explicit public HTTPS base URL (e.g. `https://records.example.com`) enabling OAuth 2.1 discovery & `/oauth/*` endpoints (never inferred from `X-Forwarded-*`) |
 | `RECORDS_OAUTH_ALLOW_DCR` | `false` | Opt-in hardened RFC 7591 Dynamic Client Registration (`/oauth/register`, rate-limited and capped; registration alone grants zero data access) |
@@ -271,17 +315,14 @@ You can then run `records migrate` against `/data` or start a container with `-v
 
 ### Upgrading Without Losing Data
 
-Back up the database and original files together before upgrading. Embedded Goose migrations run automatically on `records serve` startup. Keep the `/data` volume mounted and recreate the container against the new source build or pinned GHCR tag:
+Back up the database and original files together before upgrading. Embedded Goose migrations run automatically on `records serve` startup. For a native installation, stop Records, replace the binary with the new release, and restart using the same data directory. For a container, keep the `/data` mount and existing Compose project. Change the image tag in your deployment's `.env` or configuration, then:
 
 ```bash
-# Local Compose:
-docker compose up -d --build
-
-# Pinned GHCR Compose:
-export RECORDS_IMAGE_TAG='REPLACE_WITH_PUBLISHED_TAG'
-docker compose -f docker-compose.ghcr.yml pull
-docker compose -f docker-compose.ghcr.yml up -d
+docker compose pull
+docker compose up -d
 ```
+
+Run the commands from your deployment directory (use `-f` if you use a non-default Compose filename).
 
 ## Local Development & Code Generation
 
