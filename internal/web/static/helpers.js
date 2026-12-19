@@ -275,3 +275,48 @@ export function credentialBoundaryText(credential, groups) {
   const groupAccess = credential.group_access_mode === 'none' ? 'No groups' : groupNames.length ? groupNames.join(', ') : 'All accessible groups';
   return `${groupAccess} / ${credential.allow_uncategorized ? 'Uncategorized allowed' : 'No Uncategorized'}`;
 }
+
+/**
+ * Builds credential-free AI connection metadata and diagnostic checks for the AI Connections & MCP page.
+ * @param {object} oauthStatus - auth.oauth object from /api/v1/auth/status
+ * @param {string} currentOrigin - window.location.origin fallback for display only
+ */
+export function buildConnectionDiagnostics(oauthStatus, currentOrigin = '') {
+  const oauth = oauthStatus || {};
+  const enabled = Boolean(oauth.enabled && oauth.public_url);
+  const allowDCR = Boolean(enabled && oauth.allow_dcr);
+  const cimdSupported = Boolean(enabled && oauth.cimd_supported);
+  const browserUrl = String(currentOrigin || oauth.public_url || 'http://127.0.0.1:8080').replace(/\/+$/, '');
+  const base = enabled ? String(oauth.public_url).replace(/\/+$/, '') : browserUrl;
+  const mcpUrl = enabled && oauth.mcp_url ? String(oauth.mcp_url) : `${base}/mcp`;
+  const prmUrl = `${base}/.well-known/oauth-protected-resource/mcp`;
+  const asUrl = `${base}/.well-known/oauth-authorization-server`;
+  const openApiUrl = `${base}/openapi.yaml`;
+  // Quote even configured paths so pasting commands into a shell treats URLs as data.
+  const quote = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+
+  let recommendedMethod = 'local_or_configure';
+  let statusSummary = 'Remote OAuth discovery is disabled because RECORDS_PUBLIC_URL is unset. Set it to your public HTTPS URL and restart Records.';
+  if (enabled && (allowDCR || cimdSupported)) {
+    recommendedMethod = 'dcr_url_only';
+    statusSummary = 'Automatic OAuth registration establishes the client identity. User sign-in and consent are required for data access.';
+  } else if (enabled) {
+    recommendedMethod = 'manual_oauth';
+    statusSummary = 'OAuth discovery is enabled for pre-registered clients. Automatic registration is disabled.';
+  }
+  const metadataExpected = enabled ? 'HTTP 200, JSON metadata' : 'HTTP 404 while OAuth is disabled';
+  return {
+    enabled, allowDCR, cimdSupported, recommendedMethod, statusSummary,
+    browserUrl, openApiUrl, mcpUrl,
+    discoveryUrls: {
+      protectedResource: prmUrl,
+      authorizationServer: asUrl,
+      openidConfiguration: `${base}/.well-known/openid-configuration`,
+    },
+    diagnosticCommands: [
+      { label: 'Protected resource metadata (RFC 9728)', command: `curl -sS -i -- ${quote(prmUrl)}`, expected: metadataExpected },
+      { label: 'Authorization server metadata (RFC 8414)', command: `curl -sS -i -- ${quote(asUrl)}`, expected: metadataExpected },
+      { label: 'Unauthenticated MCP challenge', command: `curl -sS -i -X POST -H "Content-Type: application/json" -d '{}' -- ${quote(mcpUrl)}`, expected: enabled ? 'HTTP 401 with WWW-Authenticate resource_metadata' : 'HTTP 401; OAuth discovery is disabled' },
+    ],
+  };
+}

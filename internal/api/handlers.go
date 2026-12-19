@@ -35,8 +35,9 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 func (s *Server) oauthStatusPayload() map[string]any {
 	enabled := s.cfg.PublicURL != ""
 	out := map[string]any{
-		"enabled":   enabled,
-		"allow_dcr": enabled && s.cfg.OAuthAllowDCR,
+		"enabled":        enabled,
+		"allow_dcr":      enabled && s.cfg.OAuthAllowDCR,
+		"cimd_supported": enabled && oauthCIMDSupported,
 	}
 	if enabled {
 		out["public_url"] = s.cfg.PublicURL

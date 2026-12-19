@@ -14,6 +14,7 @@ import {
   buildAIQueueRequest,
   renderPermissionFields,
   credentialBoundaryText,
+  buildConnectionDiagnostics,
 } from './helpers.js';
 
 test('currency formatting and parsing across exponents', () => {
@@ -230,4 +231,30 @@ test('permission controls keep group, Uncategorized and persistent OAuth access 
   assert.equal(credentialBoundaryText({ group_access_mode: 'none', allowed_group_ids: [], allow_uncategorized: true }, groups), 'No groups / Uncategorized allowed');
   assert.equal(credentialBoundaryText({ group_access_mode: 'selected', allowed_group_ids: ['g1'], allow_uncategorized: false }, groups), 'Household / No Uncategorized');
   assert.equal(credentialBoundaryText({ allowed_group_ids: [], allow_uncategorized: false }, groups), 'All accessible groups / No Uncategorized');
+});
+
+test('buildConnectionDiagnostics distinguishes OAuth disabled, manual OAuth, and DCR URL-only onboarding', () => {
+  const disabled = buildConnectionDiagnostics({ enabled: false, allow_dcr: false }, 'http://127.0.0.1:8080');
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.recommendedMethod, 'local_or_configure');
+  assert.match(disabled.statusSummary, /RECORDS_PUBLIC_URL/);
+  assert.equal(disabled.mcpUrl, 'http://127.0.0.1:8080/mcp');
+  assert.equal(disabled.openApiUrl, 'http://127.0.0.1:8080/openapi.yaml');
+
+  const manual = buildConnectionDiagnostics({ enabled: true, allow_dcr: false, public_url: 'https://records.example.com/', mcp_url: 'https://records.example.com/mcp' });
+  assert.equal(manual.recommendedMethod, 'manual_oauth');
+  assert.equal(manual.mcpUrl, 'https://records.example.com/mcp');
+  assert.equal(manual.discoveryUrls.protectedResource, 'https://records.example.com/.well-known/oauth-protected-resource/mcp');
+  assert.equal(manual.diagnosticCommands.length, 3);
+
+  const dcr = buildConnectionDiagnostics({ enabled: true, allow_dcr: true, public_url: 'https://records.example.com', mcp_url: 'https://records.example.com/mcp' });
+  assert.equal(dcr.recommendedMethod, 'dcr_url_only');
+  assert.match(dcr.statusSummary, /sign-in and consent/);
+  assert.equal(dcr.cimdSupported, false);
+  assert.match(disabled.diagnosticCommands[0].expected, /404/);
+  assert.match(dcr.diagnosticCommands[2].expected, /WWW-Authenticate resource_metadata/);
+  const proxied = buildConnectionDiagnostics({ enabled: true, allow_dcr: true, public_url: "https://records.example.com/service's" }, "http://127.0.0.1:8080");
+  assert.equal(proxied.browserUrl, "http://127.0.0.1:8080");
+  assert.equal(proxied.mcpUrl, "https://records.example.com/service's/mcp");
+  assert.match(proxied.diagnosticCommands[0].command, /service'"'"'s/);
 });

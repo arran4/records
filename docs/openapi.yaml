@@ -33,6 +33,14 @@ paths:
                   version:
                     type: string
                     description: Running Records build version
+                  oauth:
+                    type: object
+                    properties:
+                      enabled: { type: boolean }
+                      allow_dcr: { type: boolean }
+                      cimd_supported: { type: boolean }
+                      public_url: { type: string, format: uri }
+                      mcp_url: { type: string, format: uri }
   /auth/bootstrap:
     post:
       operationId: bootstrap

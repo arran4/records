@@ -38,6 +38,7 @@ const (
 	oauthLoginCSRFCookie = "records_oauth_login_csrf"
 	dcrRateLimitMax      = 20
 	dcrRateLimitWindow   = time.Hour
+	oauthCIMDSupported   = false
 )
 
 type oauthScopeOption struct {
@@ -194,7 +195,7 @@ func (s *Server) handleOAuthASMetadata(w http.ResponseWriter, r *http.Request) {
 		"revocation_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
 		"code_challenge_methods_supported":           []string{"S256"},
 		"scopes_supported":                           service.OAuthAllowedScopes(),
-		"client_id_metadata_document_supported":      false,
+		"client_id_metadata_document_supported":      oauthCIMDSupported,
 	}
 	if s.cfg.OAuthAllowDCR {
 		meta["registration_endpoint"] = base + "/oauth/register"
