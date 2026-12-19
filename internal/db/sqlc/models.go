@@ -223,6 +223,84 @@ type InstanceMetum struct {
 	CreatedAt  string
 }
 
+type OauthAccessToken struct {
+	ID          string
+	GrantID     string
+	ClientID    string
+	AccountID   string
+	TokenPrefix string
+	TokenHash   string
+	Resource    string
+	ScopesJson  string
+	ExpiresAt   string
+	RevokedAt   sql.NullString
+	LastUsedAt  sql.NullString
+	CreatedAt   string
+}
+
+type OauthAuthCode struct {
+	ID                  string
+	CodeHash            string
+	ClientID            string
+	AccountID           string
+	RedirectUri         string
+	CodeChallenge       string
+	CodeChallengeMethod string
+	Resource            string
+	ScopesJson          string
+	AllowedGroupIdsJson string
+	AllowUncategorized  int64
+	GrantID             sql.NullString
+	UsedAt              sql.NullString
+	ExpiresAt           string
+	CreatedAt           string
+}
+
+type OauthClient struct {
+	ID                      string
+	OwnerAccountID          sql.NullString
+	Name                    string
+	RegistrationSource      string
+	TokenEndpointAuthMethod string
+	ClientSecretPrefix      string
+	ClientSecretHash        string
+	RedirectUrisJson        string
+	GrantTypesJson          string
+	ScopesJson              string
+	AllowedGroupIdsJson     string
+	AllowUncategorized      int64
+	RevokedAt               sql.NullString
+	CreatedAt               string
+	UpdatedAt               string
+}
+
+type OauthGrant struct {
+	ID                  string
+	ClientID            string
+	AccountID           string
+	Resource            string
+	ScopesJson          string
+	AllowedGroupIdsJson string
+	AllowUncategorized  int64
+	LastUsedAt          sql.NullString
+	RevokedAt           sql.NullString
+	CreatedAt           string
+}
+
+type OauthRefreshToken struct {
+	ID           string
+	GrantID      string
+	ClientID     string
+	AccountID    string
+	TokenPrefix  string
+	TokenHash    string
+	ExpiresAt    string
+	RotatedAt    sql.NullString
+	ReplacedByID sql.NullString
+	RevokedAt    sql.NullString
+	CreatedAt    string
+}
+
 type Repayment struct {
 	ID                string
 	GroupID           string

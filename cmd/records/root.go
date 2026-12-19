@@ -177,6 +177,12 @@ func NewRootWithOptions(name, version, commit, date string, opts RootOptions) (*
 	}
 
 	{
+		subCmd := NewLazyCommand(func() Cmd { return c.NewOauth() })
+		c.Commands["oauth"] = subCmd
+
+	}
+
+	{
 		subCmd := NewLazyCommand(func() Cmd { return c.NewScenario() })
 		c.Commands["scenario"] = subCmd
 

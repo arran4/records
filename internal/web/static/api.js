@@ -57,6 +57,12 @@ export const api = {
   createToken: (b) => req('POST', '/api/v1/tokens', b),
   revokeToken: (id) => req('DELETE', `/api/v1/tokens/${encodeURIComponent(id)}`),
 
+  listOAuthClients: () => req('GET', '/api/v1/oauth/clients'),
+  createOAuthClient: (b) => req('POST', '/api/v1/oauth/clients', b),
+  revokeOAuthClient: (id) => req('DELETE', `/api/v1/oauth/clients/${encodeURIComponent(id)}`),
+  listOAuthGrants: () => req('GET', '/api/v1/oauth/grants'),
+  revokeOAuthGrant: (id) => req('DELETE', `/api/v1/oauth/grants/${encodeURIComponent(id)}`),
+
   getContext: () => req('GET', '/api/v1/context'),
   listGroups: () => req('GET', '/api/v1/groups'),
   createGroup: (b) => req('POST', '/api/v1/groups', b),

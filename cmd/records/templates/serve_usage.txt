@@ -5,6 +5,8 @@ Start the Records HTTP, REST, MCP, and embedded web UI server.
 
 
 Flags:
-    {{formatFlagRow 19 0 "--data-dir string" "" "Persistent data directory"}}
-    {{formatFlagRow 19 0 "--listen string" "" "HTTP listen address (default from RECORDS_LISTEN or :8080)"}}
-    {{formatFlagRow 19 0 "-h, --help" "" "Print this help message"}}
+    {{formatFlagRow 21 0 "--data-dir string" "" "Persistent data directory"}}
+    {{formatFlagRow 21 0 "--listen string" "" "HTTP listen address (default from RECORDS_LISTEN or :8080)"}}
+    {{formatFlagRow 21 0 "--public-url string" "" "Explicit public HTTPS base URL for OAuth 2.1 discovery (or RECORDS_PUBLIC_URL)"}}
+    {{formatFlagRow 21 0 "--oauth-allow-dcr" "" "Enable opt-in RFC 7591 dynamic client registration (or RECORDS_OAUTH_ALLOW_DCR)"}}
+    {{formatFlagRow 21 0 "-h, --help" "" "Print this help message"}}

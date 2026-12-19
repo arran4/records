@@ -53,13 +53,26 @@ func openService(ctx context.Context, cfg AppConfig) (*service.Service, func(), 
 //
 // Flags:
 //
-//	dataDir: --data-dir Persistent data directory
-//	listen:  --listen   HTTP listen address (default from RECORDS_LISTEN or :8080)
-func Serve(dataDir string, listen string) error {
+//	dataDir:       --data-dir        Persistent data directory
+//	listen:        --listen          HTTP listen address (default from RECORDS_LISTEN or :8080)
+//	publicURL:     --public-url      Explicit public HTTPS base URL for OAuth 2.1 discovery (or RECORDS_PUBLIC_URL)
+//	oauthAllowDCR: --oauth-allow-dcr Enable opt-in RFC 7591 dynamic client registration (or RECORDS_OAUTH_ALLOW_DCR)
+func Serve(dataDir string, listen string, publicURL string, oauthAllowDCR bool) error {
 	cfg := loadConfig(dataDir)
 	if strings.TrimSpace(listen) != "" {
 		cfg.Listen = strings.TrimSpace(listen)
 	}
+	if strings.TrimSpace(publicURL) != "" {
+		cfg.PublicURL = strings.TrimSpace(publicURL)
+	}
+	if oauthAllowDCR {
+		cfg.OAuthAllowDCR = true
+	}
+	validatedPublicURL, err := service.ValidatePublicURL(cfg.PublicURL)
+	if err != nil {
+		return err
+	}
+	cfg.PublicURL = validatedPublicURL
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -73,6 +86,8 @@ func Serve(dataDir string, listen string) error {
 	apiSrv := api.NewServer(svc, api.ServerConfig{
 		MaxUploadBytes: cfg.MaxUploadMB << 20,
 		CookieSecure:   cfg.CookieSecure,
+		PublicURL:      cfg.PublicURL,
+		OAuthAllowDCR:  cfg.OAuthAllowDCR,
 		OpenAPISpec:    docs.OpenAPISpec,
 		MCPHandler:     mcpserver.NewHTTPHandler(svc),
 		WebHandler:     web.NewHandler(),
@@ -334,9 +349,16 @@ func ScenarioServe(listen string, dataDir string, files ...string) error {
 	}
 	defer loaded.Cleanup()
 
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		return err
+	}
+	boundAddr := ln.Addr().String()
+
 	apiSrv := api.NewServer(loaded.Service, api.ServerConfig{
 		MaxUploadBytes: 50 << 20,
 		CookieSecure:   false,
+		PublicURL:      "http://" + boundAddr,
 		OpenAPISpec:    docs.OpenAPISpec,
 		MCPHandler:     mcpserver.NewHTTPHandler(loaded.Service),
 		WebHandler:     web.NewHandler(),
@@ -347,12 +369,6 @@ func ScenarioServe(listen string, dataDir string, files ...string) error {
 		Handler:           apiSrv,
 		ReadHeaderTimeout: 15 * time.Second,
 	}
-
-	ln, err := net.Listen("tcp", listen)
-	if err != nil {
-		return err
-	}
-	boundAddr := ln.Addr().String()
 
 	fmt.Printf("Records interactive scenario server (%s)\n", loaded.Spec.Name)
 	if strings.TrimSpace(dataDir) == "" {
@@ -466,5 +482,187 @@ func SkillInstall(scope string, agent string) error {
 		return err
 	}
 	fmt.Printf("installed skill to %s\n", dest)
+	return nil
+}
+
+// OAuthCmd is a command `records oauth` -- Manage OAuth 2.1 clients and active grants for remote MCP access.
+type OAuthCmd struct{}
+
+// OAuthClientCreate is a subcommand `records oauth client-create` -- Register an OAuth 2.1 client for a local account.
+//
+// Flags:
+//
+//	dataDir:     --data-dir            Persistent data directory
+//	email:       --email               Owner account email address (required)
+//	name:        --name                Client display name (required)
+//	redirectCSV: --redirect-uri        Exact callback redirect URI(s), comma-separated (required)
+//	public:      --public              Register a public client (PKCE S256 only, no secret)
+//	scopesCSV:   --scopes              Comma-separated OAuth scopes (defaults to safe remote agent scopes; never human:approve)
+//	groupsCSV:   --groups              Comma-separated allowed group UUID ceiling
+//	allowUncat:  --allow-uncategorized (default: true) Permit private uncategorized access ceiling
+func OAuthClientCreate(dataDir string, email string, name string, redirectCSV string, public bool, scopesCSV string, groupsCSV string, allowUncat bool) error {
+	cfg := loadConfig(dataDir)
+	ctx := context.Background()
+	svc, cleanup, err := openService(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	var uris []string
+	for _, u := range strings.Split(redirectCSV, ",") {
+		if t := strings.TrimSpace(u); t != "" {
+			uris = append(uris, t)
+		}
+	}
+	var scopes []string
+	if strings.TrimSpace(scopesCSV) != "" {
+		for _, s := range strings.Split(scopesCSV, ",") {
+			if t := strings.TrimSpace(s); t != "" {
+				scopes = append(scopes, t)
+			}
+		}
+	}
+	var groups []string
+	if strings.TrimSpace(groupsCSV) != "" {
+		for _, g := range strings.Split(groupsCSV, ",") {
+			if t := strings.TrimSpace(g); t != "" {
+				groups = append(groups, t)
+			}
+		}
+	}
+	authMethod := "client_secret_basic"
+	if public {
+		authMethod = "none"
+	}
+	client, secret, err := svc.CreateOAuthClientByEmail(ctx, email, service.CreateOAuthClientInput{
+		Name:                    name,
+		RedirectURIs:            uris,
+		TokenEndpointAuthMethod: authMethod,
+		Scopes:                  scopes,
+		AllowedGroupIDs:         groups,
+		AllowUncategorized:      &allowUncat,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("client_id=%s\n", client.ID)
+	if secret != "" {
+		fmt.Printf("client_secret=%s\n", secret)
+	}
+	fmt.Printf("auth_method=%s\n", client.TokenEndpointAuthMethod)
+	fmt.Printf("redirect_uris=%s\n", strings.Join(client.RedirectURIs, ","))
+	fmt.Printf("scopes=%s\n", strings.Join(client.Scopes, ","))
+	return nil
+}
+
+// OAuthClientList is a subcommand `records oauth client-list` -- List registered OAuth 2.1 clients.
+//
+// Flags:
+//
+//	dataDir: --data-dir Persistent data directory
+func OAuthClientList(dataDir string) error {
+	cfg := loadConfig(dataDir)
+	ctx := context.Background()
+	svc, cleanup, err := openService(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	clients, err := svc.ListAllOAuthClients(ctx)
+	if err != nil {
+		return err
+	}
+	if len(clients) == 0 {
+		fmt.Println("no OAuth clients registered")
+		return nil
+	}
+	for _, c := range clients {
+		status := "active"
+		if c.RevokedAt != "" {
+			status = "revoked"
+		}
+		fmt.Printf("client_id=%s name=%q source=%s auth=%s status=%s redirects=%s\n",
+			c.ID, c.Name, c.RegistrationSource, c.TokenEndpointAuthMethod, status, strings.Join(c.RedirectURIs, ","))
+	}
+	return nil
+}
+
+// OAuthClientRevoke is a subcommand `records oauth client-revoke` -- Revoke an OAuth 2.1 client and all derived grants/tokens.
+//
+// Flags:
+//
+//	dataDir:  --data-dir  Persistent data directory
+//	clientID: --client-id OAuth client ID (required)
+func OAuthClientRevoke(dataDir string, clientID string) error {
+	cfg := loadConfig(dataDir)
+	ctx := context.Background()
+	svc, cleanup, err := openService(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	if err := svc.RevokeOAuthClientByID(ctx, clientID); err != nil {
+		return err
+	}
+	fmt.Printf("revoked oauth client %s\n", clientID)
+	return nil
+}
+
+// OAuthGrantList is a subcommand `records oauth grant-list` -- List OAuth 2.1 grants for a local account.
+//
+// Flags:
+//
+//	dataDir: --data-dir Persistent data directory
+//	email:   --email    Account email address (required)
+func OAuthGrantList(dataDir string, email string) error {
+	cfg := loadConfig(dataDir)
+	ctx := context.Background()
+	svc, cleanup, err := openService(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	grants, err := svc.ListOAuthGrantsByEmail(ctx, email)
+	if err != nil {
+		return err
+	}
+	if len(grants) == 0 {
+		fmt.Println("no OAuth grants found")
+		return nil
+	}
+	for _, g := range grants {
+		status := "active"
+		if g.RevokedAt != "" {
+			status = "revoked"
+		}
+		fmt.Printf("grant_id=%s client_id=%s client_name=%q resource=%s status=%s scopes=%s\n",
+			g.ID, g.ClientID, g.ClientName, g.Resource, status, strings.Join(g.Scopes, ","))
+	}
+	return nil
+}
+
+// OAuthGrantRevoke is a subcommand `records oauth grant-revoke` -- Revoke an OAuth 2.1 grant and all derived tokens.
+//
+// Flags:
+//
+//	dataDir: --data-dir Persistent data directory
+//	grantID: --grant-id OAuth grant ID (required)
+func OAuthGrantRevoke(dataDir string, grantID string) error {
+	cfg := loadConfig(dataDir)
+	ctx := context.Background()
+	svc, cleanup, err := openService(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	if err := svc.RevokeOAuthGrantByID(ctx, grantID); err != nil {
+		return err
+	}
+	fmt.Printf("revoked oauth grant %s\n", grantID)
 	return nil
 }

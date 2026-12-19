@@ -433,3 +433,72 @@ func TestCLISkillDiscoveryExportAndInstall(t *testing.T) {
 		t.Fatalf("expected second install to refuse existing destination: err=%v\n%s", err, out)
 	}
 }
+
+func TestCLIOAuthClientAndGrantCommands(t *testing.T) {
+	bin := buildRecordsBinary(t)
+	dataDir := t.TempDir()
+
+	// Invalid non-loopback HTTP public URL must fail fast on serve.
+	badServe := exec.Command(bin, "serve", "--data-dir", dataDir, "--listen", "127.0.0.1:0", "--public-url", "http://records.example.com")
+	if out, err := badServe.CombinedOutput(); err == nil || !strings.Contains(string(out), "https") {
+		t.Fatalf("expected serve to reject non-loopback http public URL: err=%v\n%s", err, out)
+	}
+
+	// Config prints OAuth settings cleanly.
+	cfgCmd := exec.Command(bin, "config", "--data-dir", dataDir)
+	cfgCmd.Env = append(os.Environ(), "RECORDS_PUBLIC_URL=https://records.arran.net.au", "RECORDS_OAUTH_ALLOW_DCR=false")
+	cfgOut, err := cfgCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("config failed: %v\n%s", err, cfgOut)
+	}
+	if !strings.Contains(string(cfgOut), "RECORDS_PUBLIC_URL=https://records.arran.net.au") || !strings.Contains(string(cfgOut), "RECORDS_OAUTH_ALLOW_DCR=false") {
+		t.Fatalf("config missing OAuth settings:\n%s", cfgOut)
+	}
+
+	// Bootstrap local account.
+	boot := exec.Command(bin, "bootstrap", "--data-dir", dataDir, "--email", "owner@example.test", "--name", "Owner", "--password", "pass-owner-123")
+	if out, err := boot.CombinedOutput(); err != nil {
+		t.Fatalf("bootstrap failed: %v\n%s", err, out)
+	}
+
+	// Reject human:approve scope via CLI.
+	badCli := exec.Command(bin, "oauth", "client-create", "--data-dir", dataDir, "--email", "owner@example.test", "--name", "Bad", "--redirect-uri", "https://oauth-redirect.googleusercontent.com/r/abc", "--scopes", "human:approve")
+	if out, err := badCli.CombinedOutput(); err == nil || !strings.Contains(string(out), "human:approve") {
+		t.Fatalf("expected human:approve rejection: err=%v\n%s", err, out)
+	}
+
+	// Create confidential client.
+	createCmd := exec.Command(bin, "oauth", "client-create", "--data-dir", dataDir, "--email", "owner@example.test", "--name", "Gemini App", "--redirect-uri", "https://oauth-redirect.googleusercontent.com/r/records-test")
+	createOut, err := createCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("oauth client-create failed: %v\n%s", err, createOut)
+	}
+	mID := regexp.MustCompile(`client_id=(\S+)`).FindStringSubmatch(string(createOut))
+	mSec := regexp.MustCompile(`client_secret=(\S+)`).FindStringSubmatch(string(createOut))
+	if len(mID) < 2 || len(mSec) < 2 {
+		t.Fatalf("missing client_id/client_secret in output:\n%s", createOut)
+	}
+	clientID := mID[1]
+
+	// List clients.
+	listOut, err := exec.Command(bin, "oauth", "client-list", "--data-dir", dataDir).CombinedOutput()
+	if err != nil || !strings.Contains(string(listOut), clientID) || !strings.Contains(string(listOut), "status=active") {
+		t.Fatalf("oauth client-list unexpected: err=%v\n%s", err, listOut)
+	}
+
+	// List grants (none yet).
+	glOut, err := exec.Command(bin, "oauth", "grant-list", "--data-dir", dataDir, "--email", "owner@example.test").CombinedOutput()
+	if err != nil || !strings.Contains(string(glOut), "no OAuth grants") {
+		t.Fatalf("oauth grant-list unexpected: err=%v\n%s", err, glOut)
+	}
+
+	// Revoke client.
+	revOut, err := exec.Command(bin, "oauth", "client-revoke", "--data-dir", dataDir, "--client-id", clientID).CombinedOutput()
+	if err != nil || !strings.Contains(string(revOut), "revoked") {
+		t.Fatalf("oauth client-revoke failed: err=%v\n%s", err, revOut)
+	}
+	listAfter, err := exec.Command(bin, "oauth", "client-list", "--data-dir", dataDir).CombinedOutput()
+	if err != nil || !strings.Contains(string(listAfter), "status=revoked") {
+		t.Fatalf("expected revoked status after client-revoke: err=%v\n%s", err, listAfter)
+	}
+}

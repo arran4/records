@@ -4,11 +4,19 @@ Usage: records <subcommand>
 Self-hosted, agent-first purchase, expense, and warranty manager.
 
 Subcommands:
-{{ $maxSize := 9 }}{{ if .Recursive }}{{ $maxSize = 15 }}{{ end }}
+{{ $maxSize := 9 }}{{ if .Recursive }}{{ $maxSize = 19 }}{{ end }}
     {{formatHelpRow $maxSize "bootstrap" "Create the initial admin account, self-contact, and Personal group."}}
     {{formatHelpRow $maxSize "config" "Print effective runtime configuration with secrets redacted."}}
     {{formatHelpRow $maxSize "mcp" "Run an authenticated stdio MCP server over stdin/stdout."}}
     {{formatHelpRow $maxSize "migrate" "Apply embedded Goose SQLite database migrations."}}
+    {{formatHelpRow $maxSize "oauth" "Manage OAuth 2.1 clients and active grants for remote MCP access."}}
+{{- if .Recursive}}
+    {{formatHelpRow $maxSize "oauth client-create" "Register an OAuth 2.1 client for a local account."}}
+    {{formatHelpRow $maxSize "oauth client-list" "List registered OAuth 2.1 clients."}}
+    {{formatHelpRow $maxSize "oauth client-revoke" "Revoke an OAuth 2.1 client and all derived grants/tokens."}}
+    {{formatHelpRow $maxSize "oauth grant-list" "List OAuth 2.1 grants for a local account."}}
+    {{formatHelpRow $maxSize "oauth grant-revoke" "Revoke an OAuth 2.1 grant and all derived tokens."}}
+{{- end}}
     {{formatHelpRow $maxSize "scenario" "Run disposable txtar scenarios for interactive dogfooding or verification."}}
 {{- if .Recursive}}
     {{formatHelpRow $maxSize "scenario apply" "Apply a txtar scenario into a fresh disposable database and report seeded entities."}}

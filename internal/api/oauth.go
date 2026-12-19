@@ -1,0 +1,761 @@
+package api
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/arran4/records/internal/domain"
+	"github.com/arran4/records/internal/service"
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
+)
+
+//go:embed templates/*.gohtml
+var oauthTemplatesFS embed.FS
+
+var (
+	oauthLoginTmpl   = template.Must(template.ParseFS(oauthTemplatesFS, "templates/oauth_login.gohtml"))
+	oauthConsentTmpl = template.Must(template.ParseFS(oauthTemplatesFS, "templates/oauth_consent.gohtml"))
+)
+
+const (
+	oauthLoginCSRFCookie = "records_oauth_login_csrf"
+	dcrRateLimitMax      = 10
+	dcrRateLimitWindow   = time.Hour
+)
+
+type oauthScopeOption struct {
+	Name    string
+	Label   string
+	Checked bool
+}
+
+type oauthGroupOption struct {
+	ID          string
+	DisplayName string
+	Checked     bool
+}
+
+var oauthScopeDescriptions = map[string]string{
+	domain.ScopeContextRead:         "Read authorized groups, contacts, vendors, notes, and rules",
+	domain.ScopeCasesRead:           "Read eligible cases and history (excludes human_only / unreleased human_first)",
+	domain.ScopeCasesCapture:        "Capture new cases and upload attachments",
+	domain.ScopeAttachmentsRead:     "Read original and preview attachments (including REST >5 MiB fallback)",
+	domain.ScopeAttachmentsPreviews: "Read preview attachments only",
+	domain.ScopeTasksClaim:          "List and claim eligible AI processing tasks",
+	domain.ScopeProposalsWrite:      "Submit extraction/allocation/asset proposals (never auto-approves)",
+	domain.ScopeAssetsRead:          "Read authorized inventory and warranty records",
+	domain.ScopeOfflineAccess:       "Issue rotating refresh tokens for unattended sessions",
+}
+
+type dcrRateLimiter struct {
+	mu      sync.Mutex
+	buckets map[string][]time.Time
+}
+
+func newDCRRateLimiter() *dcrRateLimiter {
+	return &dcrRateLimiter{buckets: make(map[string][]time.Time)}
+}
+
+func (l *dcrRateLimiter) allow(remoteAddr string, now time.Time) bool {
+	ip := remoteAddr
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		ip = host
+	}
+	cutoff := now.Add(-dcrRateLimitWindow)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	prev := l.buckets[ip]
+	kept := prev[:0]
+	for _, ts := range prev {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= dcrRateLimitMax {
+		l.buckets[ip] = kept
+		return false
+	}
+	l.buckets[ip] = append(kept, now)
+	return true
+}
+
+func (s *Server) oauthResourceURL() string {
+	return strings.TrimRight(s.cfg.PublicURL, "/") + "/mcp"
+}
+
+func (s *Server) oauthResourceMetadataURL() string {
+	return strings.TrimRight(s.cfg.PublicURL, "/") + "/.well-known/oauth-protected-resource/mcp"
+}
+
+func (s *Server) setWWWAuthenticateChallenge(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.PublicURL == "" {
+		return
+	}
+	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	challenge := fmt.Sprintf(`Bearer resource_metadata="%s"`, s.oauthResourceMetadataURL())
+	if strings.HasPrefix(strings.ToLower(authHdr), "bearer ") {
+		challenge += `, error="invalid_token"`
+	}
+	w.Header().Set("WWW-Authenticate", challenge)
+}
+
+func setOAuthNoStoreHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("X-Frame-Options", "DENY")
+}
+
+func setDiscoveryCORSHeaders(w http.ResponseWriter) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+}
+
+func (s *Server) registerOAuthRoutes() {
+	// Human REST API for OAuth client & grant management (always available to authenticated humans).
+	s.mux.HandleFunc("GET /api/v1/oauth/clients", s.withAuth(s.handleListOAuthClients))
+	s.mux.HandleFunc("POST /api/v1/oauth/clients", s.withAuth(s.handleCreateOAuthClient))
+	s.mux.HandleFunc("DELETE /api/v1/oauth/clients/{client_id}", s.withAuth(s.handleRevokeOAuthClient))
+	s.mux.HandleFunc("GET /api/v1/oauth/grants", s.withAuth(s.handleListOAuthGrants))
+	s.mux.HandleFunc("DELETE /api/v1/oauth/grants/{grant_id}", s.withAuth(s.handleRevokeOAuthGrant))
+
+	if s.cfg.PublicURL == "" {
+		return
+	}
+
+	prmHandler := auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
+		Resource:               s.oauthResourceURL(),
+		AuthorizationServers:   []string{s.cfg.PublicURL},
+		ScopesSupported:        service.OAuthAllowedScopes(),
+		BearerMethodsSupported: []string{"header"},
+		ResourceName:           "Records MCP",
+	})
+	s.mux.Handle("/.well-known/oauth-protected-resource", prmHandler)
+	s.mux.Handle("/.well-known/oauth-protected-resource/mcp", prmHandler)
+
+	s.mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.handleOAuthASMetadata)
+	s.mux.HandleFunc("OPTIONS /.well-known/oauth-authorization-server", s.handleOAuthASMetadata)
+	s.mux.HandleFunc("GET /.well-known/openid-configuration", s.handleOAuthASMetadata)
+	s.mux.HandleFunc("OPTIONS /.well-known/openid-configuration", s.handleOAuthASMetadata)
+
+	s.mux.HandleFunc("GET /oauth/login", s.handleOAuthLoginGet)
+	s.mux.HandleFunc("POST /oauth/login", s.handleOAuthLoginPost)
+	s.mux.HandleFunc("GET /oauth/authorize", s.handleOAuthAuthorizeGet)
+	s.mux.HandleFunc("POST /oauth/authorize", s.handleOAuthAuthorizePost)
+	s.mux.HandleFunc("POST /oauth/token", s.handleOAuthToken)
+	s.mux.HandleFunc("POST /oauth/revoke", s.handleOAuthRevoke)
+	if s.cfg.OAuthAllowDCR {
+		s.mux.HandleFunc("POST /oauth/register", s.handleOAuthRegister)
+	}
+}
+
+func (s *Server) handleOAuthASMetadata(w http.ResponseWriter, r *http.Request) {
+	setDiscoveryCORSHeaders(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	base := strings.TrimRight(s.cfg.PublicURL, "/")
+	meta := map[string]any{
+		"issuer":                                     base,
+		"authorization_endpoint":                     base + "/oauth/authorize",
+		"token_endpoint":                             base + "/oauth/token",
+		"revocation_endpoint":                        base + "/oauth/revoke",
+		"response_types_supported":                   []string{"code"},
+		"response_modes_supported":                   []string{"query"},
+		"grant_types_supported":                      []string{"authorization_code", "refresh_token"},
+		"token_endpoint_auth_methods_supported":      []string{"client_secret_basic", "client_secret_post", "none"},
+		"revocation_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
+		"code_challenge_methods_supported":           []string{"S256"},
+		"scopes_supported":                           service.OAuthAllowedScopes(),
+		"client_id_metadata_document_supported":      false,
+	}
+	if s.cfg.OAuthAllowDCR {
+		meta["registration_endpoint"] = base + "/oauth/register"
+	}
+	writeJSON(w, http.StatusOK, meta)
+}
+
+func randomOAuthCSRF() (string, error) {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func safeOAuthNext(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "/oauth/authorize?") && !strings.ContainsAny(s, "\r\n") {
+		return s
+	}
+	return ""
+}
+
+func constantTimeStrEqual(a, b string) bool {
+	if a == "" || b == "" || len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func (s *Server) ensureLoginCSRFCookie(w http.ResponseWriter, r *http.Request) (string, error) {
+	if c, err := r.Cookie(oauthLoginCSRFCookie); err == nil && len(c.Value) >= 24 {
+		return c.Value, nil
+	}
+	tok, err := randomOAuthCSRF()
+	if err != nil {
+		return "", err
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthLoginCSRFCookie,
+		Value:    tok,
+		Path:     "/oauth/login",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   s.cfg.CookieSecure,
+	})
+	return tok, nil
+}
+
+func (s *Server) handleOAuthLoginGet(w http.ResponseWriter, r *http.Request) {
+	setOAuthNoStoreHeaders(w)
+	next := safeOAuthNext(r.URL.Query().Get("next"))
+	if next == "" {
+		http.Error(w, "invalid authorization continuation target", http.StatusBadRequest)
+		return
+	}
+	csrf, err := s.ensureLoginCSRFCookie(w, r)
+	if err != nil {
+		http.Error(w, "failed to initialize sign-in form", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = oauthLoginTmpl.Execute(w, map[string]any{
+		"CSRFToken": csrf,
+		"Next":      next,
+	})
+}
+
+func (s *Server) handleOAuthLoginPost(w http.ResponseWriter, r *http.Request) {
+	setOAuthNoStoreHeaders(w)
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form submission", http.StatusBadRequest)
+		return
+	}
+	next := safeOAuthNext(r.FormValue("next"))
+	if next == "" {
+		http.Error(w, "invalid authorization continuation target", http.StatusBadRequest)
+		return
+	}
+	cookieCSRF, err := r.Cookie(oauthLoginCSRFCookie)
+	if err != nil || !constantTimeStrEqual(cookieCSRF.Value, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	email := strings.TrimSpace(r.FormValue("email"))
+	password := r.FormValue("password")
+	rawTok, sess, _, err := s.svc.Login(r.Context(), email, password)
+	if err != nil {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = oauthLoginTmpl.Execute(w, map[string]any{
+			"CSRFToken": cookieCSRF.Value,
+			"Next":      next,
+			"Email":     email,
+			"Error":     "Invalid email or password.",
+		})
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthLoginCSRFCookie,
+		Value:    "",
+		Path:     "/oauth/login",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   s.cfg.CookieSecure,
+	})
+	s.setSessionCookie(w, rawTok, sess.ExpiresAt)
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+func writeOAuthRedirectError(w http.ResponseWriter, r *http.Request, redirectURI, code, desc, state string) {
+	u, err := url.Parse(redirectURI)
+	if err != nil {
+		http.Error(w, desc, http.StatusBadRequest)
+		return
+	}
+	q := u.Query()
+	q.Set("error", code)
+	if desc != "" {
+		q.Set("error_description", desc)
+	}
+	if state != "" {
+		q.Set("state", state)
+	}
+	u.RawQuery = q.Encode()
+	http.Redirect(w, r, u.String(), http.StatusFound)
+}
+
+func (s *Server) currentHumanSession(r *http.Request) (*domain.Actor, *domain.Session) {
+	cookie, err := r.Cookie("records_session")
+	if err != nil || cookie.Value == "" {
+		return nil, nil
+	}
+	actor, sess, err := s.svc.AuthenticateSession(r.Context(), cookie.Value)
+	if err != nil || actor == nil || sess == nil || actor.Kind != domain.ActorHuman {
+		return nil, nil
+	}
+	return actor, sess
+}
+
+func (s *Server) renderConsentPage(w http.ResponseWriter, r *http.Request, actor *domain.Actor, sess *domain.Session, client *domain.OAuthClient, redirectURI, resource, state, codeChallenge, codeChallengeMethod string, reqScopes []string, errMsg string, status int) {
+	groups, _ := s.svc.ListGroups(r.Context(), actor)
+	var groupOpts []oauthGroupOption
+	for _, g := range groups {
+		if len(client.AllowedGroupIDs) > 0 && !slices.Contains(client.AllowedGroupIDs, g.ID) {
+			continue
+		}
+		groupOpts = append(groupOpts, oauthGroupOption{
+			ID:          g.ID,
+			DisplayName: g.DisplayName,
+			Checked:     len(client.AllowedGroupIDs) > 0 && slices.Contains(client.AllowedGroupIDs, g.ID),
+		})
+	}
+	var scopeOpts []oauthScopeOption
+	for _, sc := range client.Scopes {
+		checked := len(reqScopes) == 0 || slices.Contains(reqScopes, sc)
+		scopeOpts = append(scopeOpts, oauthScopeOption{
+			Name:    sc,
+			Label:   oauthScopeDescriptions[sc],
+			Checked: checked,
+		})
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_ = oauthConsentTmpl.Execute(w, map[string]any{
+		"AccountName":         actor.DisplayName,
+		"AccountEmail":        actor.Email,
+		"ClientID":            client.ID,
+		"ClientName":          client.Name,
+		"IsDynamic":           client.RegistrationSource == "dynamic",
+		"RedirectURI":         redirectURI,
+		"Resource":            resource,
+		"State":               state,
+		"CodeChallenge":       codeChallenge,
+		"CodeChallengeMethod": codeChallengeMethod,
+		"CSRFToken":           sess.CSRFToken,
+		"Scopes":              scopeOpts,
+		"AllowUncatOption":    client.AllowUncategorized,
+		"AllowUncatChecked":   client.AllowUncategorized,
+		"Groups":              groupOpts,
+		"Error":               errMsg,
+	})
+}
+
+func (s *Server) validateAuthorizeParams(r *http.Request, clientID, redirectURI, responseType, codeChallenge, codeChallengeMethod, resourceParam, scopeParam string) (*domain.OAuthClient, string, []string, string, string) {
+	client, err := s.svc.GetOAuthClient(r.Context(), clientID)
+	if err != nil || client.RevokedAt != "" {
+		return nil, "", nil, "invalid_client", "OAuth client is unknown or revoked"
+	}
+	if !slices.Contains(client.RedirectURIs, redirectURI) {
+		return nil, "", nil, "invalid_redirect_uri", "redirect_uri does not exactly match a registered URI"
+	}
+	// From here onward redirectURI is strictly verified.
+	if responseType != "code" {
+		return client, "", nil, "unsupported_response_type", "only response_type=code is supported"
+	}
+	if codeChallengeMethod != "S256" || len(codeChallenge) < 43 || len(codeChallenge) > 128 {
+		return client, "", nil, "invalid_request", "PKCE S256 code_challenge is required"
+	}
+	resource, err := service.ValidateResourceIndicator(resourceParam, s.cfg.PublicURL)
+	if err != nil {
+		return client, "", nil, "invalid_target", "requested resource indicator is not valid for this server"
+	}
+	var reqScopes []string
+	if strings.TrimSpace(scopeParam) != "" {
+		reqScopes = strings.Fields(scopeParam)
+		for _, sc := range reqScopes {
+			if sc == domain.ScopeHumanApprove || !slices.Contains(client.Scopes, sc) {
+				return client, resource, nil, "invalid_scope", fmt.Sprintf("scope %q is not allowed for this client", sc)
+			}
+		}
+	} else {
+		reqScopes = append([]string(nil), client.Scopes...)
+	}
+	return client, resource, reqScopes, "", ""
+}
+
+func (s *Server) handleOAuthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
+	setOAuthNoStoreHeaders(w)
+	q := r.URL.Query()
+	clientID := q.Get("client_id")
+	redirectURI := q.Get("redirect_uri")
+	responseType := q.Get("response_type")
+	state := q.Get("state")
+	codeChallenge := q.Get("code_challenge")
+	codeChallengeMethod := q.Get("code_challenge_method")
+	resourceParam := q.Get("resource")
+	scopeParam := q.Get("scope")
+
+	client, resource, reqScopes, errCode, errDesc := s.validateAuthorizeParams(
+		r, clientID, redirectURI, responseType, codeChallenge, codeChallengeMethod, resourceParam, scopeParam,
+	)
+	if errCode == "invalid_client" || errCode == "invalid_redirect_uri" {
+		http.Error(w, errDesc, http.StatusBadRequest)
+		return
+	}
+	if errCode != "" {
+		writeOAuthRedirectError(w, r, redirectURI, errCode, errDesc, state)
+		return
+	}
+
+	actor, sess := s.currentHumanSession(r)
+	if actor == nil || sess == nil {
+		next := "/oauth/authorize?" + r.URL.RawQuery
+		http.Redirect(w, r, "/oauth/login?next="+url.QueryEscape(next), http.StatusFound)
+		return
+	}
+	s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, reqScopes, "", http.StatusOK)
+}
+
+func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request) {
+	setOAuthNoStoreHeaders(w)
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form body", http.StatusBadRequest)
+		return
+	}
+	clientID := r.FormValue("client_id")
+	redirectURI := r.FormValue("redirect_uri")
+	responseType := r.FormValue("response_type")
+	state := r.FormValue("state")
+	codeChallenge := r.FormValue("code_challenge")
+	codeChallengeMethod := r.FormValue("code_challenge_method")
+	resourceParam := r.FormValue("resource")
+
+	client, resource, _, errCode, errDesc := s.validateAuthorizeParams(
+		r, clientID, redirectURI, responseType, codeChallenge, codeChallengeMethod, resourceParam, "",
+	)
+	if errCode == "invalid_client" || errCode == "invalid_redirect_uri" {
+		http.Error(w, errDesc, http.StatusBadRequest)
+		return
+	}
+	if errCode != "" {
+		writeOAuthRedirectError(w, r, redirectURI, errCode, errDesc, state)
+		return
+	}
+
+	actor, sess := s.currentHumanSession(r)
+	if actor == nil || sess == nil {
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	if !constantTimeStrEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	if r.FormValue("action") == "deny" {
+		writeOAuthRedirectError(w, r, redirectURI, "access_denied", "user denied authorization", state)
+		return
+	}
+
+	chosenScopes := r.Form["scope"]
+	if len(chosenScopes) == 0 {
+		s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, nil, "Select at least one scope or click Deny.", http.StatusBadRequest)
+		return
+	}
+	allowUncat := r.FormValue("allow_uncategorized") == "true"
+	groupIDs := r.Form["group_id"]
+
+	code, err := s.svc.IssueOAuthAuthorizationCode(r.Context(), actor, service.IssueOAuthAuthCodeInput{
+		ClientID:            clientID,
+		RedirectURI:         redirectURI,
+		CodeChallenge:       codeChallenge,
+		CodeChallengeMethod: codeChallengeMethod,
+		Resource:            resource,
+		PublicURL:           s.cfg.PublicURL,
+		Scopes:              chosenScopes,
+		AllowedGroupIDs:     groupIDs,
+		AllowUncategorized:  allowUncat,
+	})
+	if err != nil {
+		s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, chosenScopes, err.Error(), http.StatusBadRequest)
+		return
+	}
+	u, _ := url.Parse(redirectURI)
+	q := u.Query()
+	q.Set("code", code)
+	if state != "" {
+		q.Set("state", state)
+	}
+	u.RawQuery = q.Encode()
+	http.Redirect(w, r, u.String(), http.StatusFound)
+}
+
+func extractOAuthClientAuth(r *http.Request) (clientID, clientSecret string, usedBasic, usedPost bool, err error) {
+	if authHdr := r.Header.Get("Authorization"); strings.HasPrefix(strings.ToLower(strings.TrimSpace(authHdr)), "basic ") {
+		usedBasic = true
+		encoded := strings.TrimSpace(authHdr[6:])
+		decoded, decErr := base64.StdEncoding.DecodeString(encoded)
+		if decErr != nil {
+			return "", "", true, false, domain.UnauthorizedError("invalid_client: malformed basic auth")
+		}
+		rawID, rawSecret, ok := strings.Cut(string(decoded), ":")
+		if !ok {
+			return "", "", true, false, domain.UnauthorizedError("invalid_client: malformed basic auth credentials")
+		}
+		cid, err1 := url.QueryUnescape(rawID)
+		csec, err2 := url.QueryUnescape(rawSecret)
+		if err1 != nil || err2 != nil {
+			return "", "", true, false, domain.UnauthorizedError("invalid_client: malformed urlencoded basic credentials")
+		}
+		clientID = cid
+		clientSecret = csec
+	}
+	postID := r.PostFormValue("client_id")
+	postSecret := r.PostFormValue("client_secret")
+	if postSecret != "" {
+		usedPost = true
+		if usedBasic {
+			return "", "", true, true, domain.UnauthorizedError("invalid_client: multiple client authentication methods")
+		}
+		clientSecret = postSecret
+	}
+	if postID != "" {
+		if usedBasic && postID != clientID {
+			return "", "", true, true, domain.UnauthorizedError("invalid_client: conflicting client_id values")
+		}
+		if clientID == "" {
+			clientID = postID
+		}
+	}
+	return clientID, clientSecret, usedBasic, usedPost, nil
+}
+
+func writeOAuthError(w http.ResponseWriter, status int, errCode, errDesc string) {
+	setOAuthNoStoreHeaders(w)
+	if status == http.StatusUnauthorized && errCode == "invalid_client" {
+		w.Header().Set("WWW-Authenticate", `Basic realm="records"`)
+	}
+	writeJSON(w, status, map[string]string{
+		"error":             errCode,
+		"error_description": errDesc,
+	})
+}
+
+func mapServiceOAuthError(w http.ResponseWriter, err error) {
+	if errors.Is(err, domain.ErrUnauthorized) {
+		msg := err.Error()
+		var apiErr *domain.APIError
+		if errors.As(err, &apiErr) {
+			msg = apiErr.Message
+		}
+		writeOAuthError(w, http.StatusUnauthorized, "invalid_client", strings.TrimPrefix(msg, "invalid_client: "))
+		return
+	}
+	var apiErr *domain.APIError
+	if errors.As(err, &apiErr) {
+		code := apiErr.Code
+		switch code {
+		case "invalid_request", "invalid_client", "invalid_grant", "invalid_scope", "invalid_target", "unsupported_grant_type", "unauthorized_client":
+			writeOAuthError(w, http.StatusBadRequest, code, apiErr.Message)
+			return
+		}
+	}
+	writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
+}
+
+func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
+	setOAuthNoStoreHeaders(w)
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	if err := r.ParseForm(); err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "malformed form body")
+		return
+	}
+	clientID, clientSecret, usedBasic, usedPost, err := extractOAuthClientAuth(r)
+	if err != nil {
+		mapServiceOAuthError(w, err)
+		return
+	}
+
+	grantType := r.PostFormValue("grant_type")
+	switch grantType {
+	case "authorization_code":
+		tok, err := s.svc.ExchangeOAuthAuthorizationCode(r.Context(), service.ExchangeOAuthCodeInput{
+			Code:         r.PostFormValue("code"),
+			RedirectURI:  r.PostFormValue("redirect_uri"),
+			CodeVerifier: r.PostFormValue("code_verifier"),
+			Resource:     r.PostFormValue("resource"),
+			PublicURL:    s.cfg.PublicURL,
+			ClientID:     clientID,
+			ClientSecret: clientSecret,
+			UsedBasic:    usedBasic,
+			UsedPost:     usedPost,
+		})
+		if err != nil {
+			mapServiceOAuthError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, tok)
+	case "refresh_token":
+		tok, err := s.svc.RefreshOAuthToken(r.Context(), service.RefreshOAuthTokenInput{
+			RefreshToken: r.PostFormValue("refresh_token"),
+			Scope:        r.PostFormValue("scope"),
+			Resource:     r.PostFormValue("resource"),
+			PublicURL:    s.cfg.PublicURL,
+			ClientID:     clientID,
+			ClientSecret: clientSecret,
+			UsedBasic:    usedBasic,
+			UsedPost:     usedPost,
+		})
+		if err != nil {
+			mapServiceOAuthError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, tok)
+	default:
+		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "only authorization_code and refresh_token are supported")
+	}
+}
+
+func (s *Server) handleOAuthRevoke(w http.ResponseWriter, r *http.Request) {
+	setOAuthNoStoreHeaders(w)
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	if err := r.ParseForm(); err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "malformed form body")
+		return
+	}
+	clientID, clientSecret, usedBasic, usedPost, err := extractOAuthClientAuth(r)
+	if err != nil {
+		mapServiceOAuthError(w, err)
+		return
+	}
+	if err := s.svc.RevokeOAuthToken(r.Context(), service.RevokeOAuthTokenInput{
+		Token:        r.PostFormValue("token"),
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		UsedBasic:    usedBasic,
+		UsedPost:     usedPost,
+	}); err != nil {
+		mapServiceOAuthError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
+	setOAuthNoStoreHeaders(w)
+	if !s.dcrLimiter.allow(r.RemoteAddr, time.Now().UTC()) {
+		writeOAuthError(w, http.StatusTooManyRequests, "invalid_request", "dynamic client registration rate limit exceeded")
+		return
+	}
+	var in service.DynamicOAuthClientInput
+	if err := decodeJSONBody(r, &in, 64<<10); err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", err.Error())
+		return
+	}
+	client, secret, err := s.svc.RegisterDynamicOAuthClient(r.Context(), in)
+	if err != nil {
+		var apiErr *domain.APIError
+		if errors.As(err, &apiErr) {
+			status := http.StatusBadRequest
+			if errors.Is(err, domain.ErrConflict) {
+				status = http.StatusTooManyRequests
+			}
+			writeOAuthError(w, status, apiErr.Code, apiErr.Message)
+			return
+		}
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to register client")
+		return
+	}
+	resp := map[string]any{
+		"client_id":                  client.ID,
+		"client_name":                client.Name,
+		"redirect_uris":              client.RedirectURIs,
+		"grant_types":                client.GrantTypes,
+		"response_types":             []string{"code"},
+		"token_endpoint_auth_method": client.TokenEndpointAuthMethod,
+		"scope":                      strings.Join(client.Scopes, " "),
+		"client_id_issued_at":        time.Now().UTC().Unix(),
+	}
+	if secret != "" {
+		resp["client_secret"] = secret
+		resp["client_secret_expires_at"] = 0
+	}
+	writeJSON(w, http.StatusCreated, resp)
+}
+
+// --- Human REST management handlers ---
+
+func (s *Server) handleListOAuthClients(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	clients, err := s.svc.ListOAuthClients(r.Context(), actor)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": clients})
+}
+
+func (s *Server) handleCreateOAuthClient(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var in service.CreateOAuthClientInput
+	if err := decodeJSONBody(r, &in, 128<<10); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	client, secret, err := s.svc.CreateOAuthClient(r.Context(), actor, in)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	resp := map[string]any{"client": client}
+	if secret != "" {
+		resp["client_secret"] = secret
+	}
+	writeJSON(w, http.StatusCreated, resp)
+}
+
+func (s *Server) handleRevokeOAuthClient(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	if err := s.svc.RevokeOAuthClient(r.Context(), actor, r.PathValue("client_id")); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
+}
+
+func (s *Server) handleListOAuthGrants(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	grants, err := s.svc.ListOAuthGrants(r.Context(), actor)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": grants})
+}
+
+func (s *Server) handleRevokeOAuthGrant(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	if err := s.svc.RevokeOAuthGrant(r.Context(), actor, r.PathValue("grant_id")); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
+}
+
+// Keep json import explicitly used if refactored later.
+var _ = json.Marshal

@@ -93,6 +93,8 @@ Explicit CLI flags override environment variables:
 | `RECORDS_MAX_UPLOAD_MB` | `50` | Maximum attachment upload size (MiB) |
 | `RECORDS_COOKIE_SECURE` | `false` (`true` in `docker-compose.ghcr.yml`) | Set `Secure` attribute on session/CSRF cookies |
 | `RECORDS_LEASE_MINUTES` | `10` | AI task lease duration in minutes |
+| `RECORDS_PUBLIC_URL` | unset | Explicit public HTTPS base URL (e.g. `https://records.arran.net.au`) enabling OAuth 2.1 discovery & `/oauth/*` endpoints (never inferred from `X-Forwarded-*`) |
+| `RECORDS_OAUTH_ALLOW_DCR` | `false` | Opt-in hardened RFC 7591 Dynamic Client Registration (`/oauth/register`, rate-limited and capped; registration alone grants zero data access) |
 | `RECORDS_AGENT_TOKEN` | unset | Bearer token used by `records mcp` stdio mode |
 | `RECORDS_BOOTSTRAP_PASSWORD` | unset | Optional password input for `records bootstrap` |
 | `RECORDS_USER_PASSWORD` | unset | Optional password input for `records user create` |
@@ -128,7 +130,39 @@ records skill install --scope user --agent antigravity
 
 Supported `--scope`: `project` (default), `user`. Supported `--agent`: `common` (default), `gemini`, `antigravity`, `codex`, `claude`.
 
-### 1. Create a Constrained Agent Token
+### 1. Hosted Clients via OAuth 2.1 (Gemini Connected Apps)
+
+When `RECORDS_PUBLIC_URL` is configured (e.g. `https://records.arran.net.au` behind an HTTPS reverse proxy), Records serves standards-compliant OAuth 2.1 discovery and authorization for `/mcp` and the authenticated REST attachment fallback:
+
+- **Protected resource metadata (RFC 9728)**: `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp`
+- **Authorization server metadata (RFC 8414)**: `/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration`
+- **Endpoints**: `/oauth/authorize` (Authorization Code + mandatory PKCE `S256` with interactive sign-in & consent), `/oauth/token` (rotating refresh tokens when `offline_access` is consented), `/oauth/revoke` (RFC 7009), and opt-in `/oauth/register` (RFC 7591 only when `RECORDS_OAUTH_ALLOW_DCR=true`).
+
+All OAuth grants map to the scoped Agent actor (`IsAdmin: false`), **never** grant `human:approve`, enforce exact redirect URI matching and RFC 8707 `resource` audience checks, and preserve `human_only` / unreleased `human_first` privacy isolation.
+
+**Connecting Gemini Connected Apps (manual client registration):**
+
+1. Set `RECORDS_PUBLIC_URL=https://records.arran.net.au` and `RECORDS_COOKIE_SECURE=true` on your Records deployment and restart/upgrade the container (embedded Goose migrations apply automatically).
+2. In Gemini's custom MCP connection dialog, enter your MCP URL (`https://records.arran.net.au/mcp`), open additional OAuth settings, and click **Copy redirect URI**.
+3. Register a confidential client in Records **Settings & MCP tokens -> OAuth 2.1 Clients** (or via CLI below), pasting that exact callback URI and selecting any group/uncategorized ceiling:
+
+```bash
+records oauth client-create \
+  --data-dir ./data \
+  --email you@example.com \
+  --name "Gemini Connected App" \
+  --redirect-uri "<exact-redirect-uri-from-gemini>"
+```
+
+4. Copy the generated `client_id` and one-time `client_secret` into Gemini, then complete sign-in and consent when redirected to Records.
+5. Manage or revoke clients and active grants at any time from **Settings & MCP tokens** or via CLI (`records oauth client-list`, `client-revoke`, `grant-list`, `grant-revoke`).
+
+*Compatibility & limitations*:
+- **Dynamic Client Registration (`POST /oauth/register`)** is **off by default** (`RECORDS_OAUTH_ALLOW_DCR=false`); enable it only if a client requires URL-only automated registration. Registration never grants data access without interactive user login and consent, and is rate-limited/capped with private/reserved IP redirect rejection.
+- **Client ID Metadata Documents (CIMD)** are not currently enabled (`client_id_metadata_document_supported: false`) to avoid outbound server-side metadata fetches/SSRF until explicitly needed.
+- Hosted client UIs (Gemini Connected Apps, ChatGPT custom MCP, Muse) differ in callback formats, PKCE handling, and refresh behavior; verify live connectivity against your own deployed HTTPS instance after upgrading.
+
+### 2. Create a Constrained Manual Agent Token (CLI / Local MCP)
 
 Issue a revocable scoped Bearer token bound only to the required scopes and groups:
 
@@ -150,7 +184,7 @@ Privacy and scope boundaries are enforced identically in the shared service laye
 - Nested groups do not inherit visibility or obligations from parents or children.
 - Tokens with `--allow-uncategorized=false` cannot access private Uncategorized cases, Personal items, or private vendors/notes/rules.
 
-### 2. Streamable HTTP MCP (`/mcp`) & Gemini Client Configuration
+### 3. Streamable HTTP MCP (`/mcp`) & Gemini CLI Configuration
 
 Point an MCP-capable client (such as Gemini CLI via `~/.gemini/settings.json` or `.gemini/settings.json`) at your Records endpoint using HTTPS behind a reverse proxy or loopback HTTP, keeping the token in an environment variable rather than committed files:
 
@@ -167,7 +201,7 @@ Point an MCP-capable client (such as Gemini CLI via `~/.gemini/settings.json` or
 }
 ```
 
-### 3. Stdio MCP (`records mcp`)
+### 4. Stdio MCP (`records mcp`)
 
 ```bash
 RECORDS_AGENT_TOKEN="<agent_token>" records mcp --data-dir ./data
@@ -175,7 +209,7 @@ RECORDS_AGENT_TOKEN="<agent_token>" records mcp --data-dir ./data
 
 Stdio MCP writes strictly MCP protocol messages to `stdout`.
 
-### 4. Attachment Formats & >5 MiB Fallback
+### 5. Attachment Formats & >5 MiB Fallback
 
 - **Supported attachments**: JPEG, PNG, WebP, HEIC/HEIF photos, PDF, plain text / HTML / Markdown, and `.eml` emails (original evidence bytes are stored verbatim).
 - **MCP 5 MiB bound**: `records_read_attachment` inline reads are capped at **5 MiB**. For larger phone photographs or multi-page PDFs (up to `RECORDS_MAX_UPLOAD_MB`, default **50 MiB**), either read an attached smaller `preview` via MCP or fetch the exact original bytes over authenticated REST with the same Bearer token:

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/arran4/records/cmd"
@@ -21,6 +22,8 @@ type Serve struct {
 	Flags         *flag.FlagSet
 	dataDir       string
 	listen        string
+	publicURL     string
+	oauthAllowDCR bool
 	SubCommands   map[string]func() Cmd
 	CommandAction func(c *Serve) error
 }
@@ -99,6 +102,28 @@ func (c *Serve) Execute(args []string) (err error) {
 					}
 				}
 				c.listen = value
+
+			case "publicURL", "public-url":
+				if !hasValue {
+					if i+1 < len(args) {
+						value = args[i+1]
+						i++
+					} else {
+						return c.usageError(cmd.UsageMissingFlagValue, name, nil, "flag %s requires a value", name)
+					}
+				}
+				c.publicURL = value
+
+			case "oauthAllowDCR", "oauth-allow-dcr":
+				if hasValue {
+					b, err := strconv.ParseBool(value)
+					if err != nil {
+						return c.usageError(cmd.UsageInvalidValue, name, err, "invalid boolean value for flag %s: %s", name, value)
+					}
+					c.oauthAllowDCR = b
+				} else {
+					c.oauthAllowDCR = true
+				}
 			default:
 				return c.usageError(cmd.UsageUnknownFlag, name, nil, "unknown flag: --%s", name)
 			}
@@ -170,11 +195,15 @@ func (c *RootCmd) NewServe() *Serve {
 	set.StringVar(&v.dataDir, "data-dir", "", "Persistent data directory")
 
 	set.StringVar(&v.listen, "listen", "", "HTTP listen address (default from RECORDS_LISTEN or :8080)")
+
+	set.StringVar(&v.publicURL, "public-url", "", "Explicit public HTTPS base URL for OAuth 2.1 discovery (or RECORDS_PUBLIC_URL)")
+
+	set.BoolVar(&v.oauthAllowDCR, "oauth-allow-dcr", false, "Enable opt-in RFC 7591 dynamic client registration (or RECORDS_OAUTH_ALLOW_DCR)")
 	set.Usage = v.Usage
 
 	v.CommandAction = func(c *Serve) error {
 
-		err := cli.Serve(c.dataDir, c.listen)
+		err := cli.Serve(c.dataDir, c.listen, c.publicURL, c.oauthAllowDCR)
 		if err != nil {
 			var exitCode *cmd.ErrExitCode
 			if errors.As(err, &exitCode) {

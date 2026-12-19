@@ -16,8 +16,12 @@ import (
 
 // Config holds runtime service options.
 type Config struct {
-	LeaseDuration time.Duration
-	SessionTTL    time.Duration
+	LeaseDuration    time.Duration
+	SessionTTL       time.Duration
+	OAuthAccessTTL   time.Duration
+	OAuthRefreshTTL  time.Duration
+	OAuthAuthCodeTTL time.Duration
+	Now              func() time.Time
 }
 
 // Service implements the shared transactional application layer for UI, REST, MCP, and CLI.
@@ -36,6 +40,18 @@ func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Se
 	}
 	if cfg.SessionTTL <= 0 {
 		cfg.SessionTTL = 14 * 24 * time.Hour
+	}
+	if cfg.OAuthAccessTTL <= 0 {
+		cfg.OAuthAccessTTL = time.Hour
+	}
+	if cfg.OAuthRefreshTTL <= 0 {
+		cfg.OAuthRefreshTTL = 30 * 24 * time.Hour
+	}
+	if cfg.OAuthAuthCodeTTL <= 0 {
+		cfg.OAuthAuthCodeTTL = 5 * time.Minute
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
 	}
 	q := sqlc.New(db)
 	instID, err := q.GetInstanceID(ctx)
@@ -59,6 +75,13 @@ func (s *Service) InstanceID() string {
 // Blobs returns the underlying blob store.
 func (s *Service) Blobs() *storage.Store {
 	return s.blobs
+}
+
+func (s *Service) now() time.Time {
+	if s.cfg.Now != nil {
+		return s.cfg.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func nowUTC() string {

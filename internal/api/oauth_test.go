@@ -1,0 +1,1000 @@
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/arran4/records/internal/api"
+	"github.com/arran4/records/internal/db"
+	"github.com/arran4/records/internal/domain"
+	mcpserver "github.com/arran4/records/internal/mcp"
+	"github.com/arran4/records/internal/service"
+	"github.com/arran4/records/internal/storage"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type oauthTestEnv struct {
+	t         *testing.T
+	svc       *service.Service
+	srv       *httptest.Server
+	publicURL string
+	nowMu     sync.Mutex
+	now       time.Time
+	admin     *domain.Account
+	human     *domain.Actor
+	groupA    *domain.Group
+	groupB    *domain.Group
+	manualTok string
+}
+
+func newOAuthTestEnv(t *testing.T, publicURL string, allowDCR bool) *oauthTestEnv {
+	t.Helper()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	sqlDB, err := db.Open(ctx, filepath.Join(tmp, "records.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	blobs, err := storage.New(filepath.Join(tmp, "blobs"), 64<<20)
+	if err != nil {
+		t.Fatalf("open blobs: %v", err)
+	}
+
+	env := &oauthTestEnv{
+		t:   t,
+		now: time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC),
+	}
+	svc, err := service.New(ctx, sqlDB, blobs, service.Config{
+		OAuthAccessTTL:   time.Hour,
+		OAuthRefreshTTL:  24 * time.Hour,
+		OAuthAuthCodeTTL: 5 * time.Minute,
+		Now: func() time.Time {
+			env.nowMu.Lock()
+			defer env.nowMu.Unlock()
+			return env.now
+		},
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	env.svc = svc
+
+	acc, err := svc.Bootstrap(ctx, service.BootstrapInput{
+		Email:       "owner@example.test",
+		DisplayName: "Owner",
+		Password:    "correct-horse-battery",
+	})
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	env.admin = acc
+	env.human = &domain.Actor{
+		Kind:               domain.ActorHuman,
+		AccountID:          acc.ID,
+		DisplayName:        acc.DisplayName,
+		Email:              acc.Email,
+		SelfContactID:      acc.SelfContactID,
+		AllowUncategorized: true,
+		IsAdmin:            true,
+	}
+	nameA, nameB := "Household", "Work"
+	gA, err := svc.CreateGroup(ctx, env.human, service.CreateGroupInput{Name: &nameA, DefaultCurrency: "AUD"})
+	if err != nil {
+		t.Fatalf("create group A: %v", err)
+	}
+	gB, err := svc.CreateGroup(ctx, env.human, service.CreateGroupInput{Name: &nameB, DefaultCurrency: "AUD"})
+	if err != nil {
+		t.Fatalf("create group B: %v", err)
+	}
+	env.groupA = gA
+	env.groupB = gB
+
+	manualRaw, _, err := svc.CreateAgentToken(ctx, env.human, service.CreateAgentTokenInput{
+		Name: "manual-cli",
+	})
+	if err != nil {
+		t.Fatalf("create manual token: %v", err)
+	}
+	env.manualTok = manualRaw
+
+	// Capture server after httptest gives us a loopback URL if publicURL == "SELF".
+	var handler http.Handler
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	resolvedPublic := publicURL
+	if publicURL == "SELF" {
+		resolvedPublic = srv.URL
+	}
+	apiSrv := api.NewServer(svc, api.ServerConfig{
+		MaxUploadBytes: 64 << 20,
+		CookieSecure:   false,
+		PublicURL:      resolvedPublic,
+		OAuthAllowDCR:  allowDCR,
+		MCPHandler:     mcpserver.NewHTTPHandler(svc),
+	})
+	handler = apiSrv
+	env.srv = srv
+	env.publicURL = resolvedPublic
+	return env
+}
+
+func (e *oauthTestEnv) advance(d time.Duration) {
+	e.nowMu.Lock()
+	defer e.nowMu.Unlock()
+	e.now = e.now.Add(d)
+}
+
+func makePKCE(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func noRedirectClient(jar http.CookieJar) *http.Client {
+	return &http.Client{
+		Jar: jar,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func extractHiddenInput(t *testing.T, htmlBody, name string) string {
+	t.Helper()
+	marker := fmt.Sprintf(`name="%s" value="`, name)
+	idx := strings.Index(htmlBody, marker)
+	if idx < 0 {
+		t.Fatalf("hidden input %q not found in HTML:\n%s", name, htmlBody)
+	}
+	rest := htmlBody[idx+len(marker):]
+	end := strings.IndexByte(rest, '"')
+	if end < 0 {
+		t.Fatalf("unterminated hidden input %q", name)
+	}
+	return rest[:end]
+}
+
+func (e *oauthTestEnv) runLoginAndAuthorize(t *testing.T, clientID, redirectURI, verifier, state, scope, resource string, approve bool, groupIDs []string, allowUncat bool) (code string, returnedState string, redirectErr string, jar http.CookieJar) {
+	t.Helper()
+	jar, _ = cookiejar.New(nil)
+	hc := noRedirectClient(jar)
+
+	q := url.Values{}
+	q.Set("response_type", "code")
+	q.Set("client_id", clientID)
+	q.Set("redirect_uri", redirectURI)
+	q.Set("state", state)
+	q.Set("code_challenge", makePKCE(verifier))
+	q.Set("code_challenge_method", "S256")
+	if scope != "" {
+		q.Set("scope", scope)
+	}
+	if resource != "" {
+		q.Set("resource", resource)
+	}
+	authURL := e.srv.URL + "/oauth/authorize?" + q.Encode()
+	resp, err := hc.Get(authURL)
+	if err != nil {
+		t.Fatalf("GET authorize: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("expected 302 to login, got %d", resp.StatusCode)
+	}
+	loginURL := e.srv.URL + resp.Header.Get("Location")
+	if !strings.HasPrefix(resp.Header.Get("Location"), "/oauth/login?next=") {
+		t.Fatalf("unexpected login redirect: %s", resp.Header.Get("Location"))
+	}
+
+	// Fetch login form and extract double-submit CSRF token.
+	resp, err = hc.Get(loginURL)
+	if err != nil {
+		t.Fatalf("GET login: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	loginCSRF := extractHiddenInput(t, string(body), "csrf_token")
+	nextVal := extractHiddenInput(t, string(body), "next")
+	// Unescape HTML entity &#43; / &amp; if any.
+	nextVal = strings.ReplaceAll(nextVal, "&amp;", "&")
+
+	// Wrong password fails 401.
+	badForm := url.Values{"csrf_token": {loginCSRF}, "next": {nextVal}, "email": {"owner@example.test"}, "password": {"wrong-pass"}}
+	resp, err = hc.PostForm(e.srv.URL+"/oauth/login", badForm)
+	if err != nil {
+		t.Fatalf("POST bad login: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong password, got %d", resp.StatusCode)
+	}
+
+	// Valid login succeeds 303 back to authorize.
+	okForm := url.Values{"csrf_token": {loginCSRF}, "next": {nextVal}, "email": {"owner@example.test"}, "password": {"correct-horse-battery"}}
+	resp, err = hc.PostForm(e.srv.URL+"/oauth/login", okForm)
+	if err != nil {
+		t.Fatalf("POST login: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("expected 303 from login, got %d", resp.StatusCode)
+	}
+
+	// Fetch consent page.
+	resp, err = hc.Get(e.srv.URL + resp.Header.Get("Location"))
+	if err != nil {
+		t.Fatalf("GET consent: %v", err)
+	}
+	consentBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	consentHTML := string(consentBytes)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 consent page, got %d: %s", resp.StatusCode, consentHTML)
+	}
+	if strings.Contains(consentHTML, `value="human:approve"`) {
+		t.Fatalf("consent page must never expose human:approve checkbox")
+	}
+	csrf := extractHiddenInput(t, consentHTML, "csrf_token")
+
+	// Invalid CSRF on POST /oauth/authorize must fail 403.
+	badCSRF := url.Values{
+		"csrf_token":            {"forged-csrf"},
+		"client_id":             {clientID},
+		"redirect_uri":          {redirectURI},
+		"response_type":         {"code"},
+		"state":                 {state},
+		"code_challenge":        {makePKCE(verifier)},
+		"code_challenge_method": {"S256"},
+		"resource":              {resource},
+		"action":                {"approve"},
+		"scope":                 strings.Fields(scope),
+	}
+	resp, err = hc.PostForm(e.srv.URL+"/oauth/authorize", badCSRF)
+	if err != nil {
+		t.Fatalf("POST bad csrf consent: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for forged CSRF, got %d", resp.StatusCode)
+	}
+
+	// Submit real consent decision.
+	form := url.Values{
+		"csrf_token":            {csrf},
+		"client_id":             {clientID},
+		"redirect_uri":          {redirectURI},
+		"response_type":         {"code"},
+		"state":                 {state},
+		"code_challenge":        {makePKCE(verifier)},
+		"code_challenge_method": {"S256"},
+		"resource":              {resource},
+	}
+	if approve {
+		form.Set("action", "approve")
+	} else {
+		form.Set("action", "deny")
+	}
+	for _, sc := range strings.Fields(scope) {
+		form.Add("scope", sc)
+	}
+	if scope == "" {
+		form.Add("scope", domain.ScopeContextRead)
+	}
+	if allowUncat {
+		form.Set("allow_uncategorized", "true")
+	}
+	for _, gid := range groupIDs {
+		form.Add("group_id", gid)
+	}
+	resp, err = hc.PostForm(e.srv.URL+"/oauth/authorize", form)
+	if err != nil {
+		t.Fatalf("POST consent: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("expected 302 callback redirect, got %d", resp.StatusCode)
+	}
+	loc, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil {
+		t.Fatalf("parse redirect location: %v", err)
+	}
+	return loc.Query().Get("code"), loc.Query().Get("state"), loc.Query().Get("error"), jar
+}
+
+func postTokenForm(t *testing.T, serverURL string, form url.Values, basicID, basicSecret string) (int, map[string]any, http.Header) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, serverURL+"/oauth/token", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if basicID != "" || basicSecret != "" {
+		req.SetBasicAuth(url.QueryEscape(basicID), url.QueryEscape(basicSecret))
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /oauth/token: %v", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	return resp.StatusCode, out, resp.Header
+}
+
+type staticBearerRT struct {
+	token string
+	base  http.RoundTripper
+}
+
+func (b *staticBearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	c := r.Clone(r.Context())
+	c.Header.Set("Authorization", "Bearer "+b.token)
+	return b.base.RoundTrip(c)
+}
+
+func TestOAuthDisabledWhenPublicURLUnset(t *testing.T) {
+	env := newOAuthTestEnv(t, "", false)
+
+	resp, err := http.Get(env.srv.URL + "/.well-known/oauth-protected-resource")
+	if err != nil {
+		t.Fatalf("GET prm: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 when OAuth disabled, got %d", resp.StatusCode)
+	}
+
+	resp, err = http.Get(env.srv.URL + "/api/v1/auth/status")
+	if err != nil {
+		t.Fatalf("GET auth status: %v", err)
+	}
+	var st struct {
+		OAuth struct {
+			Enabled bool `json:"enabled"`
+		} `json:"oauth"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&st)
+	_ = resp.Body.Close()
+	if st.OAuth.Enabled {
+		t.Fatalf("expected oauth.enabled=false when PublicURL is empty")
+	}
+
+	// Unauthenticated /mcp still rejects with 401 and manual Bearer token still works.
+	req, _ := http.NewRequest(http.MethodPost, env.srv.URL+"/mcp", strings.NewReader("{}"))
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /mcp unauth: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", resp.StatusCode)
+	}
+	if resp.Header.Get("WWW-Authenticate") != "" {
+		t.Fatalf("unexpected WWW-Authenticate when PublicURL unset: %s", resp.Header.Get("WWW-Authenticate"))
+	}
+}
+
+func TestOAuthDiscoveryAndSpoofedHeaderProtection(t *testing.T) {
+	env := newOAuthTestEnv(t, "https://records.arran.net.au", false)
+
+	// Unauthenticated /mcp returns 401 + RFC 9728 WWW-Authenticate pointing strictly to configured PublicURL.
+	req, _ := http.NewRequest(http.MethodPost, env.srv.URL+"/mcp", strings.NewReader("{}"))
+	req.Host = "evil.example"
+	req.Header.Set("X-Forwarded-Host", "evil.example")
+	req.Header.Set("X-Forwarded-Proto", "http")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /mcp: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", resp.StatusCode)
+	}
+	wantChal := `Bearer resource_metadata="https://records.arran.net.au/.well-known/oauth-protected-resource/mcp"`
+	if got := resp.Header.Get("WWW-Authenticate"); got != wantChal {
+		t.Fatalf("WWW-Authenticate = %q, want %q", got, wantChal)
+	}
+
+	for _, p := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+		req, _ = http.NewRequest(http.MethodGet, env.srv.URL+p, nil)
+		req.Header.Set("X-Forwarded-Host", "evil.example")
+		resp, err = http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", p, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d", p, resp.StatusCode)
+		}
+		if resp.Header.Get("Access-Control-Allow-Origin") != "*" {
+			t.Fatalf("missing CORS header on %s", p)
+		}
+		var prm map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&prm)
+		_ = resp.Body.Close()
+		if prm["resource"] != "https://records.arran.net.au/mcp" {
+			t.Fatalf("unexpected PRM resource: %v", prm["resource"])
+		}
+	}
+
+	for _, p := range []string{"/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"} {
+		resp, err = http.Get(env.srv.URL + p)
+		if err != nil {
+			t.Fatalf("GET %s: %v", p, err)
+		}
+		var meta map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&meta)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d", p, resp.StatusCode)
+		}
+		if meta["issuer"] != "https://records.arran.net.au" {
+			t.Fatalf("issuer = %v", meta["issuer"])
+		}
+		if _, hasReg := meta["registration_endpoint"]; hasReg {
+			t.Fatalf("registration_endpoint must be omitted when DCR disabled")
+		}
+		if meta["client_id_metadata_document_supported"] != false {
+			t.Fatalf("expected client_id_metadata_document_supported=false")
+		}
+	}
+
+	// Open redirect attempt on /oauth/login rejected.
+	resp, err = http.Get(env.srv.URL + "/oauth/login?next=https://evil.example/steal")
+	if err != nil {
+		t.Fatalf("GET open redirect login: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for open redirect next, got %d", resp.StatusCode)
+	}
+}
+
+func TestOAuthAuthorizationCodePKCEAndSecurityGuards(t *testing.T) {
+	env := newOAuthTestEnv(t, "SELF", false)
+	geminiCallback := "https://oauth-redirect.googleusercontent.com/r/records-synthetic-id"
+
+	// Reject human:approve during manual registration.
+	if _, _, err := env.svc.CreateOAuthClient(context.Background(), env.human, service.CreateOAuthClientInput{
+		Name:         "Bad",
+		RedirectURIs: []string{geminiCallback},
+		Scopes:       []string{domain.ScopeHumanApprove},
+	}); err == nil {
+		t.Fatalf("expected error registering client with human:approve")
+	}
+
+	// Register confidential client matching Gemini's exact callback URI.
+	client, secret, err := env.svc.CreateOAuthClient(context.Background(), env.human, service.CreateOAuthClientInput{
+		Name:                    "Gemini Connected App",
+		RedirectURIs:            []string{geminiCallback},
+		TokenEndpointAuthMethod: "client_secret_basic",
+	})
+	if err != nil {
+		t.Fatalf("create oauth client: %v", err)
+	}
+	if secret == "" {
+		t.Fatalf("expected client secret for confidential client")
+	}
+
+	// Unregistered redirect URI must return 400 directly without redirecting.
+	hc := noRedirectClient(nil)
+	resp, err := hc.Get(env.srv.URL + "/oauth/authorize?response_type=code&client_id=" + url.QueryEscape(client.ID) + "&redirect_uri=https://evil.example/cb&code_challenge=" + makePKCE("a-very-long-valid-pkce-verifier-string-1234567890") + "&code_challenge_method=S256")
+	if err != nil {
+		t.Fatalf("GET bad redirect: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || resp.Header.Get("Location") != "" {
+		t.Fatalf("expected direct 400 without redirect, got status=%d loc=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// Missing / plain PKCE rejected via redirect to registered URI.
+	resp, err = hc.Get(env.srv.URL + "/oauth/authorize?response_type=code&client_id=" + url.QueryEscape(client.ID) + "&redirect_uri=" + url.QueryEscape(geminiCallback) + "&code_challenge=plainchallenge12345678901234567890123456789012&code_challenge_method=plain&state=s1")
+	if err != nil {
+		t.Fatalf("GET plain pkce: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || !strings.Contains(resp.Header.Get("Location"), "error=invalid_request") {
+		t.Fatalf("expected invalid_request redirect for plain PKCE, got %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// Foreign resource parameter rejected.
+	resp, err = hc.Get(env.srv.URL + "/oauth/authorize?response_type=code&client_id=" + url.QueryEscape(client.ID) + "&redirect_uri=" + url.QueryEscape(geminiCallback) + "&code_challenge=" + makePKCE("a-very-long-valid-pkce-verifier-string-1234567890") + "&code_challenge_method=S256&resource=https://other.example/mcp&state=s2")
+	if err != nil {
+		t.Fatalf("GET foreign resource: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || !strings.Contains(resp.Header.Get("Location"), "error=invalid_target") {
+		t.Fatalf("expected invalid_target redirect, got %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// Deny flow redirects with access_denied.
+	verifier := "pkce-verifier-synthetic-value-0123456789abcdef-xyz"
+	scope := strings.Join([]string{domain.ScopeContextRead, domain.ScopeCasesRead, domain.ScopeTasksClaim, domain.ScopeProposalsWrite, domain.ScopeAttachmentsRead, domain.ScopeOfflineAccess}, " ")
+	_, st, rErr, _ := env.runLoginAndAuthorize(t, client.ID, geminiCallback, verifier, "deny-state", scope, env.publicURL+"/mcp", false, nil, false)
+	if rErr != "access_denied" || st != "deny-state" {
+		t.Fatalf("expected access_denied + deny-state, got err=%q state=%q", rErr, st)
+	}
+
+	// Happy path authorization code + exchange with wrong secret / wrong verifier rejected first.
+	code, st, rErr, _ := env.runLoginAndAuthorize(t, client.ID, geminiCallback, verifier, "ok-state", scope, env.publicURL+"/mcp", true, []string{env.groupA.ID}, false)
+	if rErr != "" || code == "" || st != "ok-state" {
+		t.Fatalf("authorize failed: code=%q state=%q err=%q", code, st, rErr)
+	}
+
+	exForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {geminiCallback},
+		"code_verifier": {verifier},
+		"resource":      {env.publicURL + "/mcp"},
+	}
+
+	// Wrong secret -> 401 invalid_client.
+	status, body, hdr := postTokenForm(t, env.srv.URL, exForm, client.ID, "wrong-secret")
+	if status != http.StatusUnauthorized || body["error"] != "invalid_client" || hdr.Get("WWW-Authenticate") == "" {
+		t.Fatalf("expected 401 invalid_client, got %d %v", status, body)
+	}
+
+	// Wrong PKCE verifier -> 400 invalid_grant.
+	badPKCEForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {geminiCallback},
+		"code_verifier": {"wrong-pkce-verifier-value-0123456789abcdef-123456"},
+	}
+	status, body, _ = postTokenForm(t, env.srv.URL, badPKCEForm, client.ID, secret)
+	if status != http.StatusBadRequest || body["error"] != "invalid_grant" {
+		t.Fatalf("expected 400 invalid_grant for bad verifier, got %d %v", status, body)
+	}
+
+	// Valid exchange via client_secret_basic.
+	status, tokResp, _ := postTokenForm(t, env.srv.URL, exForm, client.ID, secret)
+	if status != http.StatusOK {
+		t.Fatalf("token exchange failed: %d %v", status, tokResp)
+	}
+	accessTok1 := tokResp["access_token"].(string)
+	refreshTok1 := tokResp["refresh_token"].(string)
+	if !strings.HasPrefix(accessTok1, "rec_oat_") || !strings.HasPrefix(refreshTok1, "rec_ort_") {
+		t.Fatalf("unexpected token prefixes: %v", tokResp)
+	}
+
+	// Verify access token works, then test auth code replay revokes the grant!
+	req, _ := http.NewRequest(http.MethodGet, env.srv.URL+"/api/v1/context", nil)
+	req.Header.Set("Authorization", "Bearer "+accessTok1)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET context with accessTok1: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 context with accessTok1, got %d", resp.StatusCode)
+	}
+
+	status, body, _ = postTokenForm(t, env.srv.URL, exForm, client.ID, secret)
+	if status != http.StatusBadRequest || body["error"] != "invalid_grant" {
+		t.Fatalf("expected invalid_grant on auth code replay, got %d %v", status, body)
+	}
+	// Grant revoked by code replay -> accessTok1 now rejected 401.
+	req, _ = http.NewRequest(http.MethodGet, env.srv.URL+"/api/v1/context", nil)
+	req.Header.Set("Authorization", "Bearer "+accessTok1)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET context after replay revocation: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after auth code replay revocation, got %d", resp.StatusCode)
+	}
+
+	// Second flow via client_secret_post + refresh rotation + reuse detection + expiry.
+	postClient, postSecret, err := env.svc.CreateOAuthClient(context.Background(), env.human, service.CreateOAuthClientInput{
+		Name:                    "Post Client",
+		RedirectURIs:            []string{geminiCallback},
+		TokenEndpointAuthMethod: "client_secret_post",
+	})
+	if err != nil {
+		t.Fatalf("create post client: %v", err)
+	}
+	code2, _, rErr, _ := env.runLoginAndAuthorize(t, postClient.ID, geminiCallback, verifier, "s2", scope, env.publicURL+"/mcp", true, []string{env.groupA.ID}, false)
+	if rErr != "" || code2 == "" {
+		t.Fatalf("authorize 2 failed: %q", rErr)
+	}
+	postForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code2},
+		"redirect_uri":  {geminiCallback},
+		"code_verifier": {verifier},
+		"client_id":     {postClient.ID},
+		"client_secret": {postSecret},
+	}
+	status, tok2, _ := postTokenForm(t, env.srv.URL, postForm, "", "")
+	if status != http.StatusOK {
+		t.Fatalf("post auth exchange failed: %d %v", status, tok2)
+	}
+	at2 := tok2["access_token"].(string)
+	rt2 := tok2["refresh_token"].(string)
+
+	// Advance clock past access TTL (1h): access token expired, refresh still valid.
+	env.advance(65 * time.Minute)
+	req, _ = http.NewRequest(http.MethodGet, env.srv.URL+"/api/v1/context", nil)
+	req.Header.Set("Authorization", "Bearer "+at2)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET expired context: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for expired access token, got %d", resp.StatusCode)
+	}
+
+	// Refresh succeeds and rotates refresh token.
+	refForm := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {rt2},
+		"client_id":     {postClient.ID},
+		"client_secret": {postSecret},
+	}
+	status, tok3, _ := postTokenForm(t, env.srv.URL, refForm, "", "")
+	if status != http.StatusOK {
+		t.Fatalf("refresh failed: %d %v", status, tok3)
+	}
+	at3 := tok3["access_token"].(string)
+	rt3 := tok3["refresh_token"].(string)
+	if rt3 == rt2 {
+		t.Fatalf("expected rotated refresh token")
+	}
+
+	// Reusing rotated rt2 triggers reuse detection and revokes at3 + grant.
+	status, body, _ = postTokenForm(t, env.srv.URL, refForm, "", "")
+	if status != http.StatusBadRequest || body["error"] != "invalid_grant" {
+		t.Fatalf("expected invalid_grant on refresh reuse, got %d %v", status, body)
+	}
+	req, _ = http.NewRequest(http.MethodGet, env.srv.URL+"/api/v1/context", nil)
+	req.Header.Set("Authorization", "Bearer "+at3)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET context after refresh reuse: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after refresh reuse revocation, got %d", resp.StatusCode)
+	}
+
+	// Public client (auth method "none") + RFC 7009 revocation.
+	pubClient, pubSecret, err := env.svc.CreateOAuthClient(context.Background(), env.human, service.CreateOAuthClientInput{
+		Name:                    "Public Client",
+		RedirectURIs:            []string{"http://127.0.0.1:43210/callback"},
+		TokenEndpointAuthMethod: "none",
+	})
+	if err != nil || pubSecret != "" {
+		t.Fatalf("create public client failed: err=%v secret=%q", err, pubSecret)
+	}
+	code3, _, _, _ := env.runLoginAndAuthorize(t, pubClient.ID, "http://127.0.0.1:43210/callback", verifier, "pub", scope, env.publicURL+"/mcp", true, nil, true)
+	status, pubTok, _ := postTokenForm(t, env.srv.URL, url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code3},
+		"redirect_uri":  {"http://127.0.0.1:43210/callback"},
+		"code_verifier": {verifier},
+		"client_id":     {pubClient.ID},
+	}, "", "")
+	if status != http.StatusOK {
+		t.Fatalf("public exchange failed: %d %v", status, pubTok)
+	}
+	pubAT := pubTok["access_token"].(string)
+	revForm := url.Values{"token": {pubAT}, "client_id": {pubClient.ID}}
+	revReq, _ := http.NewRequest(http.MethodPost, env.srv.URL+"/oauth/revoke", strings.NewReader(revForm.Encode()))
+	revReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err = http.DefaultClient.Do(revReq)
+	if err != nil {
+		t.Fatalf("POST /oauth/revoke: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on revoke, got %d", resp.StatusCode)
+	}
+	req, _ = http.NewRequest(http.MethodGet, env.srv.URL+"/api/v1/context", nil)
+	req.Header.Set("Authorization", "Bearer "+pubAT)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET context after revoke: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after /oauth/revoke, got %d", resp.StatusCode)
+	}
+}
+
+func TestOAuthMCPEndToEndPrivacyAndManualTokenCoexistence(t *testing.T) {
+	env := newOAuthTestEnv(t, "SELF", false)
+	ctx := context.Background()
+
+	// Seed cases: groupA normal (with >5 MiB attachment), groupA human_only, groupA unreleased human_first, groupB normal, uncategorized normal.
+	bigBytes := bytes.Repeat([]byte("A"), (5<<20)+1024)
+	cNormA, err := env.svc.CaptureCases(ctx, env.human, service.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: env.groupA.ID},
+		ProcessingMode: domain.ModeNormal,
+		CaptureNote:    "Bunnings receipt in Household",
+		Files: []service.CaptureFileInput{
+			{Filename: "big-photo.bin", DeclaredMime: "application/octet-stream", Reader: bytes.NewReader(bigBytes), Source: "upload"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("capture groupA normal: %v", err)
+	}
+	cHumanOnlyA, _ := env.svc.CaptureCases(ctx, env.human, service.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: env.groupA.ID},
+		ProcessingMode: domain.ModeHumanOnly,
+		CaptureNote:    "Private medical",
+	})
+	cHumanFirstA, _ := env.svc.CaptureCases(ctx, env.human, service.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: env.groupA.ID},
+		ProcessingMode: domain.ModeHumanFirst,
+		CaptureNote:    "Hold before AI",
+	})
+	cGroupB, _ := env.svc.CaptureCases(ctx, env.human, service.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: env.groupB.ID},
+		ProcessingMode: domain.ModeNormal,
+		CaptureNote:    "Work expense",
+	})
+	cUncat, _ := env.svc.CaptureCases(ctx, env.human, service.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeNormal,
+		CaptureNote:    "Private uncategorized",
+	})
+
+	cb := "https://oauth-redirect.googleusercontent.com/r/records-e2e"
+	client, secret, err := env.svc.CreateOAuthClient(ctx, env.human, service.CreateOAuthClientInput{
+		Name:               "Gemini E2E",
+		RedirectURIs:       []string{cb},
+		AllowedGroupIDs:    []string{env.groupA.ID},
+		AllowUncategorized: boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("create oauth client: %v", err)
+	}
+	verifier := "e2e-pkce-verifier-string-abcdefghijklmnopqrstuvwxyz"
+	scope := strings.Join([]string{domain.ScopeContextRead, domain.ScopeCasesRead, domain.ScopeAttachmentsRead, domain.ScopeTasksClaim, domain.ScopeProposalsWrite}, " ")
+	code, _, rErr, _ := env.runLoginAndAuthorize(t, client.ID, cb, verifier, "e2e", scope, env.publicURL+"/mcp", true, []string{env.groupA.ID}, false)
+	if rErr != "" || code == "" {
+		t.Fatalf("authorize e2e failed: %q", rErr)
+	}
+	status, tokResp, _ := postTokenForm(t, env.srv.URL, url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {cb},
+		"code_verifier": {verifier},
+		"resource":      {env.publicURL + "/mcp"},
+	}, client.ID, secret)
+	if status != http.StatusOK {
+		t.Fatalf("token exchange e2e failed: %d %v", status, tokResp)
+	}
+	oauthAT := tokResp["access_token"].(string)
+
+	// Connect real MCP Streamable HTTP client with OAuth access token.
+	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "gemini-sim", Version: "1.0.0"}, nil)
+	sess, err := mcpClient.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   env.srv.URL + "/mcp",
+		HTTPClient: &http.Client{Transport: &staticBearerRT{token: oauthAT, base: http.DefaultTransport}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("mcp connect with OAuth token: %v", err)
+	}
+	defer sess.Close()
+
+	tools, err := sess.ListTools(ctx, nil)
+	if err != nil || len(tools.Tools) == 0 {
+		t.Fatalf("list tools failed: %v", err)
+	}
+
+	// Queue contains ONLY cNormA (not human_only, not unreleased human_first, not groupB, not uncat).
+	qRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "records_list_ai_tasks", Arguments: map[string]any{}})
+	if err != nil || qRes.IsError {
+		t.Fatalf("list tasks failed: err=%v res=%+v", err, qRes)
+	}
+	var qPayload struct {
+		Items []struct {
+			Task struct {
+				ID             string `json:"id"`
+				CaseID         string `json:"case_id"`
+				BaseRevisionID string `json:"base_revision_id"`
+			} `json:"task"`
+		} `json:"items"`
+	}
+	_ = json.Unmarshal([]byte(qRes.Content[0].(*mcp.TextContent).Text), &qPayload)
+	if len(qPayload.Items) != 1 || qPayload.Items[0].Task.CaseID != cNormA[0].ID {
+		t.Fatalf("expected strictly 1 visible task (%s), got %+v", cNormA[0].ID, qPayload.Items)
+	}
+
+	// Direct retrieval of protected / out-of-scope cases must fail.
+	for _, hiddenID := range []string{cHumanOnlyA[0].ID, cHumanFirstA[0].ID, cGroupB[0].ID, cUncat[0].ID} {
+		gr, gErr := sess.CallTool(ctx, &mcp.CallToolParams{Name: "records_get_case", Arguments: map[string]any{"case_id": hiddenID}})
+		if gErr == nil && !gr.IsError {
+			t.Fatalf("OAuth agent must not access hidden case %s", hiddenID)
+		}
+	}
+
+	// Claim task + submit proposal.
+	task := qPayload.Items[0].Task
+	clRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "records_claim_ai_task", Arguments: map[string]any{
+		"task_id":          task.ID,
+		"base_revision_id": task.BaseRevisionID,
+	}})
+	if err != nil || clRes.IsError {
+		t.Fatalf("claim failed: err=%v res=%+v", err, clRes)
+	}
+	var clPayload struct {
+		Task struct {
+			LeaseID string `json:"lease_id"`
+		} `json:"task"`
+		Case struct {
+			RevisionID string `json:"revision_id"`
+		} `json:"case"`
+	}
+	_ = json.Unmarshal([]byte(clRes.Content[0].(*mcp.TextContent).Text), &clPayload)
+
+	subRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "records_submit_proposal", Arguments: map[string]any{
+		"case_id":          cNormA[0].ID,
+		"base_revision_id": clPayload.Case.RevisionID,
+		"lease_id":         clPayload.Task.LeaseID,
+		"model":            "gemini-oauth-sim",
+		"facts": map[string]any{
+			"document_kind":  "receipt",
+			"vendor_name":    "Bunnings",
+			"record_date":    "2026-12-19",
+			"payment_status": "paid",
+			"currency":       "AUD",
+			"total_minor":    4200,
+		},
+	}})
+	if err != nil || subRes.IsError {
+		t.Fatalf("submit proposal failed: err=%v res=%+v", err, subRes)
+	}
+
+	// >5 MiB REST attachment fallback succeeds with OAuth access token.
+	attID := cNormA[0].Attachments[0].ID
+	attReq, _ := http.NewRequest(http.MethodGet, env.srv.URL+"/api/v1/cases/"+cNormA[0].ID+"/attachments/"+attID+"/content", nil)
+	attReq.Header.Set("Authorization", "Bearer "+oauthAT)
+	attResp, err := http.DefaultClient.Do(attReq)
+	if err != nil {
+		t.Fatalf("GET large attachment with OAuth token: %v", err)
+	}
+	gotBig, _ := io.ReadAll(attResp.Body)
+	_ = attResp.Body.Close()
+	if attResp.StatusCode != http.StatusOK || !bytes.Equal(gotBig, bigBytes) {
+		t.Fatalf("large attachment mismatch: status=%d len=%d", attResp.StatusCode, len(gotBig))
+	}
+
+	// OAuth agent cannot access human/admin endpoints or approve revisions.
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/v1/auth/users", ""},
+		{http.MethodGet, "/api/v1/oauth/clients", ""},
+		{http.MethodPost, "/api/v1/cases/" + cNormA[0].ID + "/approve", `{"base_revision_id":"x"}`},
+	} {
+		r, _ := http.NewRequest(tc.method, env.srv.URL+tc.path, strings.NewReader(tc.body))
+		r.Header.Set("Authorization", "Bearer "+oauthAT)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatalf("request %s %s: %v", tc.method, tc.path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for OAuth agent on %s %s, got %d", tc.method, tc.path, resp.StatusCode)
+		}
+	}
+
+	// Manual rec_tok_ Bearer token continues working concurrently!
+	manReq, _ := http.NewRequest(http.MethodGet, env.srv.URL+"/api/v1/context", nil)
+	manReq.Header.Set("Authorization", "Bearer "+env.manualTok)
+	manResp, err := http.DefaultClient.Do(manReq)
+	if err != nil {
+		t.Fatalf("GET context with manual token: %v", err)
+	}
+	_ = manResp.Body.Close()
+	if manResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected manual Bearer token to keep working, got %d", manResp.StatusCode)
+	}
+
+	// Audience check rejects OAuth token when server PublicURL differs.
+	if _, err := env.svc.AuthenticateOAuthAccessToken(ctx, oauthAT, "https://other.example.test"); err == nil {
+		t.Fatalf("expected audience mismatch error")
+	}
+}
+
+func TestOAuthDynamicClientRegistrationOptInAndHardening(t *testing.T) {
+	disabledEnv := newOAuthTestEnv(t, "SELF", false)
+	resp, err := http.Post(disabledEnv.srv.URL+"/oauth/register", "application/json", strings.NewReader(`{"client_name":"Test","redirect_uris":["https://example.com/cb"]}`))
+	if err != nil {
+		t.Fatalf("POST register disabled: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 when DCR disabled, got %d", resp.StatusCode)
+	}
+
+	env := newOAuthTestEnv(t, "SELF", true)
+	// Discovery advertises registration_endpoint when enabled.
+	resp, err = http.Get(env.srv.URL + "/.well-known/oauth-authorization-server")
+	if err != nil {
+		t.Fatalf("GET AS meta: %v", err)
+	}
+	var meta map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&meta)
+	_ = resp.Body.Close()
+	if meta["registration_endpoint"] != env.publicURL+"/oauth/register" {
+		t.Fatalf("unexpected registration_endpoint: %v", meta["registration_endpoint"])
+	}
+
+	// Reject dangerous/private redirect URIs and human:approve.
+	for _, bad := range []string{
+		`{"client_name":"BadIP","redirect_uris":["https://192.168.1.10/cb"]}`,
+		`{"client_name":"Wildcard","redirect_uris":["https://example.com/*"]}`,
+		`{"client_name":"Fragment","redirect_uris":["https://example.com/cb#x"]}`,
+		`{"client_name":"JS","redirect_uris":["javascript:alert(1)"]}`,
+		`{"client_name":"Scope","redirect_uris":["https://example.com/cb"],"scope":"human:approve"}`,
+	} {
+		r, err := http.Post(env.srv.URL+"/oauth/register", "application/json", strings.NewReader(bad))
+		if err != nil {
+			t.Fatalf("POST bad DCR: %v", err)
+		}
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d", bad, r.StatusCode)
+		}
+	}
+
+	// Valid registration succeeds; client_id alone grants zero data access.
+	r, err := http.Post(env.srv.URL+"/oauth/register", "application/json", strings.NewReader(`{"client_name":"Dynamic MCP Client","redirect_uris":["https://client.example.org/oauth/cb"],"token_endpoint_auth_method":"none"}`))
+	if err != nil {
+		t.Fatalf("POST valid DCR: %v", err)
+	}
+	var reg map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&reg)
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for valid DCR, got %d %v", r.StatusCode, reg)
+	}
+	cid := reg["client_id"].(string)
+	mcpReq, _ := http.NewRequest(http.MethodPost, env.srv.URL+"/mcp", strings.NewReader("{}"))
+	mcpReq.Header.Set("Authorization", "Bearer "+cid)
+	mcpResp, err := http.DefaultClient.Do(mcpReq)
+	if err != nil {
+		t.Fatalf("POST /mcp with client_id: %v", err)
+	}
+	_ = mcpResp.Body.Close()
+	if mcpResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when presenting client_id as bearer token, got %d", mcpResp.StatusCode)
+	}
+
+	// Rate limit kicks in after 10 requests/hour from same IP.
+	hit429 := false
+	for i := 0; i < 12; i++ {
+		rr, err := http.Post(env.srv.URL+"/oauth/register", "application/json", strings.NewReader(fmt.Sprintf(`{"client_name":"Client %d","redirect_uris":["https://client%d.example.org/cb"]}`, i, i)))
+		if err != nil {
+			t.Fatalf("POST rate limit DCR: %v", err)
+		}
+		_ = rr.Body.Close()
+		if rr.StatusCode == http.StatusTooManyRequests {
+			hit429 = true
+			break
+		}
+	}
+	if !hit429 {
+		t.Fatalf("expected DCR rate limit (429)")
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in — Records</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #f4f5f7; color: #17191c; padding: 16px; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #111317; color: #eef1f5; }
+      .card { background: #1b1f26 !important; border-color: #2f3642 !important; }
+      input { background: #12151a !important; color: #eef1f5 !important; border-color: #3a4250 !important; }
+      .muted { color: #a5b0c2 !important; }
+    }
+    .card { width: 100%; max-width: 400px; background: #fff; border: 1px solid #d9dfe8; border-radius: 12px; padding: 24px; box-shadow: 0 8px 28px rgba(0,0,0,0.08); }
+    h1 { margin: 0 0 6px; font-size: 1.25rem; }
+    .muted { color: #536073; font-size: 0.9rem; margin: 0 0 18px; line-height: 1.4; }
+    label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 12px; }
+    input[type="email"], input[type="password"] { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 10px 12px; border: 1px solid #c5cdd9; border-radius: 8px; font-size: 0.95rem; }
+    .err { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; border-radius: 8px; padding: 10px 12px; font-size: 0.875rem; margin-bottom: 14px; }
+    button { width: 100%; padding: 10px 14px; border: 0; border-radius: 8px; background: #1d4ed8; color: #fff; font-weight: 600; font-size: 0.95rem; cursor: pointer; }
+    button:hover { background: #1e40af; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Sign in to Records</h1>
+    <p class="muted">Sign in to review and approve the remote MCP authorization request.</p>
+    {{if .Error}}<div class="err" role="alert">{{.Error}}</div>{{end}}
+    <form method="post" action="/oauth/login">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="next" value="{{.Next}}">
+      <label>Email
+        <input type="email" name="email" value="{{.Email}}" autocomplete="username" required autofocus>
+      </label>
+      <label>Password
+        <input type="password" name="password" autocomplete="current-password" required>
+      </label>
+      <button type="submit">Continue</button>
+    </form>
+  </main>
+</body>
+</html>

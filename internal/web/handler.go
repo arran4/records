@@ -38,7 +38,7 @@ func NewHandler() http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := path.Clean(r.URL.Path)
-		if strings.HasPrefix(p, "/api/") || p == "/mcp" || p == "/openapi.yaml" || p == "/healthz" {
+		if strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/oauth/") || strings.HasPrefix(p, "/.well-known/") || p == "/mcp" || p == "/openapi.yaml" || p == "/healthz" {
 			http.NotFound(w, r)
 			return
 		}

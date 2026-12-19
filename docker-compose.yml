@@ -10,6 +10,8 @@ services:
       RECORDS_MAX_UPLOAD_MB: "${RECORDS_MAX_UPLOAD_MB:-50}"
       RECORDS_COOKIE_SECURE: "${RECORDS_COOKIE_SECURE:-false}"
       RECORDS_LEASE_MINUTES: "${RECORDS_LEASE_MINUTES:-10}"
+      RECORDS_PUBLIC_URL: "${RECORDS_PUBLIC_URL:-}"
+      RECORDS_OAUTH_ALLOW_DCR: "${RECORDS_OAUTH_ALLOW_DCR:-false}"
     volumes:
       - records_data:/data
     restart: unless-stopped

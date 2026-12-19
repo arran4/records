@@ -29,6 +29,8 @@ const state = {
   assets: [],
   ledger: null,
   tokens: [],
+  oauthClients: [],
+  oauthGrants: [],
   users: [],
   activeCase: null,
   activeHistory: [],
@@ -39,6 +41,7 @@ const state = {
   conflictNotice: '',
   allocScope: 'per_line', // per_line | whole
   lastIssuedToken: '',
+  lastIssuedOAuthClient: null,
   textPreviewCache: {},
 };
 
@@ -115,8 +118,14 @@ async function loadCurrentViewData() {
       state.ledger = await api.getLedger(state.groupId);
     }
   } else if (state.page === 'settings') {
-    const tRes = await api.listTokens();
+    const [tRes, cRes, gRes] = await Promise.all([
+      api.listTokens(),
+      api.listOAuthClients(),
+      api.listOAuthGrants(),
+    ]);
     state.tokens = tRes.items || [];
+    state.oauthClients = cRes.items || [];
+    state.oauthGrants = gRes.items || [];
     if (state.auth.actor?.is_admin) {
       const uRes = await api.listUsers();
       state.users = uRes.items || [];
@@ -958,6 +967,62 @@ function renderSettings() {
         </div>
       </div>
 
+      <div class="card pad stack">
+        <h3>OAuth 2.1 Clients (Gemini Connected Apps & remote MCP)</h3>
+        ${state.auth.oauth?.enabled
+          ? `<div class="callout"><b>OAuth enabled.</b> MCP URL: <code>${esc(state.auth.oauth.mcp_url)}</code> &middot; Public URL: <code>${esc(state.auth.oauth.public_url)}</code> &middot; DCR: <b>${state.auth.oauth.allow_dcr ? 'enabled' : 'disabled'}</b></div>`
+          : `<div class="callout warn">OAuth discovery endpoints are disabled until <code>RECORDS_PUBLIC_URL</code> (e.g. <code>https://records.example.com</code>) is configured on the server.</div>`}
+        ${state.lastIssuedOAuthClient ? `<div class="callout warn"><b>Copy OAuth credentials now (secret shown once):</b><br>Client ID: <code>${esc(state.lastIssuedOAuthClient.client.id)}</code>${state.lastIssuedOAuthClient.client_secret ? `<br>Client Secret: <code>${esc(state.lastIssuedOAuthClient.client_secret)}</code>` : ' (public client — PKCE S256 only)'}</div>` : ''}
+        <div class="fields">
+          <label class="field">Client name<input id="ocName" placeholder="Gemini Connected App"></label>
+          <label class="field">Exact redirect URI (comma-separated for multiple)<input id="ocRedirect" placeholder="https://oauth-redirect.googleusercontent.com/r/..."></label>
+          <label class="field">Authentication method<select id="ocAuthMethod"><option value="client_secret_basic">Confidential (HTTP Basic secret)</option><option value="client_secret_post">Confidential (POST body secret)</option><option value="none">Public (PKCE S256 only, no secret)</option></select></label>
+          <label class="field">Private Uncategorized access ceiling<select id="ocUncat"><option value="true">Allowed (if consented)</option><option value="false">Denied</option></select></label>
+        </div>
+        <div class="stack" style="gap:4px">
+          <small><b>Allowed groups ceiling</b> (leave unchecked to allow selecting any accessible group at consent time):</small>
+          <div class="row wrap" style="gap:10px">
+            ${groups.map((g) => `<label style="display:flex;align-items:center;gap:6px;font-size:0.86rem"><input type="checkbox" class="oc-group" value="${esc(g.id)}"> ${esc(g.display_name)}</label>`).join('')}
+          </div>
+        </div>
+        <div><button id="createOAuthClientBtn" class="primary">Register OAuth client</button></div>
+        <div class="table">
+          <table>
+            <thead><tr><th>Name</th><th>Client ID</th><th>Source / Auth</th><th>Redirect URIs</th><th>Status</th><th></th></tr></thead>
+            <tbody>
+              ${state.oauthClients.map((c) => `
+                <tr>
+                  <td><strong>${esc(c.name)}</strong></td>
+                  <td><code>${esc(c.id)}</code></td>
+                  <td><small>${esc(c.registration_source)} / ${esc(c.token_endpoint_auth_method)}</small></td>
+                  <td><small>${(c.redirect_uris || []).map((u) => `<code>${esc(u)}</code>`).join('<br>')}</small></td>
+                  <td>${c.revoked_at ? `<span class="tag needs_information">Revoked</span>` : `<span class="tag approved">Active</span>`}</td>
+                  <td>${c.revoked_at ? '' : `<button data-revoke-oauth-client="${esc(c.id)}">Revoke</button>`}</td>
+                </tr>
+              `).join('') || '<tr><td colspan="6" class="empty">No OAuth clients registered.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+        <h4>Active & past OAuth grants</h4>
+        <div class="table">
+          <table>
+            <thead><tr><th>Client</th><th>Scopes</th><th>Uncat / Groups</th><th>Last used</th><th>Status</th><th></th></tr></thead>
+            <tbody>
+              ${state.oauthGrants.map((g) => `
+                <tr>
+                  <td><strong>${esc(g.client_name)}</strong><br><small><code>${esc(g.client_id)}</code></small></td>
+                  <td><small>${esc((g.scopes || []).join(', '))}</small></td>
+                  <td><small>${g.allow_uncategorized ? 'Uncat OK' : 'No uncat'} / ${(g.allowed_group_ids || []).length ? `${g.allowed_group_ids.length} group(s)` : 'All accessible'}</small></td>
+                  <td><small>${esc(g.last_used_at ? g.last_used_at.slice(0, 19).replace('T', ' ') : 'Never')}</small></td>
+                  <td>${g.revoked_at ? `<span class="tag needs_information">Revoked</span>` : `<span class="tag approved">Active</span>`}</td>
+                  <td>${g.revoked_at ? '' : `<button data-revoke-oauth-grant="${esc(g.id)}">Revoke</button>`}</td>
+                </tr>
+              `).join('') || '<tr><td colspan="6" class="empty">No OAuth grants issued yet.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       ${state.auth.actor?.is_admin ? `
         <div class="card pad stack">
           <h3>Create local user (Admin)</h3>
@@ -1123,6 +1188,22 @@ document.addEventListener('click', async (e) => {
       state.tokens = (await api.listTokens()).items || [];
       render();
       toast('Agent token revoked');
+      return;
+    }
+    if (d.revokeOauthClient) {
+      await api.revokeOAuthClient(d.revokeOauthClient);
+      const [cRes, gRes] = await Promise.all([api.listOAuthClients(), api.listOAuthGrants()]);
+      state.oauthClients = cRes.items || [];
+      state.oauthGrants = gRes.items || [];
+      render();
+      toast('OAuth client and grants revoked');
+      return;
+    }
+    if (d.revokeOauthGrant) {
+      await api.revokeOAuthGrant(d.revokeOauthGrant);
+      state.oauthGrants = (await api.listOAuthGrants()).items || [];
+      render();
+      toast('OAuth grant revoked');
       return;
     }
 
@@ -1444,6 +1525,22 @@ document.addEventListener('click', async (e) => {
         state.tokens = (await api.listTokens()).items || [];
         render();
         toast('Agent token created');
+        break;
+      }
+      case 'createOAuthClientBtn': {
+        const redirectURIs = ($('#ocRedirect').value || '').split(',').map((s) => s.trim()).filter(Boolean);
+        const allowedGroupIDs = [...document.querySelectorAll('.oc-group:checked')].map((el) => el.value);
+        const res = await api.createOAuthClient({
+          name: $('#ocName').value.trim(),
+          redirect_uris: redirectURIs,
+          token_endpoint_auth_method: $('#ocAuthMethod').value,
+          allow_uncategorized: $('#ocUncat').value === 'true',
+          allowed_group_ids: allowedGroupIDs,
+        });
+        state.lastIssuedOAuthClient = res;
+        state.oauthClients = (await api.listOAuthClients()).items || [];
+        render();
+        toast('OAuth client registered');
         break;
       }
       case 'createUserBtn': {

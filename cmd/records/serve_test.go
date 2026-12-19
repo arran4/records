@@ -26,6 +26,9 @@ func TestServe_Execute(t *testing.T) {
 	args = append(args, "test")
 	args = append(args, "--listen")
 	args = append(args, "test")
+	args = append(args, "--public-url")
+	args = append(args, "test")
+	args = append(args, "--oauth-allow-dcr")
 
 	err := cmd.Execute(args)
 	if err != nil {
@@ -41,6 +44,12 @@ func TestServe_Execute(t *testing.T) {
 	}
 	if cmd.listen != "test" {
 		t.Errorf("Expected listen to be 'test', got '%v'", cmd.listen)
+	}
+	if cmd.publicURL != "test" {
+		t.Errorf("Expected publicURL to be 'test', got '%v'", cmd.publicURL)
+	}
+	if cmd.oauthAllowDCR != true {
+		t.Errorf("Expected oauthAllowDCR to be true, got '%v'", cmd.oauthAllowDCR)
 	}
 }
 

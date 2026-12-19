@@ -21,6 +21,7 @@ const (
 	ScopeProposalsWrite      = "proposals:write"
 	ScopeAssetsRead          = "assets:read"
 	ScopeHumanApprove        = "human:approve"
+	ScopeOfflineAccess       = "offline_access"
 )
 
 type Actor struct {
@@ -94,6 +95,49 @@ type AgentToken struct {
 	RevokedAt          string   `json:"revoked_at,omitempty"`
 	LastUsedAt         string   `json:"last_used_at,omitempty"`
 	CreatedAt          string   `json:"created_at"`
+}
+
+// OAuthClient represents a registered OAuth 2.1 client without exposing secret hashes.
+type OAuthClient struct {
+	ID                      string   `json:"id"`
+	OwnerAccountID          string   `json:"owner_account_id,omitempty"`
+	Name                    string   `json:"name"`
+	RegistrationSource      string   `json:"registration_source"` // manual | dynamic
+	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+	ClientSecretPrefix      string   `json:"client_secret_prefix,omitempty"`
+	RedirectURIs            []string `json:"redirect_uris"`
+	GrantTypes              []string `json:"grant_types"`
+	Scopes                  []string `json:"scopes"`
+	AllowedGroupIDs         []string `json:"allowed_group_ids"`
+	AllowUncategorized      bool     `json:"allow_uncategorized"`
+	RevokedAt               string   `json:"revoked_at,omitempty"`
+	CreatedAt               string   `json:"created_at"`
+	UpdatedAt               string   `json:"updated_at"`
+}
+
+// OAuthGrant represents a user-consented OAuth grant bound to a client and scoped agent permissions.
+type OAuthGrant struct {
+	ID                       string   `json:"id"`
+	ClientID                 string   `json:"client_id"`
+	ClientName               string   `json:"client_name"`
+	ClientRegistrationSource string   `json:"client_registration_source"`
+	AccountID                string   `json:"account_id"`
+	Resource                 string   `json:"resource"`
+	Scopes                   []string `json:"scopes"`
+	AllowedGroupIDs          []string `json:"allowed_group_ids"`
+	AllowUncategorized       bool     `json:"allow_uncategorized"`
+	LastUsedAt               string   `json:"last_used_at,omitempty"`
+	RevokedAt                string   `json:"revoked_at,omitempty"`
+	CreatedAt                string   `json:"created_at"`
+}
+
+// OAuthTokenResponse is the standard RFC 6749 token endpoint response payload.
+type OAuthTokenResponse struct {
+	AccessToken  string `json:"access_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int64  `json:"expires_in"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	Scope        string `json:"scope,omitempty"`
 }
 
 type PartyKind string

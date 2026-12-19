@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Authorize Access — Records</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #f4f5f7; color: #17191c; padding: 16px; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #111317; color: #eef1f5; }
+      .card { background: #1b1f26 !important; border-color: #2f3642 !important; }
+      .box { background: #12151a !important; border-color: #2f3642 !important; }
+      .muted { color: #a5b0c2 !important; }
+      .warn { background: #3b2d0c !important; border-color: #8a6412 !important; color: #fde68a !important; }
+      button.secondary { background: #2b323e !important; color: #eef1f5 !important; }
+    }
+    .card { width: 100%; max-width: 560px; background: #fff; border: 1px solid #d9dfe8; border-radius: 12px; padding: 24px; box-shadow: 0 8px 28px rgba(0,0,0,0.08); }
+    h1 { margin: 0 0 6px; font-size: 1.25rem; }
+    h2 { margin: 16px 0 8px; font-size: 0.95rem; }
+    .muted { color: #536073; font-size: 0.88rem; margin: 0 0 12px; line-height: 1.45; }
+    .box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; font-size: 0.84rem; word-break: break-all; margin-bottom: 14px; }
+    .box div { margin-bottom: 4px; }
+    .box div:last-child { margin-bottom: 0; }
+    .warn { background: #fef3c7; border: 1px solid #f59e0b; color: #78350f; border-radius: 8px; padding: 10px 12px; font-size: 0.86rem; margin-bottom: 14px; line-height: 1.4; }
+    .err { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; border-radius: 8px; padding: 10px 12px; font-size: 0.86rem; margin-bottom: 14px; }
+    .list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+    .check { display: flex; align-items: flex-start; gap: 8px; font-size: 0.88rem; cursor: pointer; }
+    .check input { margin-top: 2px; }
+    .actions { display: flex; gap: 10px; margin-top: 20px; }
+    button { flex: 1; padding: 10px 14px; border: 0; border-radius: 8px; font-weight: 600; font-size: 0.95rem; cursor: pointer; }
+    button.primary { background: #1d4ed8; color: #fff; }
+    button.secondary { background: #e5e7eb; color: #17191c; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.83rem; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Authorize remote MCP client</h1>
+    <p class="muted">Signed in as <strong>{{.AccountName}}</strong> (<code>{{.AccountEmail}}</code>). Grants map strictly to scoped agent access &mdash; never admin privileges or <code>human:approve</code>.</p>
+    {{if .IsDynamic}}
+      <div class="warn"><strong>Dynamically registered client.</strong> Verify the client name and redirect URI below before approving access.</div>
+    {{end}}
+    {{if .Error}}<div class="err" role="alert">{{.Error}}</div>{{end}}
+    <div class="box">
+      <div><strong>Client:</strong> {{.ClientName}} (<code>{{.ClientID}}</code>)</div>
+      <div><strong>Redirect URI:</strong> <code>{{.RedirectURI}}</code></div>
+      <div><strong>Resource audience:</strong> <code>{{.Resource}}</code></div>
+    </div>
+    <form method="post" action="/oauth/authorize">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="client_id" value="{{.ClientID}}">
+      <input type="hidden" name="redirect_uri" value="{{.RedirectURI}}">
+      <input type="hidden" name="response_type" value="code">
+      <input type="hidden" name="state" value="{{.State}}">
+      <input type="hidden" name="code_challenge" value="{{.CodeChallenge}}">
+      <input type="hidden" name="code_challenge_method" value="{{.CodeChallengeMethod}}">
+      <input type="hidden" name="resource" value="{{.Resource}}">
+
+      <h2>Requested agent scopes</h2>
+      <div class="list">
+        {{range .Scopes}}
+          <label class="check">
+            <input type="checkbox" name="scope" value="{{.Name}}" {{if .Checked}}checked{{end}}>
+            <span><code>{{.Name}}</code> &mdash; {{.Label}}</span>
+          </label>
+        {{end}}
+      </div>
+
+      {{if .AllowUncatOption}}
+        <h2>Private Uncategorized access</h2>
+        <div class="list">
+          <label class="check">
+            <input type="checkbox" name="allow_uncategorized" value="true" {{if .AllowUncatChecked}}checked{{end}}>
+            <span>Allow reading/proposing on private Uncategorized records</span>
+          </label>
+        </div>
+      {{end}}
+
+      {{if .Groups}}
+        <h2>Restrict to specific groups (leave all unchecked for client default)</h2>
+        <div class="list">
+          {{range .Groups}}
+            <label class="check">
+              <input type="checkbox" name="group_id" value="{{.ID}}" {{if .Checked}}checked{{end}}>
+              <span>{{.DisplayName}}</span>
+            </label>
+          {{end}}
+        </div>
+      {{end}}
+
+      <div class="actions">
+        <button type="submit" name="action" value="deny" class="secondary">Deny</button>
+        <button type="submit" name="action" value="approve" class="primary">Approve access</button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

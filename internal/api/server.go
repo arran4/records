@@ -32,26 +32,33 @@ func WithActor(ctx context.Context, actor *domain.Actor) context.Context {
 type ServerConfig struct {
 	MaxUploadBytes int64
 	CookieSecure   bool
+	PublicURL      string
+	OAuthAllowDCR  bool
 	OpenAPISpec    []byte
 	MCPHandler     http.Handler
 	WebHandler     http.Handler
 }
 
 type Server struct {
-	svc     *service.Service
-	cfg     ServerConfig
-	mux     *http.ServeMux
-	handler http.Handler
+	svc        *service.Service
+	cfg        ServerConfig
+	dcrLimiter *dcrRateLimiter
+	mux        *http.ServeMux
+	handler    http.Handler
 }
 
 func NewServer(svc *service.Service, cfg ServerConfig) *Server {
 	if cfg.MaxUploadBytes <= 0 {
 		cfg.MaxUploadBytes = 50 << 20
 	}
+	if cfg.PublicURL != "" {
+		cfg.PublicURL = strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/")
+	}
 	s := &Server{
-		svc: svc,
-		cfg: cfg,
-		mux: http.NewServeMux(),
+		svc:        svc,
+		cfg:        cfg,
+		dcrLimiter: newDCRRateLimiter(),
+		mux:        http.NewServeMux(),
 	}
 	s.registerRoutes()
 	s.handler = s.securityHeadersMiddleware(s.mux)
@@ -85,6 +92,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/tokens", s.withAuth(s.handleListTokens))
 	s.mux.HandleFunc("POST /api/v1/tokens", s.withAuth(s.handleCreateToken))
 	s.mux.HandleFunc("DELETE /api/v1/tokens/{token_id}", s.withAuth(s.handleRevokeToken))
+	s.registerOAuthRoutes()
 
 	// Context, groups, contacts, vendors, notes, rules
 	s.mux.HandleFunc("GET /api/v1/context", s.withAuth(s.handleGetContext))
@@ -116,7 +124,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/cases/{case_id}/history", s.withAuth(s.handleCaseHistory))
 	s.mux.HandleFunc("GET /api/v1/cases/{case_id}/revisions", s.withAuth(s.handleCaseRevisions))
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/attachments", s.withAuth(s.handleAttachFile))
-	s.mux.HandleFunc("GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content", s.withAuth(s.handleReadAttachment))
+	s.mux.HandleFunc("GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content", s.withAuthChallenge(s.handleReadAttachment))
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/comments", s.withAuth(s.handleAddComment))
 	s.mux.HandleFunc("PATCH /api/v1/cases/{case_id}/draft", s.withAuth(s.handleSaveDraft))
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/scope", s.withAuth(s.handleMoveScope))
@@ -134,7 +142,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/assets", s.withAuth(s.handleCreateAsset))
 
 	if s.cfg.MCPHandler != nil {
-		s.mux.Handle("/mcp", s.authMiddleware(s.cfg.MCPHandler))
+		s.mux.Handle("/mcp", s.mcpAuthMiddleware(s.cfg.MCPHandler))
 	}
 	if s.cfg.WebHandler != nil {
 		s.mux.Handle("/", s.cfg.WebHandler)
@@ -147,6 +155,10 @@ func (s *Server) authenticateRequest(r *http.Request) (*domain.Actor, *domain.Se
 	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
 	if strings.HasPrefix(strings.ToLower(authHdr), "bearer ") {
 		raw := strings.TrimSpace(authHdr[7:])
+		if strings.HasPrefix(raw, service.OAuthAccessTokenPrefix) {
+			actor, err := s.svc.AuthenticateOAuthAccessToken(r.Context(), raw, s.cfg.PublicURL)
+			return actor, nil, err
+		}
 		actor, err := s.svc.AuthenticateBearerToken(r.Context(), raw)
 		return actor, nil, err
 	}
@@ -178,10 +190,27 @@ func (s *Server) withAuth(next authedHandler) http.HandlerFunc {
 	}
 }
 
-func (s *Server) authMiddleware(next http.Handler) http.Handler {
+func (s *Server) withAuthChallenge(next authedHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, _, err := s.authenticateRequest(r)
+		if err != nil {
+			if errors.Is(err, domain.ErrUnauthorized) {
+				s.setWWWAuthenticateChallenge(w, r)
+			}
+			writeServiceError(w, err)
+			return
+		}
+		next(w, r, actor)
+	}
+}
+
+func (s *Server) mcpAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor, _, err := s.authenticateRequest(r)
 		if err != nil {
+			if errors.Is(err, domain.ErrUnauthorized) {
+				s.setWWWAuthenticateChallenge(w, r)
+			}
 			writeServiceError(w, err)
 			return
 		}

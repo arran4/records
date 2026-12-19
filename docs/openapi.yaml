@@ -91,6 +91,153 @@ paths:
       responses:
         '200':
           description: Token revoked
+  /oauth/clients:
+    get:
+      operationId: listOAuthClients
+      summary: List registered OAuth 2.1 clients (humans only; admins see all)
+      responses:
+        '200':
+          description: OAuth client list
+    post:
+      operationId: createOAuthClient
+      summary: Register a manual OAuth 2.1 client bound to exact redirect URIs (humans only; never grants human:approve)
+      responses:
+        '201':
+          description: Client registered (client_secret returned once for confidential clients)
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+  /oauth/clients/{client_id}:
+    delete:
+      operationId: revokeOAuthClient
+      summary: Revoke an OAuth 2.1 client and cascade revocation to all derived grants and tokens
+      parameters:
+        - name: client_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Client revoked
+  /oauth/grants:
+    get:
+      operationId: listOAuthGrants
+      summary: List OAuth 2.1 grants issued for the authenticated human account
+      responses:
+        '200':
+          description: OAuth grant list
+  /oauth/grants/{grant_id}:
+    delete:
+      operationId: revokeOAuthGrant
+      summary: Revoke an OAuth 2.1 grant and cascade revocation to its access and refresh tokens
+      parameters:
+        - name: grant_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Grant revoked
+  /.well-known/oauth-protected-resource:
+    servers:
+      - url: /
+    get:
+      operationId: oauthProtectedResourceMetadata
+      summary: RFC 9728 OAuth 2.0 Protected Resource Metadata (enabled when RECORDS_PUBLIC_URL is set)
+      security: []
+      responses:
+        '200':
+          description: Protected resource metadata JSON
+        '404':
+          description: OAuth discovery disabled
+  /.well-known/oauth-protected-resource/mcp:
+    servers:
+      - url: /
+    get:
+      operationId: oauthProtectedResourceMetadataMCP
+      summary: RFC 9728 Protected Resource Metadata for /mcp
+      security: []
+      responses:
+        '200':
+          description: Protected resource metadata JSON
+  /.well-known/oauth-authorization-server:
+    servers:
+      - url: /
+    get:
+      operationId: oauthAuthorizationServerMetadata
+      summary: RFC 8414 OAuth 2.0 Authorization Server Metadata
+      security: []
+      responses:
+        '200':
+          description: Authorization server metadata JSON
+  /.well-known/openid-configuration:
+    servers:
+      - url: /
+    get:
+      operationId: openidConfigurationAlias
+      summary: Authorization Server Metadata discovery alias
+      security: []
+      responses:
+        '200':
+          description: Authorization server metadata JSON
+  /oauth/authorize:
+    servers:
+      - url: /
+    get:
+      operationId: oauthAuthorizeGet
+      summary: OAuth 2.1 Authorization Code + PKCE S256 interactive consent screen
+      security: []
+      responses:
+        '200':
+          description: Consent HTML page
+        '302':
+          description: Redirect to /oauth/login or registered redirect_uri with error
+        '400':
+          description: Invalid client_id or unregistered redirect_uri (no redirect)
+    post:
+      operationId: oauthAuthorizePost
+      summary: Approve or deny OAuth 2.1 authorization request (requires session + CSRF token)
+      security: []
+      responses:
+        '302':
+          description: Redirect to exact registered redirect_uri with code or error=access_denied
+  /oauth/token:
+    servers:
+      - url: /
+    post:
+      operationId: oauthToken
+      summary: OAuth 2.1 token endpoint (authorization_code with PKCE S256 and rotating refresh_token)
+      security: []
+      responses:
+        '200':
+          description: Bounded Bearer access token and optional rotated refresh token
+        '400':
+          description: RFC 6749 token error (invalid_grant, invalid_request, invalid_target, invalid_scope)
+        '401':
+          description: invalid_client
+  /oauth/revoke:
+    servers:
+      - url: /
+    post:
+      operationId: oauthRevoke
+      summary: RFC 7009 client-authenticated token revocation
+      security: []
+      responses:
+        '200':
+          description: Token revoked (or already unknown/revoked)
+  /oauth/register:
+    servers:
+      - url: /
+    post:
+      operationId: oauthDynamicRegister
+      summary: Opt-in RFC 7591 Dynamic Client Registration (enabled only when RECORDS_OAUTH_ALLOW_DCR=true)
+      security: []
+      responses:
+        '201':
+          description: Client registered (grants zero data access until user signs in and consents)
+        '404':
+          description: Dynamic client registration disabled
+        '429':
+          description: Registration rate limit or cap reached
   /context:
     get:
       operationId: getContext

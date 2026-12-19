@@ -31,6 +31,19 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(s.cfg.OpenAPISpec)
 }
 
+func (s *Server) oauthStatusPayload() map[string]any {
+	enabled := s.cfg.PublicURL != ""
+	out := map[string]any{
+		"enabled":   enabled,
+		"allow_dcr": enabled && s.cfg.OAuthAllowDCR,
+	}
+	if enabled {
+		out["public_url"] = s.cfg.PublicURL
+		out["mcp_url"] = s.oauthResourceURL()
+	}
+	return out
+}
+
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	needs, err := s.svc.NeedsBootstrap(r.Context())
 	if err != nil {
@@ -43,6 +56,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 			"needs_bootstrap": needs,
 			"authenticated":   false,
 			"instance_id":     s.svc.InstanceID(),
+			"oauth":           s.oauthStatusPayload(),
 		})
 		return
 	}
@@ -55,6 +69,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"authenticated":   true,
 		"instance_id":     s.svc.InstanceID(),
 		"csrf_token":      csrf,
+		"oauth":           s.oauthStatusPayload(),
 		"actor": map[string]any{
 			"account_id":      actor.AccountID,
 			"kind":            actor.Kind,
