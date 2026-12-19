@@ -192,6 +192,7 @@ function renderAuthScreen() {
           <label class="field">Password<input name="password" type="password" required minlength="8"></label>
           <button type="submit" class="primary">${isBoot ? 'Create admin account & initialize' : 'Sign in'}</button>
         </form>
+        <div style="margin-top:12px;text-align:center;font-size:0.78rem;opacity:0.72">Records ${esc(state.auth?.version || 'dev')}</div>
       </div>
     </div>
   `;
@@ -232,6 +233,7 @@ function renderSidebar() {
       </div>
       <div class="foot">
         <button id="logoutBtn" style="width:100%">Sign out</button>
+        <div style="margin-top:8px;text-align:center;font-size:0.75rem;opacity:0.72">Records ${esc(state.auth?.version || 'dev')}</div>
       </div>
     </aside>
   `;

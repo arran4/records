@@ -12,12 +12,14 @@ import (
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
+	"github.com/arran4/records/internal/version"
 )
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":      "ok",
 		"instance_id": s.svc.InstanceID(),
+		"version":     version.String(),
 	})
 }
 
@@ -56,6 +58,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 			"needs_bootstrap": needs,
 			"authenticated":   false,
 			"instance_id":     s.svc.InstanceID(),
+			"version":         version.String(),
 			"oauth":           s.oauthStatusPayload(),
 		})
 		return
@@ -68,6 +71,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"needs_bootstrap": needs,
 		"authenticated":   true,
 		"instance_id":     s.svc.InstanceID(),
+		"version":         version.String(),
 		"csrf_token":      csrf,
 		"oauth":           s.oauthStatusPayload(),
 		"actor": map[string]any{

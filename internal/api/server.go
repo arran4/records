@@ -10,6 +10,7 @@ import (
 
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/service"
+	"github.com/arran4/records/internal/version"
 )
 
 type contextKey string
@@ -74,6 +75,7 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "same-origin")
+		w.Header().Set("X-Records-Version", version.String())
 		next.ServeHTTP(w, r)
 	})
 }

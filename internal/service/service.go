@@ -12,6 +12,7 @@ import (
 	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/storage"
+	"github.com/arran4/records/internal/version"
 )
 
 // Config holds runtime service options.
@@ -21,6 +22,7 @@ type Config struct {
 	OAuthAccessTTL   time.Duration
 	OAuthRefreshTTL  time.Duration
 	OAuthAuthCodeTTL time.Duration
+	AppVersion       string
 	Now              func() time.Time
 }
 
@@ -49,6 +51,9 @@ func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Se
 	}
 	if cfg.OAuthAuthCodeTTL <= 0 {
 		cfg.OAuthAuthCodeTTL = 5 * time.Minute
+	}
+	if cfg.AppVersion == "" {
+		cfg.AppVersion = version.String()
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
