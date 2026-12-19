@@ -26,7 +26,7 @@ FROM runtime-base AS goreleaser
 ARG TARGETPLATFORM
 COPY --chmod=755 $TARGETPLATFORM/records /usr/local/bin/records
 
-# Source builder for local Docker and Compose builds
+# Source builder for local Docker builds
 FROM golang:1.25-alpine AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -34,6 +34,6 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/records ./cmd/records
 
-# Default target for local `docker build` and `docker compose up --build`
+# Default target for local `docker build`
 FROM runtime-base AS local
 COPY --from=builder --chmod=755 /out/records /usr/local/bin/records
