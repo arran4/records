@@ -221,6 +221,12 @@ func (s *Service) createAccountTx(ctx context.Context, q *sqlc.Queries, email, d
 	}, nil
 }
 
+// Version-bound hashes also prevent pre-version-binding binaries from accepting
+// current browser cookies if the installation is rolled back to such a binary.
+func (s *Service) hashBrowserSession(rawToken string) string {
+	return hashSecret("session\x00" + s.cfg.AppVersion + "\x00" + rawToken)
+}
+
 // Login authenticates email + password and returns the raw session token, Session metadata, and Account.
 func (s *Service) Login(ctx context.Context, email, password string) (string, *domain.Session, *domain.Account, error) {
 	email = strings.TrimSpace(strings.ToLower(email))
@@ -251,7 +257,7 @@ func (s *Service) Login(ctx context.Context, email, password string) (string, *d
 	if err := s.q.InsertSession(ctx, sqlc.InsertSessionParams{
 		ID:         sessID,
 		AccountID:  row.ID,
-		TokenHash:  hashSecret(rawToken),
+		TokenHash:  s.hashBrowserSession(rawToken),
 		CsrfToken:  csrfToken,
 		AppVersion: s.cfg.AppVersion,
 		ExpiresAt:  exp.Format(time.RFC3339Nano),
@@ -281,7 +287,7 @@ func (s *Service) Logout(ctx context.Context, rawToken string) error {
 	if rawToken == "" {
 		return nil
 	}
-	return s.q.DeleteSessionByTokenHash(ctx, hashSecret(rawToken))
+	return s.q.DeleteSessionByTokenHash(ctx, s.hashBrowserSession(rawToken))
 }
 
 // AuthenticateSession validates a browser session cookie token and returns the Actor and Session.
@@ -289,7 +295,7 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (*do
 	if strings.TrimSpace(rawToken) == "" {
 		return nil, nil, domain.UnauthorizedError("missing session")
 	}
-	row, err := s.q.GetSessionWithAccount(ctx, hashSecret(rawToken))
+	row, err := s.q.GetSessionWithAccount(ctx, s.hashBrowserSession(rawToken))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, domain.UnauthorizedError("invalid session")
 	}
