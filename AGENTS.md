@@ -2,6 +2,12 @@
 
 Follow Arran's published engineering guidance (`arran4/blog`, including `go-subcommand`, executable `txtar` scenarios, SQLC-over-Goose, GoHTML/JS verification seams, and coding standards) together with the project rules below.
 
+## Working on the public repository
+
+- Treat each coherent change as one issue-scoped pull request. Develop on a branch, open the PR with the issue it closes and concrete verification results, and leave merging to the owner. No direct commits to main, automatic merges, or release tags without explicit authorization. A change that needs several files or related tests still belongs in one PR; keep unrelated fixes and independently reviewable refactors separate. Order dependent PRs explicitly.
+- Follow the [AI-assisted repository process](https://github.com/arran4/blog/blob/main/content/post/2026/059-ai-assisted-repository-process/index.md) and [coding standards](https://arran4.github.io/blog/guidance/coding-standards/). Record decisions, progress and verification in issues/PRs, not tracked development journals.
+- Simplify progressively: prefer a small, cohesive Go implementation, flatter packages where useful, standard library facilities and existing project tooling. Remove duplicated policy, redundant wrappers, unnecessary dependencies, stale documentation and accidental complexity when their justification has disappeared. Avoid mechanically splitting files/packages, inventing generic frameworks, or rewriting the application solely for stylistic consistency. Use a separate focused PR for substantial independent cleanup; test observable behavior before and after. Do not weaken access control, exact money, audit history, evidence integrity, migration compatibility, or the established SQLC/gosubc/Goose and scenario tooling for a reduction in line count.
+
 ## Core Invariants
 
 - **Go + SQLite + Goose + SQLC**: `internal/db/migrations/` is the single authoritative SQL schema. Define routine queries in `internal/db/queries/*.sql` and regenerate `internal/db/sqlc/` with `go generate ./...` (`sqlc@v1.30.0`). Never hand-edit generated files or duplicate schemas.
