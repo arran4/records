@@ -34,7 +34,7 @@ var (
 
 const (
 	oauthLoginCSRFCookie = "records_oauth_login_csrf"
-	dcrRateLimitMax      = 10
+	dcrRateLimitMax      = 20
 	dcrRateLimitWindow   = time.Hour
 )
 
@@ -160,7 +160,18 @@ func (s *Server) registerOAuthRoutes() {
 	s.mux.HandleFunc("POST /oauth/authorize", s.handleOAuthAuthorizePost)
 	s.mux.HandleFunc("POST /oauth/token", s.handleOAuthToken)
 	s.mux.HandleFunc("POST /oauth/revoke", s.handleOAuthRevoke)
-	s.mux.HandleFunc("POST /oauth/register", s.handleOAuthRegister)
+	if s.cfg.OAuthAllowDCR {
+		s.mux.HandleFunc("POST /oauth/register", s.handleOAuthRegister)
+		s.mux.HandleFunc("OPTIONS /oauth/register", s.handleOAuthRegisterOptions)
+	}
+  // dup? merge conflicted: s.mux.HandleFunc("POST /oauth/register", s.handleOAuthRegister)
+}
+
+func (s *Server) handleOAuthRegisterOptions(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleOAuthASMetadata(w http.ResponseWriter, r *http.Request) {
@@ -695,6 +706,7 @@ func (s *Server) handleOAuthRevoke(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	setOAuthNoStoreHeaders(w)
+	w.Header().Set("Access-Control-Allow-Origin", "*")
 	if !s.cfg.OAuthAllowDCR {
 		s.logStage(r, slog.LevelWarn, "oauth.dcr", "result", "rejected", "reason", "dcr_disabled")
 		http.NotFound(w, r)
