@@ -127,6 +127,48 @@ func (q *Queries) GetAccountLookupByEmail(ctx context.Context, email string) (Ge
 	return i, err
 }
 
+const getAgentTokenByIDForAccount = `-- name: GetAgentTokenByIDForAccount :one
+SELECT id, account_id, name, token_prefix, scopes_json, allowed_group_ids_json, allow_uncategorized, revoked_at, last_used_at, created_at
+FROM agent_tokens
+WHERE id = ? AND account_id = ?
+`
+
+type GetAgentTokenByIDForAccountParams struct {
+	ID        string
+	AccountID string
+}
+
+type GetAgentTokenByIDForAccountRow struct {
+	ID                  string
+	AccountID           string
+	Name                string
+	TokenPrefix         string
+	ScopesJson          string
+	AllowedGroupIdsJson string
+	AllowUncategorized  int64
+	RevokedAt           sql.NullString
+	LastUsedAt          sql.NullString
+	CreatedAt           string
+}
+
+func (q *Queries) GetAgentTokenByIDForAccount(ctx context.Context, arg GetAgentTokenByIDForAccountParams) (GetAgentTokenByIDForAccountRow, error) {
+	row := q.db.QueryRowContext(ctx, getAgentTokenByIDForAccount, arg.ID, arg.AccountID)
+	var i GetAgentTokenByIDForAccountRow
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.Name,
+		&i.TokenPrefix,
+		&i.ScopesJson,
+		&i.AllowedGroupIdsJson,
+		&i.AllowUncategorized,
+		&i.RevokedAt,
+		&i.LastUsedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getAgentTokenWithAccount = `-- name: GetAgentTokenWithAccount :one
 SELECT t.id, t.account_id, t.scopes_json, t.allowed_group_ids_json, t.allow_uncategorized, t.revoked_at,
        a.display_name, a.email, a.self_contact_id, a.is_admin
@@ -452,6 +494,32 @@ type RevokeAgentTokenParams struct {
 
 func (q *Queries) RevokeAgentToken(ctx context.Context, arg RevokeAgentTokenParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, revokeAgentToken, arg.RevokedAt, arg.ID, arg.AccountID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const rotateAgentTokenSecret = `-- name: RotateAgentTokenSecret :execrows
+UPDATE agent_tokens
+SET token_prefix = ?, token_hash = ?
+WHERE id = ? AND account_id = ? AND revoked_at IS NULL
+`
+
+type RotateAgentTokenSecretParams struct {
+	TokenPrefix string
+	TokenHash   string
+	ID          string
+	AccountID   string
+}
+
+func (q *Queries) RotateAgentTokenSecret(ctx context.Context, arg RotateAgentTokenSecretParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, rotateAgentTokenSecret,
+		arg.TokenPrefix,
+		arg.TokenHash,
+		arg.ID,
+		arg.AccountID,
+	)
 	if err != nil {
 		return 0, err
 	}

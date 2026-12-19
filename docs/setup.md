@@ -221,6 +221,8 @@ records oauth client-create \
 4. Copy the generated `client_id` and one-time `client_secret` into Gemini, then complete sign-in and consent when redirected to Records.
 5. Manage or revoke clients and active grants at any time from **Settings & MCP tokens** or via CLI (`records oauth client-list`, `client-revoke`, `grant-list`, `grant-revoke`).
 
+To regenerate a lost confidential client secret, use **Regenerate secret** in Settings or run `records oauth client-rotate-secret --client-id <app-id>`. The App ID and permission ceilings stay the same. Existing grants and pending authorization codes are invalidated by default, so reconnect. Use `--revoke-grants=false` for planned rotation when you intend to preserve grants. Refresh and code exchange require the new secret. Public PKCE clients have no secret to regenerate.
+
 *Compatibility & limitations*:
 - **Dynamic Client Registration (`POST /oauth/register`)** is **off by default** (`RECORDS_OAUTH_ALLOW_DCR=false`); enable it only if a client requires URL-only automated registration. Registration never grants data access without interactive user login and consent, and is rate-limited/capped with private/reserved IP redirect rejection.
 - **Client ID Metadata Documents (CIMD)** are not currently enabled (`client_id_metadata_document_supported: false`) to avoid outbound server-side metadata fetches/SSRF until explicitly needed.
@@ -247,6 +249,8 @@ Privacy and scope boundaries are enforced identically in the shared service laye
 - Restricted-token group/uncategorized visibility is filtered before `LIMIT` and pagination cursors.
 - Nested groups do not inherit visibility or obligations from parents or children.
 - Tokens with `--allow-uncategorized=false` cannot access private Uncategorized cases, Personal items, or private vendors/notes/rules.
+
+A lost manual token can be regenerated with **Regenerate** or `records token rotate --email <account-email> --token-id <token-id>`. The old token stops working immediately. Copy the new token when issued.
 
 ### 3. Streamable HTTP MCP (`/mcp`) & Gemini CLI Configuration
 

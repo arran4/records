@@ -143,6 +143,12 @@ func (c *RootCmd) NewToken() *Token {
 
 	}
 
+	{
+		subCmd := NewLazyCommand(func() Cmd { return v.NewTokenRotate() })
+		v.SubCommands["rotate"] = subCmd
+
+	}
+
 	v.SubCommands["help"] = func() Cmd {
 		return &InternalCommand{
 			Exec: func(args []string) error {

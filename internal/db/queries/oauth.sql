@@ -48,6 +48,11 @@ UPDATE oauth_clients
 SET revoked_at = COALESCE(revoked_at, ?), updated_at = ?
 WHERE id = ?;
 
+-- name: RotateOAuthClientSecret :execrows
+UPDATE oauth_clients
+SET client_secret_prefix = ?, client_secret_hash = ?, updated_at = ?
+WHERE id = ? AND (owner_account_id = ? OR ? = 1) AND revoked_at IS NULL AND token_endpoint_auth_method != 'none';
+
 -- name: InsertOAuthGrant :exec
 INSERT INTO oauth_grants (
     id, client_id, account_id, resource, scopes_json, allowed_group_ids_json,
@@ -107,6 +112,9 @@ WHERE code_hash = ?;
 UPDATE oauth_auth_codes
 SET used_at = ?, grant_id = ?
 WHERE id = ? AND used_at IS NULL;
+
+-- name: InvalidatePendingOAuthCodes :exec
+UPDATE oauth_auth_codes SET used_at = ? WHERE client_id = ? AND used_at IS NULL;
 
 -- name: InsertOAuthAccessToken :exec
 INSERT INTO oauth_access_tokens (

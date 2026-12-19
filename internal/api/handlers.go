@@ -215,6 +215,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request, actor
 		writeServiceError(w, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"token":       raw,
 		"agent_token": tok,
@@ -228,6 +229,17 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request, actor
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "id": tokID})
+}
+
+func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	tokID := r.PathValue("token_id")
+	raw, tok, err := s.svc.RotateAgentToken(r.Context(), actor, tokID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"token": raw, "agent_token": tok})
 }
 
 func (s *Server) handleGetContext(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {

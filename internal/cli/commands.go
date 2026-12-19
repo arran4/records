@@ -294,6 +294,30 @@ func TokenCreate(dataDir string, email string, name string, scopesCSV string, al
 	return nil
 }
 
+// TokenRotate is a subcommand `records token rotate` -- Atomically regenerate an active agent Bearer token secret while preserving its ID and permissions.
+//
+// Flags:
+//
+//	dataDir: --data-dir Persistent data directory
+//	email:   --email    Account email address (required)
+//	tokenID: --token-id Existing agent token UUID (required)
+func TokenRotate(dataDir string, email string, tokenID string) error {
+	cfg := loadConfig(dataDir)
+	ctx := context.Background()
+	svc, cleanup, err := openService(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	raw, tok, err := svc.RotateAgentTokenByEmail(ctx, email, tokenID)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("token_id=%s\nagent_token=%s\n", tok.ID, raw)
+	return nil
+}
+
 // MCP is a subcommand `records mcp` -- Run an authenticated stdio MCP server over stdin/stdout.
 //
 // Flags:
@@ -636,6 +660,30 @@ func OAuthClientRevoke(dataDir string, clientID string) error {
 		return err
 	}
 	fmt.Printf("revoked oauth client %s\n", clientID)
+	return nil
+}
+
+// OAuthClientRotateSecret is a subcommand `records oauth client-rotate-secret` -- Atomically regenerate a confidential OAuth client secret while keeping its App ID (client_id) stable.
+//
+// Flags:
+//
+//	dataDir:      --data-dir      Persistent data directory
+//	clientID:     --client-id     OAuth client ID (required)
+//	revokeGrants: --revoke-grants (default: true) Revoke existing grants and tokens issued to this client
+func OAuthClientRotateSecret(dataDir string, clientID string, revokeGrants bool) error {
+	cfg := loadConfig(dataDir)
+	ctx := context.Background()
+	svc, cleanup, err := openService(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	client, secret, err := svc.RotateOAuthClientSecretByID(ctx, clientID, revokeGrants)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("client_id=%s\nclient_secret=%s\ngrants_revoked=%v\n", client.ID, secret, revokeGrants)
 	return nil
 }
 
