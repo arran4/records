@@ -231,6 +231,15 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request, actor
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "id": tokID})
 }
 
+func (s *Server) handleListPermissions(w http.ResponseWriter, _ *http.Request, _ *domain.Actor) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stories":        domain.PermissionStories(),
+		"agent_scopes":   service.AllAgentScopes(),
+		"oauth_scopes":   service.OAuthAllowedScopes(),
+		"default_scopes": service.DefaultOAuthScopes(),
+	})
+}
+
 func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
 	tokID := r.PathValue("token_id")
 	raw, tok, err := s.svc.RotateAgentToken(r.Context(), actor, tokID)

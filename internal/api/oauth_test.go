@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -217,9 +218,7 @@ func (e *oauthTestEnv) runLoginAndAuthorize(t *testing.T, clientID, redirectURI,
 		t.Fatal("OAuth login footer must show the running version")
 	}
 	loginCSRF := extractHiddenInput(t, string(body), "csrf_token")
-	nextVal := extractHiddenInput(t, string(body), "next")
-	// Unescape HTML entity &#43; / &amp; if any.
-	nextVal = strings.ReplaceAll(nextVal, "&amp;", "&")
+	nextVal := html.UnescapeString(extractHiddenInput(t, string(body), "next"))
 
 	// Wrong password fails 401.
 	badForm := url.Values{"csrf_token": {loginCSRF}, "next": {nextVal}, "email": {"owner@example.test"}, "password": {"wrong-pass"}}
@@ -287,6 +286,8 @@ func (e *oauthTestEnv) runLoginAndAuthorize(t *testing.T, clientID, redirectURI,
 	// Submit real consent decision.
 	form := url.Values{
 		"csrf_token":            {csrf},
+		"requested_scope":       {html.UnescapeString(extractHiddenInput(t, consentHTML, "requested_scope"))},
+		"consent_proof":         {extractHiddenInput(t, consentHTML, "consent_proof")},
 		"client_id":             {clientID},
 		"redirect_uri":          {redirectURI},
 		"response_type":         {"code"},
@@ -301,7 +302,11 @@ func (e *oauthTestEnv) runLoginAndAuthorize(t *testing.T, clientID, redirectURI,
 		form.Set("action", "deny")
 	}
 	for _, sc := range strings.Fields(scope) {
-		form.Add("scope", sc)
+		if sc == domain.ScopeOfflineAccess {
+			form.Set("offline_access", "true")
+		} else {
+			form.Add("scope", sc)
+		}
 	}
 	if scope == "" {
 		form.Add("scope", domain.ScopeContextRead)

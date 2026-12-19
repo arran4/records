@@ -56,6 +56,7 @@ export const api = {
   listTokens: () => req('GET', '/api/v1/tokens'),
   createToken: (b) => req('POST', '/api/v1/tokens', b),
   revokeToken: (id) => req('DELETE', `/api/v1/tokens/${encodeURIComponent(id)}`),
+  listPermissions: () => req('GET', '/api/v1/permissions'),
   rotateToken: (id) => req('POST', `/api/v1/tokens/${encodeURIComponent(id)}/rotate`, {}),
 
   listOAuthClients: () => req('GET', '/api/v1/oauth/clients'),

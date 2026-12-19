@@ -132,7 +132,7 @@ func (s *Service) loadVendorLocations(ctx context.Context, q *sqlc.Queries, vend
 }
 
 func (s *Service) CreateVendor(ctx context.Context, actor *domain.Actor, in CreateVendorInput) (*domain.Vendor, error) {
-	if err := requireHuman(actor); err != nil {
+	if err := requireScope(actor, domain.ScopeVendorsWrite); err != nil {
 		return nil, err
 	}
 	in.CanonicalName = strings.TrimSpace(in.CanonicalName)
@@ -146,15 +146,22 @@ func (s *Service) CreateVendor(ctx context.Context, actor *domain.Actor, in Crea
 			return nil, err
 		}
 		cleanGroupID = &g
+	} else if !actor.CanAccessUncategorized() {
+		return nil, domain.ForbiddenError("private uncategorized vendor creation is not permitted for this token")
 	}
+	in.GroupID = cleanGroupID
+	return insertVendor(ctx, s.q, actor.AccountID, in)
+}
+
+func insertVendor(ctx context.Context, q *sqlc.Queries, accountID string, in CreateVendorInput) (*domain.Vendor, error) {
 	aliases := cleanStrings(in.Aliases)
 	now := nowUTC()
 	vid := id.New()
 
-	if err := s.q.InsertVendor(ctx, sqlc.InsertVendorParams{
+	if err := q.InsertVendor(ctx, sqlc.InsertVendorParams{
 		ID:             vid,
-		OwnerAccountID: actor.AccountID,
-		GroupID:        nullStrPtr(cleanGroupID),
+		OwnerAccountID: accountID,
+		GroupID:        nullStrPtr(in.GroupID),
 		CanonicalName:  in.CanonicalName,
 		AliasesJson:    encodeJSON(aliases),
 		CreatedAt:      now,
@@ -164,8 +171,8 @@ func (s *Service) CreateVendor(ctx context.Context, actor *domain.Actor, in Crea
 	}
 	return &domain.Vendor{
 		ID:             vid,
-		OwnerAccountID: actor.AccountID,
-		GroupID:        cleanGroupID,
+		OwnerAccountID: accountID,
+		GroupID:        in.GroupID,
 		CanonicalName:  in.CanonicalName,
 		Aliases:        aliases,
 		Locations:      []domain.VendorLocation{},
@@ -175,7 +182,7 @@ func (s *Service) CreateVendor(ctx context.Context, actor *domain.Actor, in Crea
 }
 
 func (s *Service) CreateVendorLocation(ctx context.Context, actor *domain.Actor, vendorID string, in CreateVendorLocationInput) (*domain.VendorLocation, error) {
-	if err := requireHuman(actor); err != nil {
+	if err := requireScope(actor, domain.ScopeVendorsWrite); err != nil {
 		return nil, err
 	}
 	if err := s.requireVendorVisible(ctx, s.q, actor, vendorID); err != nil {
@@ -185,13 +192,17 @@ func (s *Service) CreateVendorLocation(ctx context.Context, actor *domain.Actor,
 	if in.DisplayName == "" {
 		return nil, domain.ValidationError("invalid_vendor_location", "display_name is required", nil)
 	}
+	return insertVendorLocation(ctx, s.q, vendorID, in)
+}
+
+func insertVendorLocation(ctx context.Context, q *sqlc.Queries, vendorID string, in CreateVendorLocationInput) (*domain.VendorLocation, error) {
 	now := nowUTC()
 	lid := id.New()
 	addr := strings.TrimSpace(in.Address)
 	loc := strings.TrimSpace(in.Locality)
 	ctry := strings.TrimSpace(in.Country)
 	store := strings.TrimSpace(in.StoreNumber)
-	if err := s.q.InsertVendorLocation(ctx, sqlc.InsertVendorLocationParams{
+	if err := q.InsertVendorLocation(ctx, sqlc.InsertVendorLocationParams{
 		ID:          lid,
 		VendorID:    vendorID,
 		DisplayName: in.DisplayName,
@@ -285,6 +296,45 @@ func (s *Service) canonicalizeFactsVendorTx(ctx context.Context, q *sqlc.Queries
 		}
 	}
 	_ = scope
+	return nil
+}
+
+// recordProposalMerchantTx permits only incidental creation in the current case's
+// authorized scope. It never edits another merchant or creates in a suggested destination.
+func recordProposalMerchantTx(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, scope domain.Scope, facts *domain.RecordFacts) error {
+	if actor.Kind != domain.ActorAgent {
+		return nil
+	}
+	if facts.VendorID == "" && strings.TrimSpace(facts.VendorName) != "" {
+		in := CreateVendorInput{CanonicalName: strings.TrimSpace(facts.VendorName)}
+		if scope.Kind == domain.ScopeGroup {
+			in.GroupID = &scope.GroupID
+		}
+		vendor, err := insertVendor(ctx, q, actor.AccountID, in)
+		if err != nil {
+			return err
+		}
+		facts.VendorID = vendor.ID
+	}
+	if facts.VendorID == "" || facts.VendorLocationID != "" || strings.TrimSpace(facts.VendorLocationName) == "" {
+		return nil
+	}
+	vis, err := q.GetVendorVisibility(ctx, facts.VendorID)
+	if err != nil {
+		return err
+	}
+	if scope.Kind == domain.ScopeGroup {
+		if vis.GroupID.String != scope.GroupID {
+			return nil
+		}
+	} else if vis.GroupID.Valid || vis.OwnerAccountID != actor.AccountID {
+		return nil
+	}
+	location, err := insertVendorLocation(ctx, q, facts.VendorID, CreateVendorLocationInput{DisplayName: strings.TrimSpace(facts.VendorLocationName)})
+	if err != nil {
+		return err
+	}
+	facts.VendorLocationID = location.ID
 	return nil
 }
 

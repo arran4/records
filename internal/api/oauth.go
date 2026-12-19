@@ -1,7 +1,9 @@
 package api
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
 	"encoding/base64"
@@ -39,15 +41,13 @@ const (
 )
 
 type oauthScopeOption struct {
-	Name    string
-	Label   string
-	Checked bool
+	Name  string
+	Label string
 }
 
 type oauthGroupOption struct {
 	ID          string
 	DisplayName string
-	Checked     bool
 }
 
 var oauthScopeDescriptions = map[string]string{
@@ -59,6 +59,7 @@ var oauthScopeDescriptions = map[string]string{
 	domain.ScopeTasksClaim:          "List and claim eligible AI processing tasks",
 	domain.ScopeProposalsWrite:      "Submit extraction/allocation/asset proposals (never auto-approves)",
 	domain.ScopeAssetsRead:          "Read authorized inventory and warranty records",
+	domain.ScopeVendorsWrite:        "Independently create canonical vendors and branch locations",
 	domain.ScopeOfflineAccess:       "Issue rotating refresh tokens for unattended sessions",
 }
 
@@ -339,48 +340,54 @@ func (s *Server) currentHumanSession(r *http.Request) (*domain.Actor, *domain.Se
 	return actor, sess
 }
 
+// consentProof authenticates the rendered request using the HTTP-only browser
+// session token. A submitted form cannot substitute a wider requested scope ceiling.
+func consentProof(r *http.Request, fields ...string) string {
+	cookie, err := r.Cookie("records_session")
+	if err != nil {
+		return ""
+	}
+	payload, _ := json.Marshal(fields)
+	mac := hmac.New(sha256.New, []byte(cookie.Value))
+	_, _ = mac.Write(payload)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
 func (s *Server) renderConsentPage(w http.ResponseWriter, r *http.Request, actor *domain.Actor, sess *domain.Session, client *domain.OAuthClient, redirectURI, resource, state, codeChallenge, codeChallengeMethod string, reqScopes []string, errMsg string, status int) {
 	groups, _ := s.svc.ListGroups(r.Context(), actor)
+	boundary := domain.GroupAccess{Mode: client.GroupAccessMode, IDs: client.AllowedGroupIDs}
 	var groupOpts []oauthGroupOption
 	for _, g := range groups {
-		if len(client.AllowedGroupIDs) > 0 && !slices.Contains(client.AllowedGroupIDs, g.ID) {
-			continue
+		if boundary.Allows(g.ID) {
+			groupOpts = append(groupOpts, oauthGroupOption{ID: g.ID, DisplayName: g.DisplayName})
 		}
-		groupOpts = append(groupOpts, oauthGroupOption{
-			ID:          g.ID,
-			DisplayName: g.DisplayName,
-			Checked:     len(client.AllowedGroupIDs) > 0 && slices.Contains(client.AllowedGroupIDs, g.ID),
-		})
+	}
+	var stories []domain.PermissionStory
+	for _, story := range domain.PermissionStories() {
+		if story.Implemented && !slices.ContainsFunc(story.Scopes, func(scope string) bool { return !slices.Contains(reqScopes, scope) }) {
+			stories = append(stories, story)
+		}
 	}
 	var scopeOpts []oauthScopeOption
-	for _, sc := range client.Scopes {
-		checked := len(reqScopes) == 0 || slices.Contains(reqScopes, sc)
-		scopeOpts = append(scopeOpts, oauthScopeOption{
-			Name:    sc,
-			Label:   oauthScopeDescriptions[sc],
-			Checked: checked,
-		})
+	for _, scope := range reqScopes {
+		if scope == domain.ScopeOfflineAccess {
+			continue
+		}
+		scopeOpts = append(scopeOpts, oauthScopeOption{Name: scope, Label: oauthScopeDescriptions[scope]})
 	}
+	requestedScope := strings.Join(reqScopes, " ")
+	proof := consentProof(r, client.ID, redirectURI, resource, state, codeChallenge, codeChallengeMethod, requestedScope)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = oauthConsentTmpl.Execute(w, map[string]any{
-		"Version":             s.svc.AppVersion(),
-		"AccountName":         actor.DisplayName,
-		"AccountEmail":        actor.Email,
-		"ClientID":            client.ID,
-		"ClientName":          client.Name,
-		"IsDynamic":           client.RegistrationSource == "dynamic",
-		"RedirectURI":         redirectURI,
-		"Resource":            resource,
-		"State":               state,
-		"CodeChallenge":       codeChallenge,
-		"CodeChallengeMethod": codeChallengeMethod,
-		"CSRFToken":           sess.CSRFToken,
-		"Scopes":              scopeOpts,
-		"AllowUncatOption":    client.AllowUncategorized,
-		"AllowUncatChecked":   client.AllowUncategorized,
-		"Groups":              groupOpts,
-		"Error":               errMsg,
+		"Version": s.svc.AppVersion(), "AccountName": actor.DisplayName, "AccountEmail": actor.Email,
+		"ClientID": client.ID, "ClientName": client.Name, "IsDynamic": client.RegistrationSource == "dynamic",
+		"RedirectURI": redirectURI, "Resource": resource, "State": state, "CodeChallenge": codeChallenge,
+		"CodeChallengeMethod": codeChallengeMethod, "CSRFToken": sess.CSRFToken, "RequestedScope": requestedScope,
+		"ConsentProof": proof, "Stories": stories, "Scopes": scopeOpts,
+		"OfflineAvailable": slices.Contains(reqScopes, domain.ScopeOfflineAccess) && slices.Contains(client.GrantTypes, "refresh_token"),
+		"AllowUncatOption": client.AllowUncategorized, "Groups": groupOpts,
+		"AllowAllGroups": boundary.Mode == domain.GroupAccessAll, "Error": errMsg,
 	})
 }
 
@@ -479,8 +486,8 @@ func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 	codeChallengeMethod := r.FormValue("code_challenge_method")
 	resourceParam := r.FormValue("resource")
 
-	client, resource, _, errCode, errDesc := s.validateAuthorizeParams(
-		r, clientID, redirectURI, responseType, codeChallenge, codeChallengeMethod, resourceParam, "",
+	client, resource, requestedScopes, errCode, errDesc := s.validateAuthorizeParams(
+		r, clientID, redirectURI, responseType, codeChallenge, codeChallengeMethod, resourceParam, r.FormValue("requested_scope"),
 	)
 	if errCode == "invalid_client" || errCode == "invalid_redirect_uri" {
 		http.Error(w, errDesc, http.StatusBadRequest)
@@ -501,18 +508,23 @@ func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
 		return
 	}
+	proof := consentProof(r, clientID, redirectURI, resource, state, codeChallenge, codeChallengeMethod, strings.Join(requestedScopes, " "))
+	if proof == "" || !constantTimeStrEqual(proof, r.FormValue("consent_proof")) {
+		http.Error(w, "authorization request changed; restart the connection", http.StatusForbidden)
+		return
+	}
 	if r.FormValue("action") == "deny" {
 		s.logStage(r, slog.LevelInfo, "oauth.consent", "result", "denied", "reason", "access_denied")
 		writeOAuthRedirectError(w, r, redirectURI, "access_denied", "user denied authorization", state)
 		return
 	}
 
-	chosenScopes := r.Form["scope"]
-	if len(chosenScopes) == 0 {
-		s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, nil, "Select at least one scope or click Deny.", http.StatusBadRequest)
-		return
+	chosenScopes := slices.DeleteFunc(r.Form["scope"], func(scope string) bool { return scope == domain.ScopeOfflineAccess })
+	if r.FormValue("offline_access") == "true" {
+		chosenScopes = append(chosenScopes, domain.ScopeOfflineAccess)
 	}
 	allowUncat := r.FormValue("allow_uncategorized") == "true"
+	groupAccessMode := r.FormValue("group_access_mode")
 	groupIDs := r.Form["group_id"]
 
 	code, err := s.svc.IssueOAuthAuthorizationCode(r.Context(), actor, service.IssueOAuthAuthCodeInput{
@@ -523,12 +535,15 @@ func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 		Resource:            resource,
 		PublicURL:           s.cfg.PublicURL,
 		Scopes:              chosenScopes,
+		PermissionStories:   r.Form["story"],
+		RequestedScopes:     requestedScopes,
+		GroupAccessMode:     groupAccessMode,
 		AllowedGroupIDs:     groupIDs,
 		AllowUncategorized:  allowUncat,
 	})
 	if err != nil {
 		s.logStage(r, slog.LevelWarn, "oauth.consent", "result", "rejected", "reason", classifyOAuthReason("", err.Error()))
-		s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, chosenScopes, err.Error(), http.StatusBadRequest)
+		s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, requestedScopes, err.Error(), http.StatusBadRequest)
 		return
 	}
 	s.logStage(r, slog.LevelInfo, "oauth.consent",

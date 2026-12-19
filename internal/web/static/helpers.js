@@ -239,3 +239,39 @@ export function deriveReviewActions(c) {
     requiresSkipAIOnApprove: false,
   };
 }
+
+export function renderPermissionFields(policy, prefix, groups, oauth = false) {
+  const scopes = (oauth ? policy.oauth_scopes : policy.agent_scopes).filter((scope) => scope !== 'human:approve' && scope !== 'offline_access');
+  return `
+    <div class="fields">
+      <label class="field">Private Uncategorized access<select id="${prefix}Uncat"><option value="false">Denied</option><option value="true">Allowed</option></select></label>
+      <label class="field">Group access<select id="${prefix}GroupMode"><option value="none">No groups</option><option value="selected">Only selected groups below</option><option value="all">All my accessible groups</option></select></label>
+    </div>
+    <div class="stack" style="gap:4px">
+      <small><b>What this assistant can do</b></small>
+      ${policy.stories.map((story) => `
+        <label style="display:flex;align-items:flex-start;gap:6px;font-size:0.86rem">
+          <input type="checkbox" class="${prefix}-story" value="${esc(story.id)}" ${story.implemented ? (story.default ? 'checked' : '') : 'disabled'}>
+          <span><strong>${esc(story.label)}</strong>${story.implemented ? '' : ' (planned)'} — ${esc(story.description)}<br><small>${esc(story.restrictions)}</small><br><small>${esc(story.scopes.join(', '))}</small></span>
+        </label>`).join('')}
+    </div>
+    <div class="stack" style="gap:4px">
+      <small><b>Selected groups</b> (used only with selected group access)</small>
+      <div class="row wrap" style="gap:10px">
+        ${groups.map((group) => `<label><input type="checkbox" class="${prefix}-group" value="${esc(group.id)}"> ${esc(group.display_name)}</label>`).join('')}
+      </div>
+    </div>
+    ${oauth ? `<label><input type="checkbox" id="${prefix}Offline"> Allow persistent OAuth access if consented (offline_access)</label>` : ''}
+    <details>
+      <summary>Advanced: extra or custom machine scopes</summary>
+      <div class="row wrap" style="gap:10px;margin-top:6px">
+        ${scopes.map((scope) => `<label><input type="checkbox" class="${prefix}-scope" value="${esc(scope)}"> <code>${esc(scope)}</code></label>`).join('')}
+      </div>
+    </details>`;
+}
+
+export function credentialBoundaryText(credential, groups) {
+  const groupNames = (credential.allowed_group_ids || []).map((id) => groups.find((group) => group.id === id)?.display_name || id);
+  const groupAccess = credential.group_access_mode === 'none' ? 'No groups' : groupNames.length ? groupNames.join(', ') : 'All accessible groups';
+  return `${groupAccess} / ${credential.allow_uncategorized ? 'Uncategorized allowed' : 'No Uncategorized'}`;
+}

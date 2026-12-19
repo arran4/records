@@ -12,6 +12,8 @@ import {
   upsertAllocationList,
   deriveReviewActions,
   buildAIQueueRequest,
+  renderPermissionFields,
+  credentialBoundaryText,
 } from './helpers.js';
 
 test('currency formatting and parsing across exponents', () => {
@@ -212,4 +214,20 @@ test('buildAIQueueRequest preserves the existing initial task unless facts or fe
     comment: 'Check the date',
   });
   assert.equal(c.facts.lines[0].description, 'Item');
+});
+
+test('permission controls keep group, Uncategorized and persistent OAuth access independent', () => {
+  const policy = { stories: [{ id: 'process_inbox', label: 'Process receipts', description: 'Process evidence', restrictions: 'No approval', scopes: ['cases:read'], implemented: true, default: true }], agent_scopes: ['cases:read', 'human:approve'], oauth_scopes: ['cases:read', 'offline_access'] };
+  const groups = [{ id: 'g1', display_name: 'Household' }];
+  const manual = renderPermissionFields(policy, 't', groups);
+  assert.match(manual, /id="tUncat"><option value="false">Denied/);
+  assert.match(manual, /id="tGroupMode"><option value="none">No groups/);
+  assert.match(manual, /class="t-story" value="process_inbox" checked/);
+  assert.doesNotMatch(manual, /human:approve|tOffline/);
+  const oauth = renderPermissionFields(policy, 'oc', groups, true);
+  assert.match(oauth, /id="ocOffline">/);
+  assert.doesNotMatch(oauth, /class="oc-scope" value="offline_access"/);
+  assert.equal(credentialBoundaryText({ group_access_mode: 'none', allowed_group_ids: [], allow_uncategorized: true }, groups), 'No groups / Uncategorized allowed');
+  assert.equal(credentialBoundaryText({ group_access_mode: 'selected', allowed_group_ids: ['g1'], allow_uncategorized: false }, groups), 'Household / No Uncategorized');
+  assert.equal(credentialBoundaryText({ allowed_group_ids: [], allow_uncategorized: false }, groups), 'All accessible groups / No Uncategorized');
 });

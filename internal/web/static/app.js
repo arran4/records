@@ -10,6 +10,8 @@ import {
   upsertAllocationList,
   deriveReviewActions,
   buildAIQueueRequest,
+  renderPermissionFields,
+  credentialBoundaryText,
 } from './helpers.js';
 
 const $ = (s) => document.querySelector(s);
@@ -31,6 +33,7 @@ const state = {
   tokens: [],
   oauthClients: [],
   oauthGrants: [],
+  permissions: { stories: [], agent_scopes: [], oauth_scopes: [] },
   users: [],
   activeCase: null,
   activeHistory: [],
@@ -118,14 +121,16 @@ async function loadCurrentViewData() {
       state.ledger = await api.getLedger(state.groupId);
     }
   } else if (state.page === 'settings') {
-    const [tRes, cRes, gRes] = await Promise.all([
+    const [tRes, cRes, gRes, pRes] = await Promise.all([
       api.listTokens(),
       api.listOAuthClients(),
       api.listOAuthGrants(),
+      api.listPermissions(),
     ]);
     state.tokens = tRes.items || [];
     state.oauthClients = cRes.items || [];
     state.oauthGrants = gRes.items || [];
+    state.permissions = pRes || { stories: [], agent_scopes: [], oauth_scopes: [] };
     if (state.auth.actor?.is_admin) {
       const uRes = await api.listUsers();
       state.users = uRes.items || [];
@@ -925,6 +930,19 @@ function renderNotesAndRules(groupId = '', heading = 'Account rules & notes') {
   `;
 }
 
+function readPermissionFields(prefix) {
+  const checked = (suffix) => [...document.querySelectorAll(`.${prefix}-${suffix}:checked`)].map((element) => element.value);
+  const groupMode = $(`#${prefix}GroupMode`).value;
+  const scopes = checked('scope');
+  if ($(`#${prefix}Offline`)?.checked) scopes.push('offline_access');
+  return {
+    permission_stories: checked('story'), scopes,
+    group_access_mode: groupMode,
+    allowed_group_ids: groupMode === 'selected' ? checked('group') : [],
+    allow_uncategorized: $(`#${prefix}Uncat`).value === 'true',
+  };
+}
+
 function renderSettings() {
   const groups = state.context.groups || [];
   const contacts = state.context.contacts || [];
@@ -947,18 +965,18 @@ function renderSettings() {
         ${state.lastIssuedToken ? `<div class="callout warn"><b>Copy token now (shown once):</b> <code>${esc(state.lastIssuedToken)}</code> <button type="button" data-copy-text="${esc(state.lastIssuedToken)}">Copy token</button> <button type="button" data-dismiss-issued="token">Done</button></div>` : ''}
         <div class="fields">
           <label class="field">Token name<input id="tName" placeholder="Local coding agent"></label>
-          <label class="field">Private Uncategorized access<select id="tUncat"><option value="true">Allowed</option><option value="false">Denied</option></select></label>
         </div>
+        ${renderPermissionFields(state.permissions, 't', groups)}
         <div><button id="createTokenBtn" class="primary">Create agent token</button></div>
         <div class="table">
           <table>
-            <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Status</th><th></th></tr></thead>
+            <thead><tr><th>Name</th><th>Prefix</th><th>Scopes & access</th><th>Status</th><th></th></tr></thead>
             <tbody>
               ${state.tokens.map((t) => `
                 <tr>
                   <td><strong>${esc(t.name)}</strong></td>
                   <td><code>${esc(t.token_prefix)}...</code></td>
-                  <td><small>${esc((t.scopes || []).join(', '))}</small></td>
+                  <td><small>${esc((t.scopes || []).join(', '))}<br>${esc(credentialBoundaryText(t, groups))}</small></td>
                   <td>${t.revoked_at ? `<span class="tag needs_information">Revoked</span>` : `<span class="tag approved">Active</span>`}</td>
                   <td class="row wrap" style="gap:6px">${t.revoked_at ? '' : `<button data-rotate-token="${esc(t.id)}">Regenerate</button><button data-revoke-token="${t.id}">Revoke</button>`}</td>
                 </tr>
@@ -978,14 +996,8 @@ function renderSettings() {
           <label class="field">Client name<input id="ocName" placeholder="Gemini Connected App"></label>
           <label class="field">Exact redirect URI (comma-separated for multiple)<input id="ocRedirect" placeholder="https://oauth-redirect.googleusercontent.com/r/..."></label>
           <label class="field">Authentication method<select id="ocAuthMethod"><option value="client_secret_basic">Confidential (HTTP Basic secret)</option><option value="client_secret_post">Confidential (POST body secret)</option><option value="none">Public (PKCE S256 only, no secret)</option></select></label>
-          <label class="field">Private Uncategorized access ceiling<select id="ocUncat"><option value="true">Allowed (if consented)</option><option value="false">Denied</option></select></label>
         </div>
-        <div class="stack" style="gap:4px">
-          <small><b>Allowed groups ceiling</b> (leave unchecked to allow selecting any accessible group at consent time):</small>
-          <div class="row wrap" style="gap:10px">
-            ${groups.map((g) => `<label style="display:flex;align-items:center;gap:6px;font-size:0.86rem"><input type="checkbox" class="oc-group" value="${esc(g.id)}"> ${esc(g.display_name)}</label>`).join('')}
-          </div>
-        </div>
+        ${renderPermissionFields(state.permissions, 'oc', groups, true)}
         <div><button id="createOAuthClientBtn" class="primary">Register OAuth client</button></div>
         <div class="table">
           <table>
@@ -993,7 +1005,7 @@ function renderSettings() {
             <tbody>
               ${state.oauthClients.map((c) => `
                 <tr>
-                  <td><strong>${esc(c.name)}</strong></td>
+                  <td><strong>${esc(c.name)}</strong><br><small>${esc((c.scopes || []).join(', '))}<br>${esc(credentialBoundaryText(c, groups))}</small></td>
                   <td><code>${esc(c.id)}</code> <button type="button" data-copy-text="${esc(c.id)}">Copy</button></td>
                   <td><small>${esc(c.registration_source)} / ${c.token_endpoint_auth_method === 'none' ? 'Public PKCE (no secret)' : esc(c.token_endpoint_auth_method)}</small></td>
                   <td><small>${(c.redirect_uris || []).map((u) => `<code>${esc(u)}</code>`).join('<br>')}</small></td>
@@ -1013,7 +1025,7 @@ function renderSettings() {
                 <tr>
                   <td><strong>${esc(g.client_name)}</strong><br><small><code>${esc(g.client_id)}</code></small></td>
                   <td><small>${esc((g.scopes || []).join(', '))}</small></td>
-                  <td><small>${g.allow_uncategorized ? 'Uncat OK' : 'No uncat'} / ${(g.allowed_group_ids || []).length ? `${g.allowed_group_ids.length} group(s)` : 'All accessible'}</small></td>
+                  <td><small>${esc(credentialBoundaryText(g, groups))}</small></td>
                   <td><small>${esc(g.last_used_at ? g.last_used_at.slice(0, 19).replace('T', ' ') : 'Never')}</small></td>
                   <td>${g.revoked_at ? `<span class="tag needs_information">Revoked</span>` : `<span class="tag approved">Active</span>`}</td>
                   <td>${g.revoked_at ? '' : `<button data-revoke-oauth-grant="${esc(g.id)}">Revoke</button>`}</td>
@@ -1558,7 +1570,7 @@ document.addEventListener('click', async (e) => {
       case 'createTokenBtn': {
         const res = await api.createToken({
           name: $('#tName').value.trim() || 'Agent token',
-          allow_uncategorized: $('#tUncat').value === 'true',
+          ...readPermissionFields('t'),
         });
         state.lastIssuedToken = res.token;
         state.tokens = (await api.listTokens()).items || [];
@@ -1568,13 +1580,11 @@ document.addEventListener('click', async (e) => {
       }
       case 'createOAuthClientBtn': {
         const redirectURIs = ($('#ocRedirect').value || '').split(',').map((s) => s.trim()).filter(Boolean);
-        const allowedGroupIDs = [...document.querySelectorAll('.oc-group:checked')].map((el) => el.value);
         const res = await api.createOAuthClient({
           name: $('#ocName').value.trim(),
           redirect_uris: redirectURIs,
           token_endpoint_auth_method: $('#ocAuthMethod').value,
-          allow_uncategorized: $('#ocUncat').value === 'true',
-          allowed_group_ids: allowedGroupIDs,
+          ...readPermissionFields('oc'),
         });
         state.lastIssuedOAuthClient = res;
         state.oauthClients = (await api.listOAuthClients()).items || [];

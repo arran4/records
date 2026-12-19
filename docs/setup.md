@@ -242,7 +242,9 @@ records token create \
   --groups "<group-uuid>"
 ```
 
-Available scopes: `cases:capture`, `cases:read`, `tasks:claim`, `proposals:write`, `context:read`, `attachments:read`, `attachments:preview_only`, `human:approve`.
+Choose workflow stories in Settings or use `--stories upload_receipts,process_inbox,find_records,manage_merchants` with the CLI, selecting only the workflows required. The advanced scopes are `cases:capture`, `cases:read`, `tasks:claim`, `proposals:write`, `context:read`, `attachments:read`, `attachments:preview_only`, `assets:read`, and `vendors:write`. Approval requires a human session. `organise_records` is planned and grants no permissions.
+
+Use `--group-access-mode selected --groups <group-id>` to restrict access, or `--group-access-mode none --allow-uncategorized=true` for private-only access. `all` means all accessible groups. Private access is independent. OAuth also exposes `offline_access` as an independent consent choice.
 
 Privacy and scope boundaries are enforced identically in the shared service layer:
 - Cases marked `human_only` or unreleased `human_first`, their linked inventory assets, and repayments linked to them are hidden (`404` / omitted from queues, search, ledger, and context) from agents.

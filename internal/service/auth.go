@@ -30,6 +30,7 @@ func AllAgentScopes() []string {
 		domain.ScopeTasksClaim,
 		domain.ScopeProposalsWrite,
 		domain.ScopeAssetsRead,
+		domain.ScopeVendorsWrite,
 		domain.ScopeHumanApprove,
 	}
 }
@@ -350,8 +351,9 @@ func (s *Service) AuthenticateBearerToken(ctx context.Context, rawToken string) 
 	for _, sc := range scopeList {
 		scopes[sc] = true
 	}
-	allowedGroups := make(map[string]bool, len(groupList))
-	for _, gid := range groupList {
+	groupAccess := domain.GroupAccessFromStored(groupList)
+	allowedGroups := make(map[string]bool, len(groupAccess.IDs))
+	for _, gid := range groupAccess.IDs {
 		if gid != "" {
 			allowedGroups[gid] = true
 		}
@@ -371,7 +373,7 @@ func (s *Service) AuthenticateBearerToken(ctx context.Context, rawToken string) 
 		TokenID:            row.ID,
 		Scopes:             scopes,
 		AllowedGroupIDs:    allowedGroups,
-		HasGroupFilter:     len(allowedGroups) > 0,
+		HasGroupFilter:     groupAccess.Mode != domain.GroupAccessAll,
 		AllowUncategorized: row.AllowUncategorized != 0,
 		IsAdmin:            false,
 	}, nil
@@ -379,7 +381,9 @@ func (s *Service) AuthenticateBearerToken(ctx context.Context, rawToken string) 
 
 type CreateAgentTokenInput struct {
 	Name               string   `json:"name"`
+	PermissionStories  []string `json:"permission_stories,omitempty"`
 	Scopes             []string `json:"scopes"`
+	GroupAccessMode    string   `json:"group_access_mode,omitempty"` // "" | "all" | "selected"
 	AllowedGroupIDs    []string `json:"allowed_group_ids,omitempty"`
 	AllowUncategorized *bool    `json:"allow_uncategorized,omitempty"`
 }
@@ -393,19 +397,24 @@ func (s *Service) CreateAgentToken(ctx context.Context, actor *domain.Actor, in 
 	if in.Name == "" {
 		return "", nil, domain.ValidationError("invalid_token_name", "token name is required", nil)
 	}
+	groupAccess, err := domain.ResolveGroupAccess(in.GroupAccessMode, in.AllowedGroupIDs)
+	if err != nil {
+		return "", nil, err
+	}
+	in.Scopes, err = domain.ResolvePermissionScopes(in.PermissionStories, in.Scopes, DefaultAgentScopes())
+	if err != nil {
+		return "", nil, err
+	}
 	validScopes := map[string]bool{}
 	for _, sc := range AllAgentScopes() {
 		validScopes[sc] = true
-	}
-	if len(in.Scopes) == 0 {
-		in.Scopes = DefaultAgentScopes()
 	}
 	for _, sc := range in.Scopes {
 		if !validScopes[sc] {
 			return "", nil, domain.ValidationError("invalid_scope", fmt.Sprintf("unknown scope %q", sc), nil)
 		}
 	}
-	for _, gid := range in.AllowedGroupIDs {
+	for _, gid := range groupAccess.IDs {
 		if err := requireGroupAccess(ctx, s.q, actor, gid); err != nil {
 			return "", nil, domain.ForbiddenError(fmt.Sprintf("cannot bind token to inaccessible group %q", gid))
 		}
@@ -431,11 +440,7 @@ func (s *Service) CreateAgentToken(ctx context.Context, actor *domain.Actor, in 
 	tokID := id.New()
 
 	scopesJSON := encodeJSON(in.Scopes)
-	groupIDs := in.AllowedGroupIDs
-	if groupIDs == nil {
-		groupIDs = []string{}
-	}
-	groupIDsJSON := encodeJSON(groupIDs)
+	groupIDsJSON := encodeJSON(groupAccess.StoredIDs())
 
 	if err := s.q.InsertAgentToken(ctx, sqlc.InsertAgentTokenParams{
 		ID:                  tokID,
@@ -457,7 +462,8 @@ func (s *Service) CreateAgentToken(ctx context.Context, actor *domain.Actor, in 
 		Name:               in.Name,
 		TokenPrefix:        prefix,
 		Scopes:             in.Scopes,
-		AllowedGroupIDs:    groupIDs,
+		GroupAccessMode:    groupAccess.Mode,
+		AllowedGroupIDs:    groupAccess.IDs,
 		AllowUncategorized: allowUncat,
 		CreatedAt:          now,
 	}, nil
@@ -508,10 +514,9 @@ func (s *Service) ListAgentTokens(ctx context.Context, actor *domain.Actor) ([]d
 			CreatedAt:          r.CreatedAt,
 		}
 		_ = json.Unmarshal([]byte(r.ScopesJson), &tok.Scopes)
-		_ = json.Unmarshal([]byte(r.AllowedGroupIdsJson), &tok.AllowedGroupIDs)
-		if tok.AllowedGroupIDs == nil {
-			tok.AllowedGroupIDs = []string{}
-		}
+		groupAccess := domain.GroupAccessFromStored(parseJSONSlice(r.AllowedGroupIdsJson))
+		tok.GroupAccessMode = groupAccess.Mode
+		tok.AllowedGroupIDs = groupAccess.IDs
 		out = append(out, tok)
 	}
 	return out, nil
@@ -591,10 +596,9 @@ func (s *Service) RotateAgentToken(ctx context.Context, actor *domain.Actor, tok
 			CreatedAt:          row.CreatedAt,
 		}
 		_ = json.Unmarshal([]byte(row.ScopesJson), &tok.Scopes)
-		_ = json.Unmarshal([]byte(row.AllowedGroupIdsJson), &tok.AllowedGroupIDs)
-		if tok.AllowedGroupIDs == nil {
-			tok.AllowedGroupIDs = []string{}
-		}
+		groupAccess := domain.GroupAccessFromStored(parseJSONSlice(row.AllowedGroupIdsJson))
+		tok.GroupAccessMode = groupAccess.Mode
+		tok.AllowedGroupIDs = groupAccess.IDs
 		updated = tok
 		return nil
 	})

@@ -44,6 +44,7 @@ func OAuthAllowedScopes() []string {
 		domain.ScopeTasksClaim,
 		domain.ScopeProposalsWrite,
 		domain.ScopeAssetsRead,
+		domain.ScopeVendorsWrite,
 		domain.ScopeOfflineAccess,
 	}
 }
@@ -284,7 +285,9 @@ type CreateOAuthClientInput struct {
 	RedirectURIs            []string `json:"redirect_uris"`
 	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method,omitempty"`
 	GrantTypes              []string `json:"grant_types,omitempty"`
+	PermissionStories       []string `json:"permission_stories,omitempty"`
 	Scopes                  []string `json:"scopes,omitempty"`
+	GroupAccessMode         string   `json:"group_access_mode,omitempty"`
 	AllowedGroupIDs         []string `json:"allowed_group_ids,omitempty"`
 	AllowUncategorized      *bool    `json:"allow_uncategorized,omitempty"`
 }
@@ -326,6 +329,14 @@ func (s *Service) CreateOAuthClient(ctx context.Context, actor *domain.Actor, in
 	if authMethod != "client_secret_basic" && authMethod != "client_secret_post" && authMethod != "none" {
 		return nil, "", domain.ValidationError("invalid_client_metadata", "unsupported token_endpoint_auth_method", nil)
 	}
+	groupAccess, err := domain.ResolveGroupAccess(in.GroupAccessMode, in.AllowedGroupIDs)
+	if err != nil {
+		return nil, "", err
+	}
+	in.Scopes, err = domain.ResolvePermissionScopes(in.PermissionStories, in.Scopes, DefaultOAuthScopes())
+	if err != nil {
+		return nil, "", err
+	}
 	scopes, err := validateOAuthScopes(in.Scopes, DefaultOAuthScopes())
 	if err != nil {
 		return nil, "", err
@@ -334,8 +345,7 @@ func (s *Service) CreateOAuthClient(ctx context.Context, actor *domain.Actor, in
 	if err != nil {
 		return nil, "", err
 	}
-	groupIDs := dedupeStrings(in.AllowedGroupIDs)
-	for _, gid := range groupIDs {
+	for _, gid := range groupAccess.IDs {
 		if err := requireGroupAccess(ctx, s.q, actor, gid); err != nil {
 			return nil, "", domain.ForbiddenError(fmt.Sprintf("cannot bind OAuth client to inaccessible group %q", gid))
 		}
@@ -374,7 +384,7 @@ func (s *Service) CreateOAuthClient(ctx context.Context, actor *domain.Actor, in
 		RedirectUrisJson:        encodeJSON(cleanURIs),
 		GrantTypesJson:          encodeJSON(grantTypes),
 		ScopesJson:              encodeJSON(scopes),
-		AllowedGroupIdsJson:     encodeJSON(groupIDs),
+		AllowedGroupIdsJson:     encodeJSON(groupAccess.StoredIDs()),
 		AllowUncategorized:      allowUncatInt,
 		CreatedAt:               now,
 		UpdatedAt:               now,
@@ -391,7 +401,8 @@ func (s *Service) CreateOAuthClient(ctx context.Context, actor *domain.Actor, in
 		RedirectURIs:            cleanURIs,
 		GrantTypes:              grantTypes,
 		Scopes:                  scopes,
-		AllowedGroupIDs:         groupIDs,
+		GroupAccessMode:         groupAccess.Mode,
+		AllowedGroupIDs:         groupAccess.IDs,
 		AllowUncategorized:      allowUncat,
 		CreatedAt:               now,
 		UpdatedAt:               now,
@@ -532,6 +543,7 @@ func (s *Service) RegisterDynamicOAuthClient(ctx context.Context, in DynamicOAut
 			RedirectURIs:            cleanURIs,
 			GrantTypes:              grantTypes,
 			Scopes:                  scopes,
+			GroupAccessMode:         domain.GroupAccessAll,
 			AllowedGroupIDs:         []string{},
 			AllowUncategorized:      true,
 			CreatedAt:               now,
@@ -558,6 +570,7 @@ func (s *Service) GetOAuthClient(ctx context.Context, clientID string) (*domain.
 }
 
 func mapOAuthClientRow(row sqlc.OauthClient) *domain.OAuthClient {
+	groupAccess := domain.GroupAccessFromStored(parseJSONSlice(row.AllowedGroupIdsJson))
 	return &domain.OAuthClient{
 		ID:                      row.ID,
 		OwnerAccountID:          row.OwnerAccountID.String,
@@ -568,7 +581,8 @@ func mapOAuthClientRow(row sqlc.OauthClient) *domain.OAuthClient {
 		RedirectURIs:            parseJSONSlice(row.RedirectUrisJson),
 		GrantTypes:              parseJSONSlice(row.GrantTypesJson),
 		Scopes:                  parseJSONSlice(row.ScopesJson),
-		AllowedGroupIDs:         parseJSONSlice(row.AllowedGroupIdsJson),
+		GroupAccessMode:         groupAccess.Mode,
+		AllowedGroupIDs:         groupAccess.IDs,
 		AllowUncategorized:      row.AllowUncategorized != 0,
 		RevokedAt:               row.RevokedAt.String,
 		CreatedAt:               row.CreatedAt,
@@ -590,6 +604,7 @@ func (s *Service) ListOAuthClients(ctx context.Context, actor *domain.Actor) ([]
 	}
 	out := make([]domain.OAuthClient, 0, len(rows))
 	for _, r := range rows {
+		groupAccess := domain.GroupAccessFromStored(parseJSONSlice(r.AllowedGroupIdsJson))
 		out = append(out, domain.OAuthClient{
 			ID:                      r.ID,
 			OwnerAccountID:          r.OwnerAccountID.String,
@@ -600,7 +615,8 @@ func (s *Service) ListOAuthClients(ctx context.Context, actor *domain.Actor) ([]
 			RedirectURIs:            parseJSONSlice(r.RedirectUrisJson),
 			GrantTypes:              parseJSONSlice(r.GrantTypesJson),
 			Scopes:                  parseJSONSlice(r.ScopesJson),
-			AllowedGroupIDs:         parseJSONSlice(r.AllowedGroupIdsJson),
+			GroupAccessMode:         groupAccess.Mode,
+			AllowedGroupIDs:         groupAccess.IDs,
 			AllowUncategorized:      r.AllowUncategorized != 0,
 			RevokedAt:               r.RevokedAt.String,
 			CreatedAt:               r.CreatedAt,
@@ -618,6 +634,7 @@ func (s *Service) ListAllOAuthClients(ctx context.Context) ([]domain.OAuthClient
 	}
 	out := make([]domain.OAuthClient, 0, len(rows))
 	for _, r := range rows {
+		groupAccess := domain.GroupAccessFromStored(parseJSONSlice(r.AllowedGroupIdsJson))
 		out = append(out, domain.OAuthClient{
 			ID:                      r.ID,
 			OwnerAccountID:          r.OwnerAccountID.String,
@@ -628,7 +645,8 @@ func (s *Service) ListAllOAuthClients(ctx context.Context) ([]domain.OAuthClient
 			RedirectURIs:            parseJSONSlice(r.RedirectUrisJson),
 			GrantTypes:              parseJSONSlice(r.GrantTypesJson),
 			Scopes:                  parseJSONSlice(r.ScopesJson),
-			AllowedGroupIDs:         parseJSONSlice(r.AllowedGroupIdsJson),
+			GroupAccessMode:         groupAccess.Mode,
+			AllowedGroupIDs:         groupAccess.IDs,
 			AllowUncategorized:      r.AllowUncategorized != 0,
 			RevokedAt:               r.RevokedAt.String,
 			CreatedAt:               r.CreatedAt,
@@ -836,6 +854,9 @@ type IssueOAuthAuthCodeInput struct {
 	Resource            string
 	PublicURL           string
 	Scopes              []string
+	PermissionStories   []string
+	RequestedScopes     []string
+	GroupAccessMode     string
 	AllowedGroupIDs     []string
 	AllowUncategorized  bool
 }
@@ -865,31 +886,36 @@ func (s *Service) IssueOAuthAuthorizationCode(ctx context.Context, actor *domain
 	}
 
 	clientScopes := parseJSONSlice(client.ScopesJson)
-	chosenScopes := dedupeScopes(in.Scopes)
-	if len(chosenScopes) == 0 {
+	chosenScopes, err := domain.ExpandPermissionStories(in.PermissionStories, in.Scopes)
+	if err != nil {
+		return "", err
+	}
+	if len(chosenScopes) == 0 || !slices.ContainsFunc(chosenScopes, func(scope string) bool { return scope != domain.ScopeOfflineAccess }) {
 		return "", domain.ValidationError("invalid_scope", "at least one scope must be approved", nil)
 	}
 	for _, sc := range chosenScopes {
-		if sc == domain.ScopeHumanApprove || !isOAuthAllowedScope(sc) || !slices.Contains(clientScopes, sc) {
+		if sc == domain.ScopeHumanApprove || !isOAuthAllowedScope(sc) || !slices.Contains(clientScopes, sc) || (in.RequestedScopes != nil && !slices.Contains(in.RequestedScopes, sc)) {
 			return "", domain.ValidationError("invalid_scope", fmt.Sprintf("scope %q is not permitted for this client", sc), nil)
 		}
 	}
 
 	// Enforce client ceiling for groups & uncategorized access.
-	clientGroups := parseJSONSlice(client.AllowedGroupIdsJson)
-	groupIDs := dedupeStrings(in.AllowedGroupIDs)
-	if len(clientGroups) > 0 {
-		if len(groupIDs) == 0 {
-			groupIDs = append([]string(nil), clientGroups...)
-		} else {
-			for _, gid := range groupIDs {
-				if !slices.Contains(clientGroups, gid) {
-					return "", domain.ForbiddenError(fmt.Sprintf("group %q exceeds client ceiling", gid))
-				}
-			}
-		}
+	clientGroups := domain.GroupAccessFromStored(parseJSONSlice(client.AllowedGroupIdsJson))
+	// Old callers that omit the entire group choice inherit the client ceiling.
+	groupAccess, err := domain.ResolveGroupAccess(in.GroupAccessMode, in.AllowedGroupIDs)
+	if err != nil {
+		return "", err
 	}
-	for _, gid := range groupIDs {
+	if in.GroupAccessMode == "" && len(in.AllowedGroupIDs) == 0 {
+		groupAccess = clientGroups
+	}
+	if groupAccess.Mode == domain.GroupAccessAll && clientGroups.Mode != domain.GroupAccessAll {
+		return "", domain.ForbiddenError("all groups exceeds client ceiling")
+	}
+	for _, gid := range groupAccess.IDs {
+		if !clientGroups.Allows(gid) {
+			return "", domain.ForbiddenError(fmt.Sprintf("group %q exceeds client ceiling", gid))
+		}
 		if err := requireGroupAccess(ctx, s.q, actor, gid); err != nil {
 			return "", domain.ForbiddenError(fmt.Sprintf("inaccessible group %q", gid))
 		}
@@ -916,7 +942,7 @@ func (s *Service) IssueOAuthAuthorizationCode(ctx context.Context, actor *domain
 		CodeChallengeMethod: "S256",
 		Resource:            resource,
 		ScopesJson:          encodeJSON(chosenScopes),
-		AllowedGroupIdsJson: encodeJSON(groupIDs),
+		AllowedGroupIdsJson: encodeJSON(groupAccess.StoredIDs()),
 		AllowUncategorized:  allowUncatInt,
 		ExpiresAt:           exp.Format(time.RFC3339Nano),
 		CreatedAt:           now.Format(time.RFC3339Nano),
@@ -1274,8 +1300,9 @@ func (s *Service) AuthenticateOAuthAccessToken(ctx context.Context, rawToken, ex
 		scopes[sc] = true
 	}
 	groupList := parseJSONSlice(row.AllowedGroupIdsJson)
-	allowedGroups := make(map[string]bool, len(groupList))
-	for _, gid := range groupList {
+	groupAccess := domain.GroupAccessFromStored(groupList)
+	allowedGroups := make(map[string]bool, len(groupAccess.IDs))
+	for _, gid := range groupAccess.IDs {
 		if gid != "" {
 			allowedGroups[gid] = true
 		}
@@ -1300,7 +1327,7 @@ func (s *Service) AuthenticateOAuthAccessToken(ctx context.Context, rawToken, ex
 		TokenID:            "oauth:" + row.GrantID,
 		Scopes:             scopes,
 		AllowedGroupIDs:    allowedGroups,
-		HasGroupFilter:     len(allowedGroups) > 0,
+		HasGroupFilter:     groupAccess.Mode != domain.GroupAccessAll,
 		AllowUncategorized: row.AllowUncategorized != 0,
 		IsAdmin:            false,
 	}, nil
@@ -1334,6 +1361,7 @@ func (s *Service) listOAuthGrantsForAccountID(ctx context.Context, accountID str
 	}
 	out := make([]domain.OAuthGrant, 0, len(rows))
 	for _, r := range rows {
+		groupAccess := domain.GroupAccessFromStored(parseJSONSlice(r.AllowedGroupIdsJson))
 		out = append(out, domain.OAuthGrant{
 			ID:                       r.ID,
 			ClientID:                 r.ClientID,
@@ -1342,7 +1370,8 @@ func (s *Service) listOAuthGrantsForAccountID(ctx context.Context, accountID str
 			AccountID:                r.AccountID,
 			Resource:                 r.Resource,
 			Scopes:                   parseJSONSlice(r.ScopesJson),
-			AllowedGroupIDs:          parseJSONSlice(r.AllowedGroupIdsJson),
+			GroupAccessMode:          groupAccess.Mode,
+			AllowedGroupIDs:          groupAccess.IDs,
 			AllowUncategorized:       r.AllowUncategorized != 0,
 			LastUsedAt:               r.LastUsedAt.String,
 			RevokedAt:                r.RevokedAt.String,

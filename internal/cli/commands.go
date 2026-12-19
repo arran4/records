@@ -246,6 +246,19 @@ func UserCreate(dataDir string, email string, name string, password string, isAd
 // TokenCmd is a command `records token` -- Manage scoped agent Bearer tokens.
 type TokenCmd struct{}
 
+func splitCSV(value string) []string {
+	if value == "" {
+		return nil
+	}
+	parts := make([]string, 0)
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			parts = append(parts, item)
+		}
+	}
+	return parts
+}
+
 // TokenCreate is a subcommand `records token create` -- Issue a revocable scoped agent Bearer token.
 //
 // Flags:
@@ -256,7 +269,9 @@ type TokenCmd struct{}
 //	scopesCSV:  --scopes             Comma-separated scopes (defaults to standard agent scopes)
 //	allowUncat: --allow-uncategorized (default: true) Permit private uncategorized access
 //	groupsCSV:  --groups             Comma-separated allowed group UUIDs
-func TokenCreate(dataDir string, email string, name string, scopesCSV string, allowUncat bool, groupsCSV string) error {
+//	storiesCSV: --stories            Comma-separated workflow permission story IDs
+//	groupMode:  --group-access-mode  all, selected, or none (defaults to legacy group list semantics)
+func TokenCreate(dataDir string, email string, name string, scopesCSV string, allowUncat bool, groupsCSV string, storiesCSV string, groupMode string) error {
 	cfg := loadConfig(dataDir)
 	ctx := context.Background()
 	svc, cleanup, err := openService(ctx, cfg)
@@ -265,26 +280,12 @@ func TokenCreate(dataDir string, email string, name string, scopesCSV string, al
 	}
 	defer cleanup()
 
-	var scopes []string
-	if strings.TrimSpace(scopesCSV) != "" {
-		for _, s := range strings.Split(scopesCSV, ",") {
-			if t := strings.TrimSpace(s); t != "" {
-				scopes = append(scopes, t)
-			}
-		}
-	}
-	var groups []string
-	if strings.TrimSpace(groupsCSV) != "" {
-		for _, g := range strings.Split(groupsCSV, ",") {
-			if t := strings.TrimSpace(g); t != "" {
-				groups = append(groups, t)
-			}
-		}
-	}
 	raw, tok, err := svc.CreateAgentTokenByEmail(ctx, email, service.CreateAgentTokenInput{
 		Name:               name,
-		Scopes:             scopes,
-		AllowedGroupIDs:    groups,
+		Scopes:             splitCSV(scopesCSV),
+		PermissionStories:  splitCSV(storiesCSV),
+		GroupAccessMode:    groupMode,
+		AllowedGroupIDs:    splitCSV(groupsCSV),
 		AllowUncategorized: &allowUncat,
 	})
 	if err != nil {
@@ -551,8 +552,10 @@ type OAuthCmd struct{}
 //	public:      --public              Register a public client (PKCE S256 only, no secret)
 //	scopesCSV:   --scopes              Comma-separated OAuth scopes (defaults to safe remote agent scopes; never human:approve)
 //	groupsCSV:   --groups              Comma-separated allowed group UUID ceiling
+//	storiesCSV:  --stories             Comma-separated workflow permission story IDs
+//	groupMode:   --group-access-mode   all, selected, or none (defaults to legacy group list semantics)
 //	allowUncat:  --allow-uncategorized (default: true) Permit private uncategorized access ceiling
-func OAuthClientCreate(dataDir string, email string, name string, redirectCSV string, public bool, scopesCSV string, groupsCSV string, allowUncat bool) error {
+func OAuthClientCreate(dataDir string, email string, name string, redirectCSV string, public bool, scopesCSV string, groupsCSV string, allowUncat bool, storiesCSV string, groupMode string) error {
 	cfg := loadConfig(dataDir)
 	ctx := context.Background()
 	svc, cleanup, err := openService(ctx, cfg)
@@ -561,38 +564,18 @@ func OAuthClientCreate(dataDir string, email string, name string, redirectCSV st
 	}
 	defer cleanup()
 
-	var uris []string
-	for _, u := range strings.Split(redirectCSV, ",") {
-		if t := strings.TrimSpace(u); t != "" {
-			uris = append(uris, t)
-		}
-	}
-	var scopes []string
-	if strings.TrimSpace(scopesCSV) != "" {
-		for _, s := range strings.Split(scopesCSV, ",") {
-			if t := strings.TrimSpace(s); t != "" {
-				scopes = append(scopes, t)
-			}
-		}
-	}
-	var groups []string
-	if strings.TrimSpace(groupsCSV) != "" {
-		for _, g := range strings.Split(groupsCSV, ",") {
-			if t := strings.TrimSpace(g); t != "" {
-				groups = append(groups, t)
-			}
-		}
-	}
 	authMethod := "client_secret_basic"
 	if public {
 		authMethod = "none"
 	}
 	client, secret, err := svc.CreateOAuthClientByEmail(ctx, email, service.CreateOAuthClientInput{
 		Name:                    name,
-		RedirectURIs:            uris,
+		RedirectURIs:            splitCSV(redirectCSV),
 		TokenEndpointAuthMethod: authMethod,
-		Scopes:                  scopes,
-		AllowedGroupIDs:         groups,
+		Scopes:                  splitCSV(scopesCSV),
+		PermissionStories:       splitCSV(storiesCSV),
+		GroupAccessMode:         groupMode,
+		AllowedGroupIDs:         splitCSV(groupsCSV),
 		AllowUncategorized:      &allowUncat,
 	})
 	if err != nil {
@@ -635,8 +618,8 @@ func OAuthClientList(dataDir string) error {
 		if c.RevokedAt != "" {
 			status = "revoked"
 		}
-		fmt.Printf("client_id=%s name=%q source=%s auth=%s status=%s redirects=%s\n",
-			c.ID, c.Name, c.RegistrationSource, c.TokenEndpointAuthMethod, status, strings.Join(c.RedirectURIs, ","))
+		fmt.Printf("client_id=%s name=%q source=%s auth=%s status=%s redirects=%s scopes=%s group_access_mode=%s groups=%s allow_uncategorized=%t\n",
+			c.ID, c.Name, c.RegistrationSource, c.TokenEndpointAuthMethod, status, strings.Join(c.RedirectURIs, ","), strings.Join(c.Scopes, ","), c.GroupAccessMode, strings.Join(c.AllowedGroupIDs, ","), c.AllowUncategorized)
 	}
 	return nil
 }
@@ -715,8 +698,8 @@ func OAuthGrantList(dataDir string, email string) error {
 		if g.RevokedAt != "" {
 			status = "revoked"
 		}
-		fmt.Printf("grant_id=%s client_id=%s client_name=%q resource=%s status=%s scopes=%s\n",
-			g.ID, g.ClientID, g.ClientName, g.Resource, status, strings.Join(g.Scopes, ","))
+		fmt.Printf("grant_id=%s client_id=%s client_name=%q resource=%s status=%s scopes=%s group_access_mode=%s groups=%s allow_uncategorized=%t\n",
+			g.ID, g.ClientID, g.ClientName, g.Resource, status, strings.Join(g.Scopes, ","), g.GroupAccessMode, strings.Join(g.AllowedGroupIDs, ","), g.AllowUncategorized)
 	}
 	return nil
 }
