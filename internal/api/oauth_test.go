@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -30,6 +31,7 @@ import (
 type oauthTestEnv struct {
 	t         *testing.T
 	svc       *service.Service
+	db        *sql.DB
 	srv       *httptest.Server
 	publicURL string
 	nowMu     sync.Mutex
@@ -57,6 +59,7 @@ func newOAuthTestEnv(t *testing.T, publicURL string, allowDCR bool) *oauthTestEn
 
 	env := &oauthTestEnv{
 		t:   t,
+		db:  sqlDB,
 		now: time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC),
 	}
 	svc, err := service.New(ctx, sqlDB, blobs, service.Config{

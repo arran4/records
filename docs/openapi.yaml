@@ -103,7 +103,9 @@ paths:
   /tokens/{token_id}/rotate:
     post:
       operationId: rotateAgentToken
-      summary: Atomically regenerate an active agent Bearer token secret while keeping ID and permissions
+      summary: Atomically regenerate an active agent Bearer token secret while keeping ID and permissions (human only)
+      security:
+        - browserSession: []
       parameters:
         - name: token_id
           in: path
@@ -112,6 +114,16 @@ paths:
       responses:
         '200':
           description: New token returned once (old secret immediately invalidated)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, agent_token]
+                properties:
+                  token: { type: string }
+                  agent_token: { type: object }
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
   /oauth/clients:
@@ -144,15 +156,36 @@ paths:
   /oauth/clients/{client_id}/rotate-secret:
     post:
       operationId: rotateOAuthClientSecret
-      summary: Atomically regenerate a confidential OAuth client secret while keeping App ID (client_id) stable
+      summary: Atomically regenerate a confidential OAuth client secret while keeping App ID (client_id) stable (human only)
+      security:
+        - browserSession: []
       parameters:
         - name: client_id
           in: path
           required: true
           schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                revoke_grants: { type: boolean, default: true }
       responses:
         '200':
-          description: New secret returned once (existing grants revoked by default unless revoke_grants=false)
+          description: New secret returned once. By default existing grants and pending authorization codes are invalidated; with revoke_grants=false, grants and codes continue and token requests require the new secret.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [client, client_secret, grants_revoked]
+                properties:
+                  client: { type: object }
+                  client_secret: { type: string }
+                  grants_revoked: { type: boolean }
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '400':
           $ref: '#/components/responses/InvalidInput'
         '409':

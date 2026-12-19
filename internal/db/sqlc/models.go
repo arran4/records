@@ -184,6 +184,15 @@ type ContextNote struct {
 	UpdatedAt        string
 }
 
+type CredentialRotation struct {
+	ID             string
+	CredentialKind string
+	CredentialID   string
+	ActorAccountID sql.NullString
+	GrantsRevoked  int64
+	CreatedAt      string
+}
+
 type Group struct {
 	ID                 string
 	ParentID           sql.NullString

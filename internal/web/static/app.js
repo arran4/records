@@ -944,7 +944,7 @@ function renderSettings() {
 
       <div class="card pad stack">
         <h3>Issue scoped agent Bearer token (for MCP & REST)</h3>
-        ${state.lastIssuedToken ? `<div class="callout warn"><b>Copy token now (shown once):</b> <code>${esc(state.lastIssuedToken)}</code></div>` : ''}
+        ${state.lastIssuedToken ? `<div class="callout warn"><b>Copy token now (shown once):</b> <code>${esc(state.lastIssuedToken)}</code> <button type="button" data-copy-text="${esc(state.lastIssuedToken)}">Copy token</button> <button type="button" data-dismiss-issued="token">Done</button></div>` : ''}
         <div class="fields">
           <label class="field">Token name<input id="tName" placeholder="Local coding agent"></label>
           <label class="field">Private Uncategorized access<select id="tUncat"><option value="true">Allowed</option><option value="false">Denied</option></select></label>
@@ -973,7 +973,7 @@ function renderSettings() {
         ${state.auth.oauth?.enabled
           ? `<div class="callout"><b>OAuth enabled.</b> MCP URL: <code>${esc(state.auth.oauth.mcp_url)}</code> &middot; Public URL: <code>${esc(state.auth.oauth.public_url)}</code> &middot; DCR: <b>${state.auth.oauth.allow_dcr ? 'enabled' : 'disabled'}</b></div>`
           : `<div class="callout warn">OAuth discovery endpoints are disabled until <code>RECORDS_PUBLIC_URL</code> (e.g. <code>https://records.example.com</code>) is configured on the server.</div>`}
-        ${state.lastIssuedOAuthClient ? `<div class="callout warn"><b>Copy OAuth credentials now (secret shown once):</b><br>App ID (OAuth Client ID): <code>${esc(state.lastIssuedOAuthClient.client.id)}</code> <button type="button" data-copy-text="${esc(state.lastIssuedOAuthClient.client.id)}">Copy App ID</button>${state.lastIssuedOAuthClient.client_secret ? `<br>Client Secret: <code>${esc(state.lastIssuedOAuthClient.client_secret)}</code> <button type="button" data-copy-text="${esc(state.lastIssuedOAuthClient.client_secret)}">Copy Secret</button>` : ' (public client — PKCE S256 only, no secret)'}</div>` : ''}
+        ${state.lastIssuedOAuthClient ? `<div class="callout warn"><b>Copy OAuth credentials now (secret shown once):</b><br>App ID (OAuth Client ID): <code>${esc(state.lastIssuedOAuthClient.client.id)}</code> <button type="button" data-copy-text="${esc(state.lastIssuedOAuthClient.client.id)}">Copy App ID</button>${state.lastIssuedOAuthClient.client_secret ? `<br>Client Secret: <code>${esc(state.lastIssuedOAuthClient.client_secret)}</code> <button type="button" data-copy-text="${esc(state.lastIssuedOAuthClient.client_secret)}">Copy Secret</button>` : ' (public client — PKCE S256 only, no secret)'} <button type="button" data-dismiss-issued="oauth">Done</button></div>` : ''}
         <div class="fields">
           <label class="field">Client name<input id="ocName" placeholder="Gemini Connected App"></label>
           <label class="field">Exact redirect URI (comma-separated for multiple)<input id="ocRedirect" placeholder="https://oauth-redirect.googleusercontent.com/r/..."></label>
@@ -995,7 +995,7 @@ function renderSettings() {
                 <tr>
                   <td><strong>${esc(c.name)}</strong></td>
                   <td><code>${esc(c.id)}</code> <button type="button" data-copy-text="${esc(c.id)}">Copy</button></td>
-                  <td><small>${esc(c.registration_source)} / ${esc(c.token_endpoint_auth_method)}</small></td>
+                  <td><small>${esc(c.registration_source)} / ${c.token_endpoint_auth_method === 'none' ? 'Public PKCE (no secret)' : esc(c.token_endpoint_auth_method)}</small></td>
                   <td><small>${(c.redirect_uris || []).map((u) => `<code>${esc(u)}</code>`).join('<br>')}</small></td>
                   <td>${c.revoked_at ? `<span class="tag needs_information">Revoked</span>` : `<span class="tag approved">Active</span>`}</td>
                   <td class="row wrap" style="gap:6px">${c.revoked_at ? '' : `${c.token_endpoint_auth_method !== 'none' ? `<button data-rotate-oauth-client="${esc(c.id)}">Regenerate secret</button>` : ''}<button data-revoke-oauth-client="${esc(c.id)}">Revoke</button>`}</td>
@@ -1092,6 +1092,10 @@ function render() {
 }
 
 async function navigate(page, opts = {}) {
+  if (page !== 'settings') {
+    state.lastIssuedToken = '';
+    state.lastIssuedOAuthClient = null;
+  }
   state.page = page;
   if (opts.groupId !== undefined) state.groupId = opts.groupId;
   if (opts.subTab !== undefined) state.subTab = opts.subTab;
@@ -1186,8 +1190,15 @@ document.addEventListener('click', async (e) => {
       return;
     }
     if (d.copyText !== undefined) {
-      await navigator.clipboard?.writeText(d.copyText);
+      if (!navigator.clipboard) return toast('Clipboard unavailable. Select and copy the displayed value.');
+      await navigator.clipboard.writeText(d.copyText);
       toast('Copied to clipboard');
+      return;
+    }
+    if (d.dismissIssued) {
+      if (d.dismissIssued === 'token') state.lastIssuedToken = '';
+      else state.lastIssuedOAuthClient = null;
+      render();
       return;
     }
     if (d.rotateToken) {
@@ -1201,6 +1212,7 @@ document.addEventListener('click', async (e) => {
     }
     if (d.revokeToken) {
       await api.revokeToken(d.revokeToken);
+      state.lastIssuedToken = '';
       state.tokens = (await api.listTokens()).items || [];
       render();
       toast('Agent token revoked');
@@ -1219,6 +1231,7 @@ document.addEventListener('click', async (e) => {
     }
     if (d.revokeOauthClient) {
       await api.revokeOAuthClient(d.revokeOauthClient);
+      state.lastIssuedOAuthClient = null;
       const [cRes, gRes] = await Promise.all([api.listOAuthClients(), api.listOAuthGrants()]);
       state.oauthClients = cRes.items || [];
       state.oauthGrants = gRes.items || [];
@@ -1237,8 +1250,7 @@ document.addEventListener('click', async (e) => {
     switch (btn.id) {
       case 'logoutBtn':
         await api.logout();
-        await refreshAuthAndContext();
-        render();
+        window.location.reload();
         break;
       case 'quickReviewBtn': {
         const list = state.casesResult?.items || [];

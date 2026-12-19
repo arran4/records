@@ -425,6 +425,20 @@ func (q *Queries) InsertOAuthRefreshToken(ctx context.Context, arg InsertOAuthRe
 	return err
 }
 
+const invalidatePendingOAuthCodes = `-- name: InvalidatePendingOAuthCodes :exec
+UPDATE oauth_auth_codes SET used_at = ? WHERE client_id = ? AND used_at IS NULL
+`
+
+type InvalidatePendingOAuthCodesParams struct {
+	UsedAt   sql.NullString
+	ClientID string
+}
+
+func (q *Queries) InvalidatePendingOAuthCodes(ctx context.Context, arg InvalidatePendingOAuthCodesParams) error {
+	_, err := q.db.ExecContext(ctx, invalidatePendingOAuthCodes, arg.UsedAt, arg.ClientID)
+	return err
+}
+
 const listAllOAuthClients = `-- name: ListAllOAuthClients :many
 SELECT id, owner_account_id, name, registration_source, token_endpoint_auth_method,
        client_secret_prefix, redirect_uris_json, grant_types_json,
@@ -855,32 +869,6 @@ func (q *Queries) RotateOAuthClientSecret(ctx context.Context, arg RotateOAuthCl
 		arg.ID,
 		arg.OwnerAccountID,
 		arg.Column6,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const rotateOAuthClientSecretByID = `-- name: RotateOAuthClientSecretByID :execrows
-UPDATE oauth_clients
-SET client_secret_prefix = ?, client_secret_hash = ?, updated_at = ?
-WHERE id = ? AND revoked_at IS NULL AND token_endpoint_auth_method != 'none'
-`
-
-type RotateOAuthClientSecretByIDParams struct {
-	ClientSecretPrefix string
-	ClientSecretHash   string
-	UpdatedAt          string
-	ID                 string
-}
-
-func (q *Queries) RotateOAuthClientSecretByID(ctx context.Context, arg RotateOAuthClientSecretByIDParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, rotateOAuthClientSecretByID,
-		arg.ClientSecretPrefix,
-		arg.ClientSecretHash,
-		arg.UpdatedAt,
-		arg.ID,
 	)
 	if err != nil {
 		return 0, err

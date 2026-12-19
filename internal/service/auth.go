@@ -540,10 +540,7 @@ func (s *Service) RotateAgentToken(ctx context.Context, actor *domain.Actor, tok
 	if err != nil {
 		return "", nil, err
 	}
-	prefix := rawToken
-	if len(prefix) > 14 {
-		prefix = prefix[:14]
-	}
+	prefix := secretPrefix(rawToken)
 
 	var updated *domain.AgentToken
 	err = s.withTx(ctx, func(q *sqlc.Queries) error {
@@ -571,6 +568,12 @@ func (s *Service) RotateAgentToken(ctx context.Context, actor *domain.Actor, tok
 		}
 		if n == 0 {
 			return domain.ConflictError("token_revoked", "cannot regenerate a revoked agent token", nil)
+		}
+		if err := q.RecordCredentialRotation(ctx, sqlc.RecordCredentialRotationParams{
+			ID: id.New(), CredentialKind: "agent_token", CredentialID: tokenID,
+			ActorAccountID: nullStr(actor.AccountID), CreatedAt: s.now().Format(time.RFC3339Nano),
+		}); err != nil {
+			return fmt.Errorf("record agent token rotation: %w", err)
 		}
 		tok := &domain.AgentToken{
 			ID:                 row.ID,

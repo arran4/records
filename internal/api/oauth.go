@@ -806,6 +806,7 @@ func (s *Server) handleCreateOAuthClient(w http.ResponseWriter, r *http.Request,
 	if secret != "" {
 		resp["client_secret"] = secret
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, resp)
 }
 
@@ -836,6 +837,7 @@ func (s *Server) handleRotateOAuthClientSecret(w http.ResponseWriter, r *http.Re
 		writeServiceError(w, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"client":         client,
 		"client_secret":  secret,
