@@ -20,10 +20,19 @@ paths:
       responses:
         '200':
           description: Auth status
+          headers:
+            X-Records-Version:
+              description: Running Records build version
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 type: object
+                properties:
+                  version:
+                    type: string
+                    description: Running Records build version
   /auth/bootstrap:
     post:
       operationId: bootstrap

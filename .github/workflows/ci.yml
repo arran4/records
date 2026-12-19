@@ -165,9 +165,8 @@ jobs:
           GOTOOLCHAIN: auto
         run: |
           go run github.com/arran4/go-subcommand/cmd/gosubc@v0.0.36 validate --dir .
-          go run github.com/arran4/go-subcommand/cmd/gosubc@v0.0.36 generate --dir .
-          git diff --exit-code -- cmd/ ':!cmd/records/main.go'
-          git checkout -- cmd/records/main.go
+          go run github.com/arran4/go-subcommand/cmd/gosubc@v0.0.36 generate --dir . --config gosubc.mdc
+          git diff --exit-code -- cmd/
       - name: Run go vet
         run: go vet ./...
       - name: Run Go tests (non-race and race)

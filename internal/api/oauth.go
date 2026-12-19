@@ -257,6 +257,7 @@ func (s *Server) handleOAuthLoginGet(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = oauthLoginTmpl.Execute(w, map[string]any{
+		"Version":   s.svc.AppVersion(),
 		"CSRFToken": csrf,
 		"Next":      next,
 	})
@@ -286,6 +287,7 @@ func (s *Server) handleOAuthLoginPost(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = oauthLoginTmpl.Execute(w, map[string]any{
+			"Version":   s.svc.AppVersion(),
 			"CSRFToken": cookieCSRF.Value,
 			"Next":      next,
 			"Email":     email,
@@ -361,6 +363,7 @@ func (s *Server) renderConsentPage(w http.ResponseWriter, r *http.Request, actor
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = oauthConsentTmpl.Execute(w, map[string]any{
+		"Version":             s.svc.AppVersion(),
 		"AccountName":         actor.DisplayName,
 		"AccountEmail":        actor.Email,
 		"ClientID":            client.ID,

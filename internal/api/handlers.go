@@ -18,6 +18,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":      "ok",
 		"instance_id": s.svc.InstanceID(),
+		"version":     s.svc.AppVersion(),
 	})
 }
 
@@ -45,6 +46,7 @@ func (s *Server) oauthStatusPayload() map[string]any {
 }
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	needs, err := s.svc.NeedsBootstrap(r.Context())
 	if err != nil {
 		writeServiceError(w, err)
@@ -56,6 +58,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 			"needs_bootstrap": needs,
 			"authenticated":   false,
 			"instance_id":     s.svc.InstanceID(),
+			"version":         s.svc.AppVersion(),
 			"oauth":           s.oauthStatusPayload(),
 		})
 		return
@@ -68,6 +71,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"needs_bootstrap": needs,
 		"authenticated":   true,
 		"instance_id":     s.svc.InstanceID(),
+		"version":         s.svc.AppVersion(),
 		"csrf_token":      csrf,
 		"oauth":           s.oauthStatusPayload(),
 		"actor": map[string]any{

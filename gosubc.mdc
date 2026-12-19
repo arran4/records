@@ -1,0 +1,6 @@
+format-version: 1
+emit-go-generate: false
+project-provenance: false
+timestamp: false
+replace-templates:
+- cmd/main.go.gotmpl=internal/cli/templates/main.go.gotmpl
