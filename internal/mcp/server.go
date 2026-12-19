@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/arran4/records/internal/api"
 	"github.com/arran4/records/internal/domain"
@@ -25,14 +27,48 @@ const skillResourceURI = "records://skill/SKILL.md"
 func NewServer(svc *service.Service) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "records",
-		Version: "0.1.0",
+		Version: svc.AppVersion(),
 	}, &mcp.ServerOptions{
 		Instructions: "Records external-agent MCP server. Workflow: call records_get_context, discover tasks via records_list_ai_tasks, acquire a lease with records_claim_ai_task, inspect attachments (use derived preview or authenticated REST GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content for >5 MiB files), submit proposals with records_submit_proposal using base_revision_id + lease_id, and never fabricate missing data or expect automatic human approval. Full guidance: " + skillResourceURI,
 	})
 
+	srv.AddReceivingMiddleware(mcpLoggingMiddleware)
 	registerResources(srv)
 	registerTools(srv, svc)
 	return srv
+}
+
+func mcpLoggingMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		start := time.Now()
+		res, err := next(ctx, method, req)
+		attrs := []any{
+			"stage", "mcp.request",
+			"method", method,
+			"duration_ms", time.Since(start).Milliseconds(),
+		}
+		if rid := api.RequestIDFromContext(ctx); rid != "" {
+			attrs = append(attrs, "request_id", rid)
+		}
+		if actor := api.ActorFromContext(ctx); actor != nil {
+			attrs = append(attrs, "actor_kind", string(actor.Kind))
+		}
+		if callReq, ok := req.(*mcp.CallToolRequest); ok && callReq.Params != nil {
+			attrs = append(attrs, "tool", callReq.Params.Name)
+		}
+		if err != nil {
+			attrs = append(attrs, "result", "error")
+			slog.WarnContext(ctx, "records.event", attrs...)
+		} else {
+			attrs = append(attrs, "result", "ok")
+			level := slog.LevelInfo
+			if method == "notifications/initialized" || strings.HasPrefix(method, "notifications/") {
+				level = slog.LevelDebug
+			}
+			slog.Log(ctx, level, "records.event", attrs...)
+		}
+		return res, err
+	}
 }
 
 func registerResources(srv *mcp.Server) {

@@ -97,8 +97,25 @@ func TestCLISubcommandsAndStdioMCPSilence(t *testing.T) {
 		}
 	}
 	if rawToken == "" {
-		t.Fatalf("missing agent_token in output:\n%s", tokOut)
+		t.Fatal("missing agent_token in output")
 	}
+
+	tokenID := regexp.MustCompile(`token_id=(\S+)`).FindStringSubmatch(string(tokOut))
+	if len(tokenID) != 2 {
+		t.Fatal("missing token identity")
+	}
+	rotation, err := exec.Command(bin, "token", "rotate", "--data-dir", dataDir, "--email", "you@cli.test", "--token-id", tokenID[1]).CombinedOutput()
+	if err != nil {
+		t.Fatalf("token rotate: %v", err)
+	}
+	rotated := regexp.MustCompile(`agent_token=(\S+)`).FindStringSubmatch(string(rotation))
+	if len(rotated) != 2 || rotated[1] == rawToken || !strings.Contains(string(rotation), "token_id="+tokenID[1]) {
+		t.Fatal("rotation failed to preserve ID or regenerate token")
+	}
+	if err := exec.Command(bin, "mcp", "--data-dir", dataDir, "--token", rawToken).Run(); err == nil {
+		t.Fatal("old token still accepted by CLI")
+	}
+	rawToken = rotated[1]
 
 	// 3. Test real stdio MCP server over pipes: stdout must ONLY contain JSON-RPC responses.
 	mcpCmd := exec.Command(bin, "mcp", "--data-dir", dataDir, "--token", rawToken)
@@ -484,6 +501,19 @@ func TestCLIOAuthClientAndGrantCommands(t *testing.T) {
 	listOut, err := exec.Command(bin, "oauth", "client-list", "--data-dir", dataDir).CombinedOutput()
 	if err != nil || !strings.Contains(string(listOut), clientID) || !strings.Contains(string(listOut), "status=active") {
 		t.Fatalf("oauth client-list unexpected: err=%v\n%s", err, listOut)
+	}
+
+	rotation, err := exec.Command(bin, "oauth", "client-rotate-secret", "--data-dir", dataDir, "--client-id", clientID).CombinedOutput()
+	if err != nil {
+		t.Fatalf("OAuth client rotate: %v", err)
+	}
+	newSecret := regexp.MustCompile(`client_secret=(\S+)`).FindStringSubmatch(string(rotation))
+	if len(newSecret) != 2 || newSecret[1] == mSec[1] || !strings.Contains(string(rotation), "client_id="+clientID) || !strings.Contains(string(rotation), "grants_revoked=true") {
+		t.Fatal("OAuth rotation did not preserve identity or regenerate secret with default revocation")
+	}
+	listOut, err = exec.Command(bin, "oauth", "client-list", "--data-dir", dataDir).CombinedOutput()
+	if err != nil || strings.Contains(string(listOut), newSecret[1]) || strings.Contains(string(listOut), mSec[1]) {
+		t.Fatal("OAuth client listing leaked a secret or failed")
 	}
 
 	// List grants (none yet).

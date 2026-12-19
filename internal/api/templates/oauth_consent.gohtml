@@ -32,6 +32,7 @@
     button.primary { background: #1d4ed8; color: #fff; }
     button.secondary { background: #e5e7eb; color: #17191c; }
     code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.83rem; }
+    footer { margin-top: 16px; text-align: center; font-size: 0.8rem; opacity: 0.8; overflow-wrap: anywhere; }
   </style>
 </head>
 <body>
@@ -127,6 +128,7 @@
         <button type="submit" name="action" value="approve" class="primary">Approve access</button>
       </div>
     </form>
+    <footer>Records {{.Version}}</footer>
   </main>
 </body>
 </html>

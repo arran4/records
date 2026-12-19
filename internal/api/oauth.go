@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -33,7 +34,7 @@ var (
 
 const (
 	oauthLoginCSRFCookie = "records_oauth_login_csrf"
-	dcrRateLimitMax      = 10
+	dcrRateLimitMax      = 20
 	dcrRateLimitWindow   = time.Hour
 )
 
@@ -132,6 +133,7 @@ func (s *Server) registerOAuthRoutes() {
 	s.mux.HandleFunc("GET /api/v1/oauth/clients", s.withAuth(s.handleListOAuthClients))
 	s.mux.HandleFunc("POST /api/v1/oauth/clients", s.withAuth(s.handleCreateOAuthClient))
 	s.mux.HandleFunc("DELETE /api/v1/oauth/clients/{client_id}", s.withAuth(s.handleRevokeOAuthClient))
+	s.mux.HandleFunc("POST /api/v1/oauth/clients/{client_id}/rotate-secret", s.withAuth(s.handleRotateOAuthClientSecret))
 	s.mux.HandleFunc("GET /api/v1/oauth/grants", s.withAuth(s.handleListOAuthGrants))
 	s.mux.HandleFunc("DELETE /api/v1/oauth/grants/{grant_id}", s.withAuth(s.handleRevokeOAuthGrant))
 
@@ -162,7 +164,15 @@ func (s *Server) registerOAuthRoutes() {
 	s.mux.HandleFunc("POST /oauth/revoke", s.handleOAuthRevoke)
 	if s.cfg.OAuthAllowDCR {
 		s.mux.HandleFunc("POST /oauth/register", s.handleOAuthRegister)
+		s.mux.HandleFunc("OPTIONS /oauth/register", s.handleOAuthRegisterOptions)
 	}
+}
+
+func (s *Server) handleOAuthRegisterOptions(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleOAuthASMetadata(w http.ResponseWriter, r *http.Request) {
@@ -189,6 +199,7 @@ func (s *Server) handleOAuthASMetadata(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.OAuthAllowDCR {
 		meta["registration_endpoint"] = base + "/oauth/register"
 	}
+	s.logStage(r, slog.LevelDebug, "oauth.discovery", "kind", "authorization_server", "dcr_enabled", s.cfg.OAuthAllowDCR)
 	writeJSON(w, http.StatusOK, meta)
 }
 
@@ -248,6 +259,7 @@ func (s *Server) handleOAuthLoginGet(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = oauthLoginTmpl.Execute(w, map[string]any{
+		"Version":   s.svc.AppVersion(),
 		"CSRFToken": csrf,
 		"Next":      next,
 	})
@@ -277,6 +289,7 @@ func (s *Server) handleOAuthLoginPost(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = oauthLoginTmpl.Execute(w, map[string]any{
+			"Version":   s.svc.AppVersion(),
 			"CSRFToken": cookieCSRF.Value,
 			"Next":      next,
 			"Email":     email,
@@ -391,6 +404,7 @@ func (s *Server) renderConsentPage(w http.ResponseWriter, r *http.Request, actor
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = oauthConsentTmpl.Execute(w, map[string]any{
+		"Version":             s.svc.AppVersion(),
 		"AccountName":         actor.DisplayName,
 		"AccountEmail":        actor.Email,
 		"ClientID":            client.ID,
@@ -463,20 +477,34 @@ func (s *Server) handleOAuthAuthorizeGet(w http.ResponseWriter, r *http.Request)
 		r, clientID, redirectURI, responseType, codeChallenge, codeChallengeMethod, resourceParam, scopeParam,
 	)
 	if errCode == "invalid_client" || errCode == "invalid_redirect_uri" {
+		s.logStage(r, slog.LevelWarn, "oauth.authorize",
+			"result", "rejected",
+			"reason", classifyOAuthReason(errCode, errDesc),
+			"has_client_id", clientID != "",
+			"has_redirect_uri", redirectURI != "",
+		)
 		http.Error(w, errDesc, http.StatusBadRequest)
 		return
 	}
 	if errCode != "" {
+		s.logStage(r, slog.LevelWarn, "oauth.authorize",
+			"result", "redirect_error",
+			"reason", classifyOAuthReason(errCode, errDesc),
+			"has_pkce", codeChallenge != "",
+			"has_resource", resourceParam != "",
+		)
 		writeOAuthRedirectError(w, r, redirectURI, errCode, errDesc, state)
 		return
 	}
 
 	actor, sess := s.currentHumanSession(r)
 	if actor == nil || sess == nil {
+		s.logStage(r, slog.LevelInfo, "oauth.authorize", "result", "login_required")
 		next := "/oauth/authorize?" + r.URL.RawQuery
 		http.Redirect(w, r, "/oauth/login?next="+url.QueryEscape(next), http.StatusFound)
 		return
 	}
+	s.logStage(r, slog.LevelInfo, "oauth.authorize", "result", "consent_rendered", "scope_count", len(reqScopes))
 	s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, reqScopes, "", http.StatusOK)
 }
 
@@ -513,10 +541,12 @@ func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !constantTimeStrEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		s.logStage(r, slog.LevelWarn, "oauth.consent", "result", "rejected", "reason", "csrf_failed")
 		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
 		return
 	}
 	if r.FormValue("action") == "deny" {
+		s.logStage(r, slog.LevelInfo, "oauth.consent", "result", "denied", "reason", "access_denied")
 		writeOAuthRedirectError(w, r, redirectURI, "access_denied", "user denied authorization", state)
 		return
 	}
@@ -554,9 +584,16 @@ func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 		AllowUncategorized:  allowUncat,
 	})
 	if err != nil {
+		s.logStage(r, slog.LevelWarn, "oauth.consent", "result", "rejected", "reason", classifyOAuthReason("", err.Error()))
 		s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, chosenScopes, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.logStage(r, slog.LevelInfo, "oauth.consent",
+		"result", "approved",
+		"scope_count", len(chosenScopes),
+		"group_count", len(groupIDs),
+		"allow_uncategorized", allowUncat,
+	)
 	u, _ := url.Parse(redirectURI)
 	q := u.Query()
 	q.Set("code", code)
@@ -644,11 +681,13 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 	setOAuthNoStoreHeaders(w)
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 	if err := r.ParseForm(); err != nil {
+		s.logStage(r, slog.LevelWarn, "oauth.token", "result", "rejected", "reason", "malformed_request")
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "malformed form body")
 		return
 	}
 	clientID, clientSecret, usedBasic, usedPost, err := extractOAuthClientAuth(r)
 	if err != nil {
+		s.logStage(r, slog.LevelWarn, "oauth.token", "result", "rejected", "reason", "invalid_client")
 		mapServiceOAuthError(w, err)
 		return
 	}
@@ -668,9 +707,11 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 			UsedPost:     usedPost,
 		})
 		if err != nil {
+			s.logStage(r, slog.LevelWarn, "oauth.token", "grant_type", "authorization_code", "result", "rejected", "reason", classifyOAuthReason("", err.Error()))
 			mapServiceOAuthError(w, err)
 			return
 		}
+		s.logStage(r, slog.LevelInfo, "oauth.token", "grant_type", "authorization_code", "result", "issued", "has_refresh_token", tok.RefreshToken != "")
 		writeJSON(w, http.StatusOK, tok)
 	case "refresh_token":
 		tok, err := s.svc.RefreshOAuthToken(r.Context(), service.RefreshOAuthTokenInput{
@@ -684,11 +725,14 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 			UsedPost:     usedPost,
 		})
 		if err != nil {
+			s.logStage(r, slog.LevelWarn, "oauth.refresh", "result", "rejected", "reason", classifyOAuthReason("", err.Error()))
 			mapServiceOAuthError(w, err)
 			return
 		}
+		s.logStage(r, slog.LevelInfo, "oauth.refresh", "result", "rotated")
 		writeJSON(w, http.StatusOK, tok)
 	default:
+		s.logStage(r, slog.LevelWarn, "oauth.token", "result", "rejected", "reason", "unsupported_grant_type")
 		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "only authorization_code and refresh_token are supported")
 	}
 }
@@ -712,23 +756,37 @@ func (s *Server) handleOAuthRevoke(w http.ResponseWriter, r *http.Request) {
 		UsedBasic:    usedBasic,
 		UsedPost:     usedPost,
 	}); err != nil {
+		s.logStage(r, slog.LevelWarn, "oauth.revoke", "result", "rejected", "reason", classifyOAuthReason("", err.Error()))
 		mapServiceOAuthError(w, err)
 		return
 	}
+	s.logStage(r, slog.LevelInfo, "oauth.revoke", "result", "ok")
 	w.WriteHeader(http.StatusOK)
 }
 
 func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	setOAuthNoStoreHeaders(w)
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	if !s.cfg.OAuthAllowDCR {
+		s.logStage(r, slog.LevelWarn, "oauth.dcr", "result", "rejected", "reason", "dcr_disabled")
+		http.NotFound(w, r)
+		return
+	}
 	if !s.dcrLimiter.allow(r.RemoteAddr, time.Now().UTC()) {
+		s.logStage(r, slog.LevelWarn, "oauth.dcr", "result", "rejected", "reason", "rate_limited")
 		writeOAuthError(w, http.StatusTooManyRequests, "invalid_request", "dynamic client registration rate limit exceeded")
 		return
 	}
 	var in service.DynamicOAuthClientInput
 	if err := decodeJSONBody(r, &in, 64<<10); err != nil {
+		s.logStage(r, slog.LevelWarn, "oauth.dcr", "result", "rejected", "reason", "malformed_request")
 		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", err.Error())
 		return
 	}
+	hasClientName := strings.TrimSpace(in.ClientName) != ""
+	hasAuthMethod := strings.TrimSpace(in.TokenEndpointAuthMethod) != ""
+	hasScope := strings.TrimSpace(in.Scope) != ""
+	redirectCount := len(in.RedirectURIs)
 	client, secret, err := s.svc.RegisterDynamicOAuthClient(r.Context(), in)
 	if err != nil {
 		var apiErr *domain.APIError
@@ -737,12 +795,31 @@ func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, domain.ErrConflict) {
 				status = http.StatusTooManyRequests
 			}
+			s.logStage(r, slog.LevelWarn, "oauth.dcr",
+				"result", "rejected",
+				"reason", classifyOAuthReason(apiErr.Code, apiErr.Message),
+				"error_code", apiErr.Code,
+				"has_client_name", hasClientName,
+				"has_auth_method", hasAuthMethod,
+				"has_scope", hasScope,
+				"redirect_uri_count", redirectCount,
+			)
 			writeOAuthError(w, status, apiErr.Code, apiErr.Message)
 			return
 		}
+		s.logStage(r, slog.LevelError, "oauth.dcr", "result", "error", "reason", "internal_error")
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to register client")
 		return
 	}
+	s.logStage(r, slog.LevelInfo, "oauth.dcr",
+		"result", "registered",
+		"auth_method", client.TokenEndpointAuthMethod,
+		"has_client_name", hasClientName,
+		"has_auth_method", hasAuthMethod,
+		"has_scope", hasScope,
+		"redirect_uri_count", len(client.RedirectURIs),
+		"scope_count", len(client.Scopes),
+	)
 	resp := map[string]any{
 		"client_id":                  client.ID,
 		"client_name":                client.Name,
@@ -786,6 +863,7 @@ func (s *Server) handleCreateOAuthClient(w http.ResponseWriter, r *http.Request,
 	if secret != "" {
 		resp["client_secret"] = secret
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, resp)
 }
 
@@ -795,6 +873,33 @@ func (s *Server) handleRevokeOAuthClient(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
+}
+
+func (s *Server) handleRotateOAuthClientSecret(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	revokeGrants := true
+	if r.Body != nil && r.ContentLength != 0 {
+		var in struct {
+			RevokeGrants *bool `json:"revoke_grants,omitempty"`
+		}
+		if err := decodeJSONBody(r, &in, 16<<10); err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		if in.RevokeGrants != nil {
+			revokeGrants = *in.RevokeGrants
+		}
+	}
+	client, secret, err := s.svc.RotateOAuthClientSecret(r.Context(), actor, r.PathValue("client_id"), revokeGrants)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"client":         client,
+		"client_secret":  secret,
+		"grants_revoked": revokeGrants,
+	})
 }
 
 func (s *Server) handleListOAuthGrants(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {

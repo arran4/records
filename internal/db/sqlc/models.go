@@ -184,6 +184,15 @@ type ContextNote struct {
 	UpdatedAt        string
 }
 
+type CredentialRotation struct {
+	ID             string
+	CredentialKind string
+	CredentialID   string
+	ActorAccountID sql.NullString
+	GrantsRevoked  int64
+	CreatedAt      string
+}
+
 type Group struct {
 	ID                 string
 	ParentID           sql.NullString
@@ -320,12 +329,13 @@ type Repayment struct {
 }
 
 type Session struct {
-	ID        string
-	AccountID string
-	TokenHash string
-	CsrfToken string
-	ExpiresAt string
-	CreatedAt string
+	ID         string
+	AccountID  string
+	TokenHash  string
+	CsrfToken  string
+	ExpiresAt  string
+	CreatedAt  string
+	AppVersion string
 }
 
 type StandingRule struct {

@@ -59,8 +59,8 @@ function toast(msg) {
 function handleErr(err) {
   if (err instanceof APIError) {
     if (err.status === 401) {
-      state.auth = { authenticated: false, needs_bootstrap: false };
-      render();
+      if (state.auth?.authenticated) window.location.reload();
+      else toast(err.message);
       return;
     }
     if (err.status === 409 && err.code === 'revision_conflict') {
@@ -195,6 +195,7 @@ function renderAuthScreen() {
           <label class="field">Password<input name="password" type="password" required minlength="8"></label>
           <button type="submit" class="primary">${isBoot ? 'Create admin account & initialize' : 'Sign in'}</button>
         </form>
+        <footer class="version-footer">Records ${esc(state.auth.version)}</footer>
       </div>
     </div>
   `;
@@ -946,7 +947,7 @@ function renderSettings() {
 
       <div class="card pad stack">
         <h3>Issue scoped agent Bearer token (for MCP & REST)</h3>
-        ${state.lastIssuedToken ? `<div class="callout warn"><b>Copy token now (shown once):</b> <code>${esc(state.lastIssuedToken)}</code></div>` : ''}
+        ${state.lastIssuedToken ? `<div class="callout warn"><b>Copy token now (shown once):</b> <code>${esc(state.lastIssuedToken)}</code> <button type="button" data-copy-text="${esc(state.lastIssuedToken)}">Copy token</button> <button type="button" data-dismiss-issued="token">Done</button></div>` : ''}
         <div class="fields">
           <label class="field">Token name<input id="tName" placeholder="Local coding agent"></label>
           <label class="field">Private Uncategorized access<select id="tUncat"><option value="true">Allowed</option><option value="false">Denied</option></select></label>
@@ -984,7 +985,7 @@ function renderSettings() {
                   <td><code>${esc(t.token_prefix)}...</code></td>
                   <td><small>${esc((t.scopes || []).join(', '))}</small></td>
                   <td>${t.revoked_at ? `<span class="tag needs_information">Revoked</span>` : `<span class="tag approved">Active</span>`}</td>
-                  <td>${t.revoked_at ? '' : `<button data-revoke-token="${t.id}">Revoke</button>`}</td>
+                  <td class="row wrap" style="gap:6px">${t.revoked_at ? '' : `<button data-rotate-token="${esc(t.id)}">Regenerate</button><button data-revoke-token="${t.id}">Revoke</button>`}</td>
                 </tr>
               `).join('') || '<tr><td colspan="5" class="empty">No agent tokens created.</td></tr>'}
             </tbody>
@@ -997,7 +998,7 @@ function renderSettings() {
         ${state.auth.oauth?.enabled
           ? `<div class="callout"><b>OAuth enabled.</b> MCP URL: <code>${esc(state.auth.oauth.mcp_url)}</code> &middot; Public URL: <code>${esc(state.auth.oauth.public_url)}</code> &middot; DCR: <b>${state.auth.oauth.allow_dcr ? 'enabled' : 'disabled'}</b></div>`
           : `<div class="callout warn">OAuth discovery endpoints are disabled until <code>RECORDS_PUBLIC_URL</code> (e.g. <code>https://records.example.com</code>) is configured on the server.</div>`}
-        ${state.lastIssuedOAuthClient ? `<div class="callout warn"><b>Copy OAuth credentials now (secret shown once):</b><br>Client ID: <code>${esc(state.lastIssuedOAuthClient.client.id)}</code>${state.lastIssuedOAuthClient.client_secret ? `<br>Client Secret: <code>${esc(state.lastIssuedOAuthClient.client_secret)}</code>` : ' (public client — PKCE S256 only)'}</div>` : ''}
+        ${state.lastIssuedOAuthClient ? `<div class="callout warn"><b>Copy OAuth credentials now (secret shown once):</b><br>App ID (OAuth Client ID): <code>${esc(state.lastIssuedOAuthClient.client.id)}</code> <button type="button" data-copy-text="${esc(state.lastIssuedOAuthClient.client.id)}">Copy App ID</button>${state.lastIssuedOAuthClient.client_secret ? `<br>Client Secret: <code>${esc(state.lastIssuedOAuthClient.client_secret)}</code> <button type="button" data-copy-text="${esc(state.lastIssuedOAuthClient.client_secret)}">Copy Secret</button>` : ' (public client — PKCE S256 only, no secret)'} <button type="button" data-dismiss-issued="oauth">Done</button></div>` : ''}
         <div class="fields">
           <label class="field">Client name<input id="ocName" placeholder="Gemini Connected App"></label>
           <label class="field">Exact redirect URI (comma-separated for multiple)<input id="ocRedirect" placeholder="https://oauth-redirect.googleusercontent.com/r/..."></label>
@@ -1013,16 +1014,16 @@ function renderSettings() {
         <div><button id="createOAuthClientBtn" class="primary">Register OAuth client</button></div>
         <div class="table">
           <table>
-            <thead><tr><th>Name</th><th>Client ID</th><th>Source / Auth</th><th>Redirect URIs</th><th>Status</th><th></th></tr></thead>
+            <thead><tr><th>Name</th><th>App ID (OAuth Client ID)</th><th>Source / Auth</th><th>Redirect URIs</th><th>Status</th><th></th></tr></thead>
             <tbody>
               ${state.oauthClients.map((c) => `
                 <tr>
                   <td><strong>${esc(c.name)}</strong></td>
-                  <td><code>${esc(c.id)}</code></td>
-                  <td><small>${esc(c.registration_source)} / ${esc(c.token_endpoint_auth_method)}</small></td>
+                  <td><code>${esc(c.id)}</code> <button type="button" data-copy-text="${esc(c.id)}">Copy</button></td>
+                  <td><small>${esc(c.registration_source)} / ${c.token_endpoint_auth_method === 'none' ? 'Public PKCE (no secret)' : esc(c.token_endpoint_auth_method)}</small></td>
                   <td><small>${(c.redirect_uris || []).map((u) => `<code>${esc(u)}</code>`).join('<br>')}</small></td>
                   <td>${c.revoked_at ? `<span class="tag needs_information">Revoked</span>` : `<span class="tag approved">Active</span>`}</td>
-                  <td>${c.revoked_at ? '' : `<button data-revoke-oauth-client="${esc(c.id)}">Revoke</button>`}</td>
+                  <td class="row wrap" style="gap:6px">${c.revoked_at ? '' : `${c.token_endpoint_auth_method !== 'none' ? `<button data-rotate-oauth-client="${esc(c.id)}">Regenerate secret</button>` : ''}<button data-revoke-oauth-client="${esc(c.id)}">Revoke</button>`}</td>
                 </tr>
               `).join('') || '<tr><td colspan="6" class="empty">No OAuth clients registered.</td></tr>'}
             </tbody>
@@ -1109,12 +1110,17 @@ function render() {
           <button data-nav="settings">Settings</button>
         </div>
         <main class="main">${mainHTML}</main>
+        <footer class="version-footer">Records ${esc(state.auth.version)}</footer>
       </div>
     </div>
   `;
 }
 
 async function navigate(page, opts = {}) {
+  if (page !== 'settings') {
+    state.lastIssuedToken = '';
+    state.lastIssuedOAuthClient = null;
+  }
   state.page = page;
   if (opts.groupId !== undefined) state.groupId = opts.groupId;
   if (opts.subTab !== undefined) state.subTab = opts.subTab;
@@ -1208,15 +1214,49 @@ document.addEventListener('click', async (e) => {
       toast('Location added');
       return;
     }
+    if (d.copyText !== undefined) {
+      if (!navigator.clipboard) return toast('Clipboard unavailable. Select and copy the displayed value.');
+      await navigator.clipboard.writeText(d.copyText);
+      toast('Copied to clipboard');
+      return;
+    }
+    if (d.dismissIssued) {
+      if (d.dismissIssued === 'token') state.lastIssuedToken = '';
+      else state.lastIssuedOAuthClient = null;
+      render();
+      return;
+    }
+    if (d.rotateToken) {
+      if (!window.confirm('Regenerate this agent token? The old token will stop working immediately.')) return;
+      const res = await api.rotateToken(d.rotateToken);
+      state.lastIssuedToken = res.token;
+      state.tokens = (await api.listTokens()).items || [];
+      render();
+      toast('Agent token regenerated');
+      return;
+    }
     if (d.revokeToken) {
       await api.revokeToken(d.revokeToken);
+      state.lastIssuedToken = '';
       state.tokens = (await api.listTokens()).items || [];
       render();
       toast('Agent token revoked');
       return;
     }
+    if (d.rotateOauthClient) {
+      if (!window.confirm('Regenerate this OAuth client secret and revoke existing grants/tokens for it? The App ID stays the same.')) return;
+      const res = await api.rotateOAuthClientSecret(d.rotateOauthClient, true);
+      state.lastIssuedOAuthClient = res;
+      const [cRes, gRes] = await Promise.all([api.listOAuthClients(), api.listOAuthGrants()]);
+      state.oauthClients = cRes.items || [];
+      state.oauthGrants = gRes.items || [];
+      render();
+      toast('OAuth client secret regenerated');
+      return;
+    }
     if (d.revokeOauthClient) {
       await api.revokeOAuthClient(d.revokeOauthClient);
+      state.lastIssuedOAuthClient = null;
       const [cRes, gRes] = await Promise.all([api.listOAuthClients(), api.listOAuthGrants()]);
       state.oauthClients = cRes.items || [];
       state.oauthGrants = gRes.items || [];
@@ -1235,8 +1275,7 @@ document.addEventListener('click', async (e) => {
     switch (btn.id) {
       case 'logoutBtn':
         await api.logout();
-        await refreshAuthAndContext();
-        render();
+        window.location.reload();
         break;
       case 'quickReviewBtn': {
         const list = state.casesResult?.items || [];

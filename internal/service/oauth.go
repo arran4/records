@@ -437,13 +437,6 @@ func (s *Service) CreateOAuthClientByEmail(ctx context.Context, email string, in
 // RegisterDynamicOAuthClient handles hardened opt-in RFC 7591 dynamic client registration.
 // Registration alone grants zero data access; every grant requires interactive login and consent.
 func (s *Service) RegisterDynamicOAuthClient(ctx context.Context, in DynamicOAuthClientInput) (*domain.OAuthClient, string, error) {
-	name := strings.TrimSpace(in.ClientName)
-	if name == "" {
-		return nil, "", domain.ValidationError("invalid_client_metadata", "client_name is required", nil)
-	}
-	if len(name) > 120 {
-		return nil, "", domain.ValidationError("invalid_client_metadata", "client_name is too long", nil)
-	}
 	rawURIs := dedupeStrings(in.RedirectURIs)
 	if len(rawURIs) == 0 || len(rawURIs) > maxDynamicRedirectURIs {
 		return nil, "", domain.ValidationError("invalid_redirect_uri", fmt.Sprintf("provide between 1 and %d redirect_uris", maxDynamicRedirectURIs), nil)
@@ -456,6 +449,17 @@ func (s *Service) RegisterDynamicOAuthClient(ctx context.Context, in DynamicOAut
 		}
 		cleanURIs = append(cleanURIs, valid)
 	}
+	name := strings.TrimSpace(in.ClientName)
+	if name == "" {
+		// RFC 7591 §2 makes client_name optional; synthesize a safe, non-misleading display label.
+		name = "Dynamic MCP client"
+		if u, err := url.Parse(cleanURIs[0]); err == nil && u.Hostname() != "" {
+			name = "Dynamic MCP client (" + u.Hostname() + ")"
+		}
+	}
+	if len(name) > 120 {
+		return nil, "", domain.ValidationError("invalid_client_metadata", "client_name is too long", nil)
+	}
 	if len(in.ResponseTypes) > 0 {
 		for _, rt := range in.ResponseTypes {
 			if rt != "code" {
@@ -465,7 +469,8 @@ func (s *Service) RegisterDynamicOAuthClient(ctx context.Context, in DynamicOAut
 	}
 	authMethod := strings.TrimSpace(in.TokenEndpointAuthMethod)
 	if authMethod == "" {
-		authMethod = "none"
+		// RFC 7591 §2 defaults omitted token_endpoint_auth_method to client_secret_basic.
+		authMethod = "client_secret_basic"
 	}
 	if authMethod != "client_secret_basic" && authMethod != "client_secret_post" && authMethod != "none" {
 		return nil, "", domain.ValidationError("invalid_client_metadata", "unsupported token_endpoint_auth_method", nil)
@@ -474,7 +479,9 @@ func (s *Service) RegisterDynamicOAuthClient(ctx context.Context, in DynamicOAut
 	if strings.TrimSpace(in.Scope) != "" {
 		reqScopes = strings.Fields(in.Scope)
 	}
-	scopes, err := validateOAuthScopes(reqScopes, DefaultOAuthScopes())
+	// Default dynamic client scope ceiling to all OAuth-allowed scopes advertised in
+	// scopes_supported (still strictly excluding human:approve).
+	scopes, err := validateOAuthScopes(reqScopes, OAuthAllowedScopes())
 	if err != nil {
 		return nil, "", err
 	}
@@ -692,7 +699,94 @@ func (s *Service) RevokeOAuthClientByID(ctx context.Context, clientID string) er
 	})
 }
 
+// RotateOAuthClientSecret atomically replaces a confidential OAuth client's secret while keeping
+// its client_id, name, redirect URIs, and scope/group ceilings unchanged.
+// When revokeGrants is true (default in API/CLI), all derived grants and tokens are revoked atomically.
+func (s *Service) RotateOAuthClientSecret(ctx context.Context, actor *domain.Actor, clientID string, revokeGrants bool) (*domain.OAuthClient, string, error) {
+	if err := requireHuman(actor); err != nil {
+		return nil, "", err
+	}
+	return s.rotateOAuthClientSecret(ctx, actor.AccountID, actor.IsAdmin, clientID, revokeGrants)
+}
+
+// RotateOAuthClientSecretByID rotates a confidential client using local CLI administration authority.
+func (s *Service) RotateOAuthClientSecretByID(ctx context.Context, clientID string, revokeGrants bool) (*domain.OAuthClient, string, error) {
+	return s.rotateOAuthClientSecret(ctx, "", true, clientID, revokeGrants)
+}
+
+func (s *Service) rotateOAuthClientSecret(ctx context.Context, accountID string, admin bool, clientID string, revokeGrants bool) (*domain.OAuthClient, string, error) {
+	rawSecret, err := randomToken(OAuthClientSecretPrefix, 32)
+	if err != nil {
+		return nil, "", err
+	}
+	secPrefix := secretPrefix(rawSecret)
+	secHash := hashSecret(rawSecret)
+	now := s.now().Format(time.RFC3339Nano)
+	var isAdmin int64
+	if admin {
+		isAdmin = 1
+	}
+
+	var updated *domain.OAuthClient
+	err = s.withTx(ctx, func(q *sqlc.Queries) error {
+		row, err := q.GetOAuthClientByID(ctx, clientID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.NotFoundError("OAuth client not found")
+		}
+		if err != nil {
+			return fmt.Errorf("lookup oauth client: %w", err)
+		}
+		if !admin && (!row.OwnerAccountID.Valid || row.OwnerAccountID.String != accountID) {
+			return domain.NotFoundError("OAuth client not found")
+		}
+		if row.RevokedAt.Valid && row.RevokedAt.String != "" {
+			return domain.ConflictError("client_revoked", "cannot regenerate secret for a revoked OAuth client", nil)
+		}
+		if row.TokenEndpointAuthMethod == "none" {
+			return domain.ValidationError("public_client_no_secret", "public PKCE clients do not have a client secret to regenerate", nil)
+		}
+		n, err := q.RotateOAuthClientSecret(ctx, sqlc.RotateOAuthClientSecretParams{
+			ClientSecretPrefix: secPrefix,
+			ClientSecretHash:   secHash,
+			UpdatedAt:          now,
+			ID:                 clientID,
+			OwnerAccountID:     nullStr(accountID),
+			Column6:            isAdmin,
+		})
+		if err != nil {
+			return fmt.Errorf("rotate oauth client secret: %w", err)
+		}
+		if n == 0 {
+			return domain.ConflictError("client_rotation_failed", "OAuth client cannot be rotated in its current state", nil)
+		}
+		var revoked int64
+		if revokeGrants {
+			revoked = 1
+			if err := revokeClientDependentsTx(ctx, q, clientID, now); err != nil {
+				return err
+			}
+		}
+		if err := q.RecordCredentialRotation(ctx, sqlc.RecordCredentialRotationParams{
+			ID: id.New(), CredentialKind: "oauth_client", CredentialID: clientID,
+			ActorAccountID: nullStr(accountID), GrantsRevoked: revoked, CreatedAt: now,
+		}); err != nil {
+			return fmt.Errorf("record OAuth client rotation: %w", err)
+		}
+		row.ClientSecretPrefix = secPrefix
+		row.UpdatedAt = now
+		updated = mapOAuthClientRow(row)
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return updated, rawSecret, nil
+}
+
 func revokeClientDependentsTx(ctx context.Context, q *sqlc.Queries, clientID, now string) error {
+	if err := q.InvalidatePendingOAuthCodes(ctx, sqlc.InvalidatePendingOAuthCodesParams{UsedAt: nullStr(now), ClientID: clientID}); err != nil {
+		return err
+	}
 	if err := q.RevokeOAuthGrantsByClient(ctx, sqlc.RevokeOAuthGrantsByClientParams{RevokedAt: nullStr(now), ClientID: clientID}); err != nil {
 		return err
 	}
@@ -889,6 +983,9 @@ func (s *Service) ExchangeOAuthAuthorizationCode(ctx context.Context, in Exchang
 		if err != nil {
 			return fmt.Errorf("lookup auth code: %w", err)
 		}
+		if codeRow.ClientID != client.ID {
+			return domain.ValidationError("invalid_grant", "authorization code does not belong to client", nil)
+		}
 		if codeRow.UsedAt.Valid && codeRow.UsedAt.String != "" {
 			if codeRow.GrantID.Valid && codeRow.GrantID.String != "" {
 				_ = revokeGrantTx(ctx, q, codeRow.GrantID.String, now)
@@ -896,9 +993,6 @@ func (s *Service) ExchangeOAuthAuthorizationCode(ctx context.Context, in Exchang
 			// Commit the replay revocation before returning invalid_grant.
 			replayErr = domain.ValidationError("invalid_grant", "authorization code has already been used", nil)
 			return nil
-		}
-		if codeRow.ClientID != client.ID {
-			return domain.ValidationError("invalid_grant", "authorization code does not belong to client", nil)
 		}
 		exp, err := time.Parse(time.RFC3339Nano, codeRow.ExpiresAt)
 		if err != nil || nowTime.After(exp) {

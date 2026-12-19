@@ -146,6 +146,7 @@ Explicit CLI flags override environment variables:
 | `RECORDS_MAX_UPLOAD_MB` | `50` | Maximum attachment upload size (MiB) |
 | `RECORDS_COOKIE_SECURE` | `false` (`true` in the HTTPS Compose example) | Set `Secure` attribute on session/CSRF cookies |
 | `RECORDS_LEASE_MINUTES` | `10` | AI task lease duration in minutes |
+| `RECORDS_LOG_LEVEL` | `info` | Structured log level on stderr: `debug`, `info`, `warn`, or `error` |
 | `RECORDS_PUBLIC_URL` | unset | Explicit public HTTPS base URL (e.g. `https://records.example.com`) enabling OAuth 2.1 discovery & `/oauth/*` endpoints (never inferred from `X-Forwarded-*`) |
 | `RECORDS_OAUTH_ALLOW_DCR` | `false` | Opt-in hardened RFC 7591 Dynamic Client Registration (`/oauth/register`, rate-limited and capped; registration alone grants zero data access) |
 | `RECORDS_AGENT_TOKEN` | unset | Bearer token used by `records mcp` stdio mode |
@@ -156,6 +157,16 @@ Inspect resolved settings (with secrets redacted):
 
 ```bash
 records config --data-dir ./data
+```
+
+### Troubleshooting Logs
+
+Records emits structured `log/slog` entries to `stderr` (quiet on normal `/healthz` and static asset requests at `info` level). Every REST, OAuth, and MCP request receives a correlation `request_id` (`X-Request-Id`), and OAuth/MCP events record safe stage and reason codes without logging passwords, tokens, codes, secrets, full redirect URIs, query strings, or receipt content.
+
+For live OAuth or MCP troubleshooting, set `RECORDS_LOG_LEVEL=debug` (or pass `--log-level debug`) and inspect `stderr` or container logs:
+
+```bash
+docker compose logs -f records
 ```
 
 ## Agent Skill & Connecting an External MCP Agent
@@ -210,6 +221,8 @@ records oauth client-create \
 4. Copy the generated `client_id` and one-time `client_secret` into Gemini, then complete sign-in and consent when redirected to Records.
 5. Manage or revoke clients and active grants at any time from **Settings & MCP tokens** or via CLI (`records oauth client-list`, `client-revoke`, `grant-list`, `grant-revoke`).
 
+To regenerate a lost confidential client secret, use **Regenerate secret** in Settings or run `records oauth client-rotate-secret --client-id <app-id>`. The App ID and permission ceilings stay the same. Existing grants and pending authorization codes are invalidated by default, so reconnect. Use `--revoke-grants=false` for planned rotation when you intend to preserve grants. Refresh and code exchange require the new secret. Public PKCE clients have no secret to regenerate.
+
 *Compatibility & limitations*:
 - **Dynamic Client Registration (`POST /oauth/register`)** is **off by default** (`RECORDS_OAUTH_ALLOW_DCR=false`); enable it only if a client requires URL-only automated registration. Registration never grants data access without interactive user login and consent, and is rate-limited/capped with private/reserved IP redirect rejection.
 - **Client ID Metadata Documents (CIMD)** are not currently enabled (`client_id_metadata_document_supported: false`) to avoid outbound server-side metadata fetches/SSRF until explicitly needed.
@@ -236,6 +249,8 @@ Privacy and scope boundaries are enforced identically in the shared service laye
 - Restricted-token group/uncategorized visibility is filtered before `LIMIT` and pagination cursors.
 - Nested groups do not inherit visibility or obligations from parents or children.
 - Tokens with `--allow-uncategorized=false` cannot access private Uncategorized cases, Personal items, or private vendors/notes/rules.
+
+A lost manual token can be regenerated with **Regenerate** or `records token rotate --email <account-email> --token-id <token-id>`. The old token stops working immediately. Copy the new token when issued.
 
 ### 3. Streamable HTTP MCP (`/mcp`) & Gemini CLI Configuration
 
@@ -339,8 +354,9 @@ Requires **Go 1.25+** and **Node.js 20+** (for `node --test` JS helper checks). 
 go generate ./internal/db/...
 
 # Validate and regenerate CLI wiring (do not hand-edit cmd/)
+# The project template forwards the generated runtime build metadata to Records.
 gosubc validate --dir .
-gosubc generate --dir .
+gosubc generate --dir . --config gosubc.mdc
 
 # Run full verification suite
 go vet ./...

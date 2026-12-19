@@ -57,7 +57,8 @@ func openService(ctx context.Context, cfg AppConfig) (*service.Service, func(), 
 //	listen:        --listen          HTTP listen address (default from RECORDS_LISTEN or :8080)
 //	publicURL:     --public-url      Explicit public HTTPS base URL for OAuth 2.1 discovery (or RECORDS_PUBLIC_URL)
 //	oauthAllowDCR: --oauth-allow-dcr Enable opt-in RFC 7591 dynamic client registration (or RECORDS_OAUTH_ALLOW_DCR)
-func Serve(dataDir string, listen string, publicURL string, oauthAllowDCR bool) error {
+//	logLevel:      --log-level       Log level: debug, info, warn, or error (default from RECORDS_LOG_LEVEL or info)
+func Serve(dataDir string, listen string, publicURL string, oauthAllowDCR bool, logLevel string) error {
 	cfg := loadConfig(dataDir)
 	if strings.TrimSpace(listen) != "" {
 		cfg.Listen = strings.TrimSpace(listen)
@@ -68,6 +69,15 @@ func Serve(dataDir string, listen string, publicURL string, oauthAllowDCR bool) 
 	if oauthAllowDCR {
 		cfg.OAuthAllowDCR = true
 	}
+	if strings.TrimSpace(logLevel) != "" {
+		cfg.LogLevel = strings.ToLower(strings.TrimSpace(logLevel))
+	}
+	logger, err := NewLogger(os.Stderr, cfg.LogLevel)
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(logger)
+
 	validatedPublicURL, err := service.ValidatePublicURL(cfg.PublicURL)
 	if err != nil {
 		return err
@@ -88,6 +98,7 @@ func Serve(dataDir string, listen string, publicURL string, oauthAllowDCR bool) 
 		CookieSecure:   cfg.CookieSecure,
 		PublicURL:      cfg.PublicURL,
 		OAuthAllowDCR:  cfg.OAuthAllowDCR,
+		Logger:         logger,
 		OpenAPISpec:    docs.OpenAPISpec,
 		MCPHandler:     mcpserver.NewHTTPHandler(svc),
 		WebHandler:     web.NewHandler(),
@@ -104,12 +115,23 @@ func Serve(dataDir string, listen string, publicURL string, oauthAllowDCR bool) 
 		return err
 	}
 
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
-	logger.Info("records server starting",
+	oauthEnabled := cfg.PublicURL != ""
+	startupAttrs := []any{
 		"listen", ln.Addr().String(),
 		"data_dir", cfg.DataDir,
 		"instance_id", svc.InstanceID(),
-	)
+		"migrations_ready", true,
+		"log_level", cfg.LogLevel,
+		"oauth_enabled", oauthEnabled,
+		"oauth_dcr_enabled", oauthEnabled && cfg.OAuthAllowDCR,
+	}
+	if oauthEnabled {
+		startupAttrs = append(startupAttrs, "public_url", cfg.PublicURL)
+	}
+	logger.Info("records server starting", startupAttrs...)
+	if !oauthEnabled {
+		logger.Warn("OAuth 2.1 discovery and remote MCP authorization are disabled because RECORDS_PUBLIC_URL is unset")
+	}
 
 	return serveListener(ctx, ln, httpSrv, 10*time.Second)
 }
@@ -272,6 +294,30 @@ func TokenCreate(dataDir string, email string, name string, scopesCSV string, al
 	return nil
 }
 
+// TokenRotate is a subcommand `records token rotate` -- Atomically regenerate an active agent Bearer token secret while preserving its ID and permissions.
+//
+// Flags:
+//
+//	dataDir: --data-dir Persistent data directory
+//	email:   --email    Account email address (required)
+//	tokenID: --token-id Existing agent token UUID (required)
+func TokenRotate(dataDir string, email string, tokenID string) error {
+	cfg := loadConfig(dataDir)
+	ctx := context.Background()
+	svc, cleanup, err := openService(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	raw, tok, err := svc.RotateAgentTokenByEmail(ctx, email, tokenID)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("token_id=%s\nagent_token=%s\n", tok.ID, raw)
+	return nil
+}
+
 // MCP is a subcommand `records mcp` -- Run an authenticated stdio MCP server over stdin/stdout.
 //
 // Flags:
@@ -288,6 +334,12 @@ func MCP(dataDir string, token string) error {
 	}
 
 	cfg := loadConfig(dataDir)
+	logger, err := NewLogger(os.Stderr, cfg.LogLevel)
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(logger)
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -608,6 +660,30 @@ func OAuthClientRevoke(dataDir string, clientID string) error {
 		return err
 	}
 	fmt.Printf("revoked oauth client %s\n", clientID)
+	return nil
+}
+
+// OAuthClientRotateSecret is a subcommand `records oauth client-rotate-secret` -- Atomically regenerate a confidential OAuth client secret while keeping its App ID (client_id) stable.
+//
+// Flags:
+//
+//	dataDir:      --data-dir      Persistent data directory
+//	clientID:     --client-id     OAuth client ID (required)
+//	revokeGrants: --revoke-grants (default: true) Revoke existing grants and tokens issued to this client
+func OAuthClientRotateSecret(dataDir string, clientID string, revokeGrants bool) error {
+	cfg := loadConfig(dataDir)
+	ctx := context.Background()
+	svc, cleanup, err := openService(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	client, secret, err := svc.RotateOAuthClientSecretByID(ctx, clientID, revokeGrants)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("client_id=%s\nclient_secret=%s\ngrants_revoked=%v\n", client.ID, secret, revokeGrants)
 	return nil
 }
 

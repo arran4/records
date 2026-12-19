@@ -249,12 +249,13 @@ func (s *Service) Login(ctx context.Context, email, password string) (string, *d
 	sessID := id.New()
 
 	if err := s.q.InsertSession(ctx, sqlc.InsertSessionParams{
-		ID:        sessID,
-		AccountID: row.ID,
-		TokenHash: hashSecret(rawToken),
-		CsrfToken: csrfToken,
-		ExpiresAt: exp.Format(time.RFC3339Nano),
-		CreatedAt: now.Format(time.RFC3339Nano),
+		ID:         sessID,
+		AccountID:  row.ID,
+		TokenHash:  hashSecret(rawToken),
+		CsrfToken:  csrfToken,
+		AppVersion: s.cfg.AppVersion,
+		ExpiresAt:  exp.Format(time.RFC3339Nano),
+		CreatedAt:  now.Format(time.RFC3339Nano),
 	}); err != nil {
 		return "", nil, nil, fmt.Errorf("create session: %w", err)
 	}
@@ -299,6 +300,9 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (*do
 	if err != nil || time.Now().UTC().After(exp) {
 		_ = s.q.DeleteSessionByID(ctx, row.ID)
 		return nil, nil, domain.UnauthorizedError("session expired")
+	}
+	if row.AppVersion != s.cfg.AppVersion {
+		return nil, nil, domain.UnauthorizedError("session invalidated after server version change; please sign in again")
 	}
 
 	return &domain.Actor{
@@ -537,6 +541,96 @@ func (s *Service) RevokeAgentToken(ctx context.Context, actor *domain.Actor, tok
 		return domain.NotFoundError("agent token not found")
 	}
 	return nil
+}
+
+// RotateAgentToken atomically replaces an active agent token's secret while preserving
+// its ID, name, scopes, allowed groups, and uncategorized flag. The new secret is returned once.
+func (s *Service) RotateAgentToken(ctx context.Context, actor *domain.Actor, tokenID string) (string, *domain.AgentToken, error) {
+	if err := requireHuman(actor); err != nil {
+		return "", nil, err
+	}
+	rawToken, err := randomToken("rec_tok_", 32)
+	if err != nil {
+		return "", nil, err
+	}
+	prefix := secretPrefix(rawToken)
+
+	var updated *domain.AgentToken
+	err = s.withTx(ctx, func(q *sqlc.Queries) error {
+		row, err := q.GetAgentTokenByIDForAccount(ctx, sqlc.GetAgentTokenByIDForAccountParams{
+			ID:        tokenID,
+			AccountID: actor.AccountID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.NotFoundError("agent token not found")
+		}
+		if err != nil {
+			return fmt.Errorf("lookup agent token: %w", err)
+		}
+		if row.RevokedAt.Valid && row.RevokedAt.String != "" {
+			return domain.ConflictError("token_revoked", "cannot regenerate a revoked agent token", nil)
+		}
+		n, err := q.RotateAgentTokenSecret(ctx, sqlc.RotateAgentTokenSecretParams{
+			TokenPrefix: prefix,
+			TokenHash:   hashSecret(rawToken),
+			ID:          tokenID,
+			AccountID:   actor.AccountID,
+		})
+		if err != nil {
+			return fmt.Errorf("rotate agent token: %w", err)
+		}
+		if n == 0 {
+			return domain.ConflictError("token_revoked", "cannot regenerate a revoked agent token", nil)
+		}
+		if err := q.RecordCredentialRotation(ctx, sqlc.RecordCredentialRotationParams{
+			ID: id.New(), CredentialKind: "agent_token", CredentialID: tokenID,
+			ActorAccountID: nullStr(actor.AccountID), CreatedAt: s.now().Format(time.RFC3339Nano),
+		}); err != nil {
+			return fmt.Errorf("record agent token rotation: %w", err)
+		}
+		tok := &domain.AgentToken{
+			ID:                 row.ID,
+			AccountID:          row.AccountID,
+			Name:               row.Name,
+			TokenPrefix:        prefix,
+			AllowUncategorized: row.AllowUncategorized != 0,
+			LastUsedAt:         row.LastUsedAt.String,
+			CreatedAt:          row.CreatedAt,
+		}
+		_ = json.Unmarshal([]byte(row.ScopesJson), &tok.Scopes)
+		_ = json.Unmarshal([]byte(row.AllowedGroupIdsJson), &tok.AllowedGroupIDs)
+		if tok.AllowedGroupIDs == nil {
+			tok.AllowedGroupIDs = []string{}
+		}
+		updated = tok
+		return nil
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	return rawToken, updated, nil
+}
+
+// RotateAgentTokenByEmail regenerates an active agent token for the specified account email (CLI usage).
+func (s *Service) RotateAgentTokenByEmail(ctx context.Context, email, tokenID string) (string, *domain.AgentToken, error) {
+	cleanEmail := strings.TrimSpace(strings.ToLower(email))
+	row, err := s.q.GetAccountLookupByEmail(ctx, cleanEmail)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, domain.NotFoundError(fmt.Sprintf("account %q not found", email))
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("lookup account %q: %w", email, err)
+	}
+	actor := &domain.Actor{
+		Kind:               domain.ActorHuman,
+		AccountID:          row.ID,
+		DisplayName:        row.DisplayName,
+		Email:              cleanEmail,
+		SelfContactID:      row.SelfContactID,
+		AllowUncategorized: true,
+		IsAdmin:            row.IsAdmin != 0,
+	}
+	return s.RotateAgentToken(ctx, actor, tokenID)
 }
 
 // ListAccounts returns local accounts visible to an admin user (or self if non-admin).
