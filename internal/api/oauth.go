@@ -164,7 +164,6 @@ func (s *Server) registerOAuthRoutes() {
 		s.mux.HandleFunc("POST /oauth/register", s.handleOAuthRegister)
 		s.mux.HandleFunc("OPTIONS /oauth/register", s.handleOAuthRegisterOptions)
 	}
-  // dup? merge conflicted: s.mux.HandleFunc("POST /oauth/register", s.handleOAuthRegister)
 }
 
 func (s *Server) handleOAuthRegisterOptions(w http.ResponseWriter, _ *http.Request) {
