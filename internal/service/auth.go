@@ -30,6 +30,7 @@ func AllAgentScopes() []string {
 		domain.ScopeTasksClaim,
 		domain.ScopeProposalsWrite,
 		domain.ScopeAssetsRead,
+		domain.ScopeVendorsWrite,
 		domain.ScopeHumanApprove,
 	}
 }
@@ -369,7 +370,9 @@ func (s *Service) AuthenticateBearerToken(ctx context.Context, rawToken string) 
 
 type CreateAgentTokenInput struct {
 	Name               string   `json:"name"`
+	PermissionStories  []string `json:"permission_stories,omitempty"`
 	Scopes             []string `json:"scopes"`
+	GroupAccessMode    string   `json:"group_access_mode,omitempty"` // "" | "all" | "selected"
 	AllowedGroupIDs    []string `json:"allowed_group_ids,omitempty"`
 	AllowUncategorized *bool    `json:"allow_uncategorized,omitempty"`
 }
@@ -382,6 +385,16 @@ func (s *Service) CreateAgentToken(ctx context.Context, actor *domain.Actor, in 
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" {
 		return "", nil, domain.ValidationError("invalid_token_name", "token name is required", nil)
+	}
+	if err := domain.ValidateGroupAccessMode(in.GroupAccessMode, in.AllowedGroupIDs); err != nil {
+		return "", nil, err
+	}
+	if len(in.PermissionStories) > 0 {
+		expanded, err := domain.ExpandPermissionStories(in.PermissionStories, in.Scopes)
+		if err != nil {
+			return "", nil, err
+		}
+		in.Scopes = expanded
 	}
 	validScopes := map[string]bool{}
 	for _, sc := range AllAgentScopes() {

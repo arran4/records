@@ -132,7 +132,7 @@ func (s *Service) loadVendorLocations(ctx context.Context, q *sqlc.Queries, vend
 }
 
 func (s *Service) CreateVendor(ctx context.Context, actor *domain.Actor, in CreateVendorInput) (*domain.Vendor, error) {
-	if err := requireHuman(actor); err != nil {
+	if err := requireScope(actor, domain.ScopeVendorsWrite); err != nil {
 		return nil, err
 	}
 	in.CanonicalName = strings.TrimSpace(in.CanonicalName)
@@ -146,6 +146,8 @@ func (s *Service) CreateVendor(ctx context.Context, actor *domain.Actor, in Crea
 			return nil, err
 		}
 		cleanGroupID = &g
+	} else if !actor.CanAccessUncategorized() {
+		return nil, domain.ForbiddenError("private uncategorized vendor creation is not permitted for this token")
 	}
 	aliases := cleanStrings(in.Aliases)
 	now := nowUTC()
@@ -175,7 +177,7 @@ func (s *Service) CreateVendor(ctx context.Context, actor *domain.Actor, in Crea
 }
 
 func (s *Service) CreateVendorLocation(ctx context.Context, actor *domain.Actor, vendorID string, in CreateVendorLocationInput) (*domain.VendorLocation, error) {
-	if err := requireHuman(actor); err != nil {
+	if err := requireScope(actor, domain.ScopeVendorsWrite); err != nil {
 		return nil, err
 	}
 	if err := s.requireVendorVisible(ctx, s.q, actor, vendorID); err != nil {

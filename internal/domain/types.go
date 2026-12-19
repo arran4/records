@@ -20,6 +20,7 @@ const (
 	ScopeTasksClaim          = "tasks:claim"
 	ScopeProposalsWrite      = "proposals:write"
 	ScopeAssetsRead          = "assets:read"
+	ScopeVendorsWrite        = "vendors:write"
 	ScopeHumanApprove        = "human:approve"
 	ScopeOfflineAccess       = "offline_access"
 )

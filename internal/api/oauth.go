@@ -58,6 +58,7 @@ var oauthScopeDescriptions = map[string]string{
 	domain.ScopeTasksClaim:          "List and claim eligible AI processing tasks",
 	domain.ScopeProposalsWrite:      "Submit extraction/allocation/asset proposals (never auto-approves)",
 	domain.ScopeAssetsRead:          "Read authorized inventory and warranty records",
+	domain.ScopeVendorsWrite:        "Independently create canonical vendors and branch locations",
 	domain.ScopeOfflineAccess:       "Issue rotating refresh tokens for unattended sessions",
 }
 
@@ -348,6 +349,45 @@ func (s *Server) renderConsentPage(w http.ResponseWriter, r *http.Request, actor
 			Checked: checked,
 		})
 	}
+	type oauthStoryOption struct {
+		ID           string
+		Label        string
+		Description  string
+		Restrictions string
+		Scopes       []string
+		Implemented  bool
+		Checked      bool
+	}
+	var storyOpts []oauthStoryOption
+	for _, st := range domain.PermissionStories() {
+		if !st.Implemented {
+			continue
+		}
+		available := len(st.Scopes) > 0
+		allChecked := available
+		for _, sc := range st.Scopes {
+			if !slices.Contains(client.Scopes, sc) {
+				available = false
+				allChecked = false
+				break
+			}
+			if len(reqScopes) > 0 && !slices.Contains(reqScopes, sc) {
+				allChecked = false
+			}
+		}
+		if !available {
+			continue
+		}
+		storyOpts = append(storyOpts, oauthStoryOption{
+			ID:           st.ID,
+			Label:        st.Label,
+			Description:  st.Description,
+			Restrictions: st.Restrictions,
+			Scopes:       st.Scopes,
+			Implemented:  st.Implemented,
+			Checked:      allChecked,
+		})
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = oauthConsentTmpl.Execute(w, map[string]any{
@@ -362,10 +402,14 @@ func (s *Server) renderConsentPage(w http.ResponseWriter, r *http.Request, actor
 		"CodeChallenge":       codeChallenge,
 		"CodeChallengeMethod": codeChallengeMethod,
 		"CSRFToken":           sess.CSRFToken,
+		"Stories":             storyOpts,
 		"Scopes":              scopeOpts,
+		"OfflineAvailable":    slices.Contains(client.Scopes, domain.ScopeOfflineAccess),
+		"OfflineChecked":      slices.Contains(client.Scopes, domain.ScopeOfflineAccess) && (len(reqScopes) == 0 || slices.Contains(reqScopes, domain.ScopeOfflineAccess)),
 		"AllowUncatOption":    client.AllowUncategorized,
 		"AllowUncatChecked":   client.AllowUncategorized,
 		"Groups":              groupOpts,
+		"HasGroupCeiling":     len(client.AllowedGroupIDs) > 0,
 		"Error":               errMsg,
 	})
 }
@@ -478,11 +522,23 @@ func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 	}
 
 	chosenScopes := r.Form["scope"]
+	if chosenStories := r.Form["story"]; len(chosenStories) > 0 {
+		expanded, err := domain.ExpandPermissionStories(chosenStories, chosenScopes)
+		if err != nil {
+			s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, chosenScopes, err.Error(), http.StatusBadRequest)
+			return
+		}
+		chosenScopes = expanded
+	}
+	if r.FormValue("offline_access") == "true" && !slices.Contains(chosenScopes, domain.ScopeOfflineAccess) {
+		chosenScopes = append(chosenScopes, domain.ScopeOfflineAccess)
+	}
 	if len(chosenScopes) == 0 {
-		s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, nil, "Select at least one scope or click Deny.", http.StatusBadRequest)
+		s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, nil, "Select at least one permission or click Deny.", http.StatusBadRequest)
 		return
 	}
 	allowUncat := r.FormValue("allow_uncategorized") == "true"
+	groupAccessMode := r.FormValue("group_access_mode")
 	groupIDs := r.Form["group_id"]
 
 	code, err := s.svc.IssueOAuthAuthorizationCode(r.Context(), actor, service.IssueOAuthAuthCodeInput{
@@ -493,6 +549,7 @@ func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 		Resource:            resource,
 		PublicURL:           s.cfg.PublicURL,
 		Scopes:              chosenScopes,
+		GroupAccessMode:     groupAccessMode,
 		AllowedGroupIDs:     groupIDs,
 		AllowUncategorized:  allowUncat,
 	})

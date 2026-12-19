@@ -31,6 +31,7 @@ const state = {
   tokens: [],
   oauthClients: [],
   oauthGrants: [],
+  permissions: { stories: [], agent_scopes: [], oauth_scopes: [] },
   users: [],
   activeCase: null,
   activeHistory: [],
@@ -118,14 +119,16 @@ async function loadCurrentViewData() {
       state.ledger = await api.getLedger(state.groupId);
     }
   } else if (state.page === 'settings') {
-    const [tRes, cRes, gRes] = await Promise.all([
+    const [tRes, cRes, gRes, pRes] = await Promise.all([
       api.listTokens(),
       api.listOAuthClients(),
       api.listOAuthGrants(),
+      api.listPermissions(),
     ]);
     state.tokens = tRes.items || [];
     state.oauthClients = cRes.items || [];
     state.oauthGrants = gRes.items || [];
+    state.permissions = pRes || { stories: [], agent_scopes: [], oauth_scopes: [] };
     if (state.auth.actor?.is_admin) {
       const uRes = await api.listUsers();
       state.users = uRes.items || [];
@@ -947,7 +950,29 @@ function renderSettings() {
         <div class="fields">
           <label class="field">Token name<input id="tName" placeholder="Local coding agent"></label>
           <label class="field">Private Uncategorized access<select id="tUncat"><option value="true">Allowed</option><option value="false">Denied</option></select></label>
+          <label class="field">Group access<select id="tGroupMode"><option value="all">All my accessible groups</option><option value="selected">Only selected groups below</option></select></label>
         </div>
+        <div class="stack" style="gap:4px">
+          <small><b>What this assistant can do (least-privilege presets):</b></small>
+          ${(state.permissions?.stories || []).map((st) => `
+            <label style="display:flex;align-items:flex-start;gap:6px;font-size:0.86rem">
+              <input type="checkbox" class="t-story" value="${esc(st.id)}" ${st.implemented ? (st.default ? 'checked' : '') : 'disabled'}>
+              <span><strong>${esc(st.label)}</strong>${st.implemented ? '' : ' <em>(planned)</em>'} &mdash; ${esc(st.description)}</span>
+            </label>
+          `).join('')}
+        </div>
+        <div class="stack" style="gap:4px">
+          <small><b>Selected groups</b> (used when Group access is "Only selected groups below"):</small>
+          <div class="row wrap" style="gap:10px">
+            ${groups.map((g) => `<label style="display:flex;align-items:center;gap:6px;font-size:0.86rem"><input type="checkbox" class="t-group" value="${esc(g.id)}"> ${esc(g.display_name)}</label>`).join('')}
+          </div>
+        </div>
+        <details>
+          <summary style="cursor:pointer;font-size:0.86rem">Advanced: extra machine scopes</summary>
+          <div class="row wrap" style="gap:10px;margin-top:6px">
+            ${(state.permissions?.agent_scopes || []).filter((sc) => sc !== 'human:approve').map((sc) => `<label style="display:flex;align-items:center;gap:6px;font-size:0.84rem"><input type="checkbox" class="t-scope" value="${esc(sc)}"> <code>${esc(sc)}</code></label>`).join('')}
+          </div>
+        </details>
         <div><button id="createTokenBtn" class="primary">Create agent token</button></div>
         <div class="table">
           <table>
@@ -1517,8 +1542,16 @@ document.addEventListener('click', async (e) => {
         break;
       }
       case 'createTokenBtn': {
+        const stories = [...document.querySelectorAll('.t-story:checked')].map((el) => el.value);
+        const scopes = [...document.querySelectorAll('.t-scope:checked')].map((el) => el.value);
+        const groupMode = $('#tGroupMode')?.value || 'all';
+        const allowedGroups = [...document.querySelectorAll('.t-group:checked')].map((el) => el.value);
         const res = await api.createToken({
           name: $('#tName').value.trim() || 'Agent token',
+          permission_stories: stories,
+          scopes,
+          group_access_mode: groupMode,
+          allowed_group_ids: groupMode === 'selected' ? allowedGroups : [],
           allow_uncategorized: $('#tUncat').value === 'true',
         });
         state.lastIssuedToken = res.token;

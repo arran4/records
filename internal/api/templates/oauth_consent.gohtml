@@ -57,15 +57,39 @@
       <input type="hidden" name="code_challenge_method" value="{{.CodeChallengeMethod}}">
       <input type="hidden" name="resource" value="{{.Resource}}">
 
-      <h2>Requested agent scopes</h2>
-      <div class="list">
-        {{range .Scopes}}
+      {{if .Stories}}
+        <h2>What this assistant is allowed to do</h2>
+        <div class="list">
+          {{range .Stories}}
+            <label class="check">
+              <input type="checkbox" name="story" value="{{.ID}}" {{if .Checked}}checked{{end}}>
+              <span><strong>{{.Label}}</strong><br><small>{{.Description}} <em>{{.Restrictions}}</em></small></span>
+            </label>
+          {{end}}
+        </div>
+      {{end}}
+
+      {{if .OfflineAvailable}}
+        <h2>Persistent access</h2>
+        <div class="list">
           <label class="check">
-            <input type="checkbox" name="scope" value="{{.Name}}" {{if .Checked}}checked{{end}}>
-            <span><code>{{.Name}}</code> &mdash; {{.Label}}</span>
+            <input type="checkbox" name="offline_access" value="true" {{if .OfflineChecked}}checked{{end}}>
+            <span><code>offline_access</code> &mdash; Keep this assistant connected using rotating refresh tokens</span>
           </label>
-        {{end}}
-      </div>
+        </div>
+      {{end}}
+
+      <details style="margin:12px 0">
+        <summary style="cursor:pointer;font-size:0.88rem;font-weight:600">Advanced: underlying machine scopes</summary>
+        <div class="list" style="margin-top:8px">
+          {{range .Scopes}}
+            <label class="check">
+              <input type="checkbox" name="scope" value="{{.Name}}" {{if .Checked}}checked{{end}}>
+              <span><code>{{.Name}}</code> &mdash; {{.Label}}</span>
+            </label>
+          {{end}}
+        </div>
+      </details>
 
       {{if .AllowUncatOption}}
         <h2>Private Uncategorized access</h2>
@@ -78,7 +102,16 @@
       {{end}}
 
       {{if .Groups}}
-        <h2>Restrict to specific groups (leave all unchecked for client default)</h2>
+        <h2>Group access</h2>
+        {{if .HasGroupCeiling}}
+          <input type="hidden" name="group_access_mode" value="selected">
+          <p class="muted" style="margin-bottom:6px">Restricted to groups permitted by this client:</p>
+        {{else}}
+          <div class="list" style="margin-bottom:6px">
+            <label class="check"><input type="radio" name="group_access_mode" value="all" checked> <span>All my accessible groups</span></label>
+            <label class="check"><input type="radio" name="group_access_mode" value="selected"> <span>Only the selected groups below</span></label>
+          </div>
+        {{end}}
         <div class="list">
           {{range .Groups}}
             <label class="check">

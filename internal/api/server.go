@@ -92,6 +92,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/tokens", s.withAuth(s.handleListTokens))
 	s.mux.HandleFunc("POST /api/v1/tokens", s.withAuth(s.handleCreateToken))
 	s.mux.HandleFunc("DELETE /api/v1/tokens/{token_id}", s.withAuth(s.handleRevokeToken))
+	s.mux.HandleFunc("GET /api/v1/permissions", s.withAuth(s.handleListPermissions))
 	s.registerOAuthRoutes()
 
 	// Context, groups, contacts, vendors, notes, rules

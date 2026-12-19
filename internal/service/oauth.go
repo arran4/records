@@ -44,6 +44,7 @@ func OAuthAllowedScopes() []string {
 		domain.ScopeTasksClaim,
 		domain.ScopeProposalsWrite,
 		domain.ScopeAssetsRead,
+		domain.ScopeVendorsWrite,
 		domain.ScopeOfflineAccess,
 	}
 }
@@ -58,6 +59,7 @@ func DefaultOAuthScopes() []string {
 		domain.ScopeTasksClaim,
 		domain.ScopeProposalsWrite,
 		domain.ScopeAssetsRead,
+		domain.ScopeVendorsWrite,
 		domain.ScopeOfflineAccess,
 	}
 }
@@ -284,7 +286,9 @@ type CreateOAuthClientInput struct {
 	RedirectURIs            []string `json:"redirect_uris"`
 	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method,omitempty"`
 	GrantTypes              []string `json:"grant_types,omitempty"`
+	PermissionStories       []string `json:"permission_stories,omitempty"`
 	Scopes                  []string `json:"scopes,omitempty"`
+	GroupAccessMode         string   `json:"group_access_mode,omitempty"`
 	AllowedGroupIDs         []string `json:"allowed_group_ids,omitempty"`
 	AllowUncategorized      *bool    `json:"allow_uncategorized,omitempty"`
 }
@@ -325,6 +329,16 @@ func (s *Service) CreateOAuthClient(ctx context.Context, actor *domain.Actor, in
 	}
 	if authMethod != "client_secret_basic" && authMethod != "client_secret_post" && authMethod != "none" {
 		return nil, "", domain.ValidationError("invalid_client_metadata", "unsupported token_endpoint_auth_method", nil)
+	}
+	if err := domain.ValidateGroupAccessMode(in.GroupAccessMode, in.AllowedGroupIDs); err != nil {
+		return nil, "", err
+	}
+	if len(in.PermissionStories) > 0 {
+		expanded, err := domain.ExpandPermissionStories(in.PermissionStories, in.Scopes)
+		if err != nil {
+			return nil, "", err
+		}
+		in.Scopes = expanded
 	}
 	scopes, err := validateOAuthScopes(in.Scopes, DefaultOAuthScopes())
 	if err != nil {
@@ -742,6 +756,7 @@ type IssueOAuthAuthCodeInput struct {
 	Resource            string
 	PublicURL           string
 	Scopes              []string
+	GroupAccessMode     string
 	AllowedGroupIDs     []string
 	AllowUncategorized  bool
 }
@@ -782,6 +797,9 @@ func (s *Service) IssueOAuthAuthorizationCode(ctx context.Context, actor *domain
 	}
 
 	// Enforce client ceiling for groups & uncategorized access.
+	if err := domain.ValidateGroupAccessMode(in.GroupAccessMode, in.AllowedGroupIDs); err != nil {
+		return "", err
+	}
 	clientGroups := parseJSONSlice(client.AllowedGroupIdsJson)
 	groupIDs := dedupeStrings(in.AllowedGroupIDs)
 	if len(clientGroups) > 0 {
