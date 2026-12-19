@@ -2,6 +2,11 @@
 
 Follow Arran's published engineering guidance (`arran4/blog`, including `go-subcommand`, executable `txtar` scenarios, SQLC-over-Goose, GoHTML/JS verification seams, and coding standards) together with the project rules below.
 
+## Working on the public repository
+
+- One focused PR per change; report verification and leave merging/releases to the owner unless explicitly authorized.
+- Prefer simpler implementations, fewer dependencies, and existing project tooling. Simplify incrementally without weakening the invariants below.
+
 ## Core Invariants
 
 - **Go + SQLite + Goose + SQLC**: `internal/db/migrations/` is the single authoritative SQL schema. Define routine queries in `internal/db/queries/*.sql` and regenerate `internal/db/sqlc/` with `go generate ./...` (`sqlc@v1.30.0`). Never hand-edit generated files or duplicate schemas.

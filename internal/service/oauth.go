@@ -423,13 +423,6 @@ func (s *Service) CreateOAuthClientByEmail(ctx context.Context, email string, in
 // RegisterDynamicOAuthClient handles hardened opt-in RFC 7591 dynamic client registration.
 // Registration alone grants zero data access; every grant requires interactive login and consent.
 func (s *Service) RegisterDynamicOAuthClient(ctx context.Context, in DynamicOAuthClientInput) (*domain.OAuthClient, string, error) {
-	name := strings.TrimSpace(in.ClientName)
-	if name == "" {
-		return nil, "", domain.ValidationError("invalid_client_metadata", "client_name is required", nil)
-	}
-	if len(name) > 120 {
-		return nil, "", domain.ValidationError("invalid_client_metadata", "client_name is too long", nil)
-	}
 	rawURIs := dedupeStrings(in.RedirectURIs)
 	if len(rawURIs) == 0 || len(rawURIs) > maxDynamicRedirectURIs {
 		return nil, "", domain.ValidationError("invalid_redirect_uri", fmt.Sprintf("provide between 1 and %d redirect_uris", maxDynamicRedirectURIs), nil)
@@ -442,6 +435,17 @@ func (s *Service) RegisterDynamicOAuthClient(ctx context.Context, in DynamicOAut
 		}
 		cleanURIs = append(cleanURIs, valid)
 	}
+	name := strings.TrimSpace(in.ClientName)
+	if name == "" {
+		// RFC 7591 §2 makes client_name optional; synthesize a safe, non-misleading display label.
+		name = "Dynamic MCP client"
+		if u, err := url.Parse(cleanURIs[0]); err == nil && u.Hostname() != "" {
+			name = "Dynamic MCP client (" + u.Hostname() + ")"
+		}
+	}
+	if len(name) > 120 {
+		return nil, "", domain.ValidationError("invalid_client_metadata", "client_name is too long", nil)
+	}
 	if len(in.ResponseTypes) > 0 {
 		for _, rt := range in.ResponseTypes {
 			if rt != "code" {
@@ -451,7 +455,8 @@ func (s *Service) RegisterDynamicOAuthClient(ctx context.Context, in DynamicOAut
 	}
 	authMethod := strings.TrimSpace(in.TokenEndpointAuthMethod)
 	if authMethod == "" {
-		authMethod = "none"
+		// RFC 7591 §2 defaults omitted token_endpoint_auth_method to client_secret_basic.
+		authMethod = "client_secret_basic"
 	}
 	if authMethod != "client_secret_basic" && authMethod != "client_secret_post" && authMethod != "none" {
 		return nil, "", domain.ValidationError("invalid_client_metadata", "unsupported token_endpoint_auth_method", nil)
@@ -460,7 +465,9 @@ func (s *Service) RegisterDynamicOAuthClient(ctx context.Context, in DynamicOAut
 	if strings.TrimSpace(in.Scope) != "" {
 		reqScopes = strings.Fields(in.Scope)
 	}
-	scopes, err := validateOAuthScopes(reqScopes, DefaultOAuthScopes())
+	// Default dynamic client scope ceiling to all OAuth-allowed scopes advertised in
+	// scopes_supported (still strictly excluding human:approve).
+	scopes, err := validateOAuthScopes(reqScopes, OAuthAllowedScopes())
 	if err != nil {
 		return nil, "", err
 	}
