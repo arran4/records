@@ -10,6 +10,7 @@ import {
   upsertAllocationList,
   deriveReviewActions,
   buildAIQueueRequest,
+  buildConnectionDiagnostics,
 } from './helpers.js';
 
 const $ = (s) => document.querySelector(s);
@@ -117,7 +118,7 @@ async function loadCurrentViewData() {
     } else if (state.subTab === 'Balances & payments') {
       state.ledger = await api.getLedger(state.groupId);
     }
-  } else if (state.page === 'settings') {
+  } else if (state.page === 'connections') {
     const [tRes, cRes, gRes] = await Promise.all([
       api.listTokens(),
       api.listOAuthClients(),
@@ -126,6 +127,7 @@ async function loadCurrentViewData() {
     state.tokens = tRes.items || [];
     state.oauthClients = cRes.items || [];
     state.oauthGrants = gRes.items || [];
+  } else if (state.page === 'settings') {
     if (state.auth.actor?.is_admin) {
       const uRes = await api.listUsers();
       state.users = uRes.items || [];
@@ -228,7 +230,8 @@ function renderSidebar() {
         <button data-nav="contacts" class="${state.page === 'contacts' ? 'active' : ''}">Contacts</button>
         <button data-nav="vendors" class="${state.page === 'vendors' ? 'active' : ''}">Vendors & locations</button>
         <button data-nav="rules" class="${state.page === 'rules' ? 'active' : ''}">Rules & notes</button>
-        <button data-nav="settings" class="${state.page === 'settings' ? 'active' : ''}">Settings & MCP tokens</button>
+        <button data-nav="connections" class="${state.page === 'connections' ? 'active' : ''}">AI Connections & MCP</button>
+        <button data-nav="settings" class="${state.page === 'settings' ? 'active' : ''}">Settings</button>
       </div>
       <div class="foot">
         <button id="logoutBtn" style="width:100%">Sign out</button>
@@ -924,55 +927,61 @@ function renderNotesAndRules(groupId = '', heading = 'Account rules & notes') {
   `;
 }
 
-function renderSettings() {
+function renderConnections() {
   const groups = state.context.groups || [];
-  const contacts = state.context.contacts || [];
+  const diag = buildConnectionDiagnostics(state.auth?.oauth, window.location.origin);
   return `
-    <div class="heading"><div><h1>Settings, groups & MCP tokens</h1><p>Manage nested groups, memberships, and revocable scoped agent tokens.</p></div></div>
+    <div class="heading"><div><h1>AI Connections & MCP</h1><p>Connect external AI assistants (Gemini, ChatGPT, Claude, Codex, or local scripts) using scoped least-privilege access.</p></div></div>
     <div class="stack">
       <div class="card pad stack">
-        <h3>Create group (leave name empty for viewer-relative "With Alex")</h3>
-        <div class="fields">
-          <label class="field">Name (optional)<input id="gName" placeholder="Household (or leave empty for With ...)"></label>
-          <label class="field">Parent group (optional)<select id="gParent"><option value="">Top-level</option>${groups.filter((g) => !g.is_personal).map((g) => `<option value="${g.id}">${esc(g.display_name)}</option>`).join('')}</select></label>
-          <label class="field">Default currency<input id="gCurrency" value="AUD"></label>
-          <label class="field">Initial contact member (optional)<select id="gContact"><option value="">None</option>${contacts.map((c) => `<option value="${c.id}">${esc(c.display_name)}</option>`).join('')}</select></label>
+        <h3>Which URL do I paste into my AI assistant?</h3>
+        <div class="callout ${diag.enabled ? '' : 'warn'}">
+          <strong>${diag.enabled ? (diag.allowDCR ? 'URL-only OAuth onboarding available' : 'Pre-registered OAuth 2.1 enabled') : 'Remote OAuth discovery disabled'}</strong><br>
+          ${esc(diag.statusSummary)}
+          ${!diag.enabled ? `<br><small>Example: set <code>RECORDS_PUBLIC_URL=https://records.example.com</code> (and <code>RECORDS_COOKIE_SECURE=true</code> behind HTTPS), then restart Records. Creating a client alone does not enable discovery.</small>` : ''}
         </div>
-        <div><button id="createGroupBtn" class="primary">Create group</button></div>
-      </div>
-
-      <div class="card pad stack">
-        <h3>Issue scoped agent Bearer token (for MCP & REST)</h3>
-        ${state.lastIssuedToken ? `<div class="callout warn"><b>Copy token now (shown once):</b> <code>${esc(state.lastIssuedToken)}</code></div>` : ''}
-        <div class="fields">
-          <label class="field">Token name<input id="tName" placeholder="Local coding agent"></label>
-          <label class="field">Private Uncategorized access<select id="tUncat"><option value="true">Allowed</option><option value="false">Denied</option></select></label>
-        </div>
-        <div><button id="createTokenBtn" class="primary">Create agent token</button></div>
         <div class="table">
           <table>
-            <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Status</th><th></th></tr></thead>
             <tbody>
-              ${state.tokens.map((t) => `
-                <tr>
-                  <td><strong>${esc(t.name)}</strong></td>
-                  <td><code>${esc(t.token_prefix)}...</code></td>
-                  <td><small>${esc((t.scopes || []).join(', '))}</small></td>
-                  <td>${t.revoked_at ? `<span class="tag needs_information">Revoked</span>` : `<span class="tag approved">Active</span>`}</td>
-                  <td>${t.revoked_at ? '' : `<button data-revoke-token="${t.id}">Revoke</button>`}</td>
-                </tr>
-              `).join('') || '<tr><td colspan="5" class="empty">No agent tokens created.</td></tr>'}
+              <tr>
+                <td><strong>MCP URL</strong><br><small>Paste this into your AI client</small></td>
+                <td><code>${esc(diag.mcpUrl)}</code></td>
+                <td><button type="button" data-copy-text="${esc(diag.mcpUrl)}">Copy MCP URL</button></td>
+              </tr>
+              <tr>
+                <td><strong>Web UI URL</strong><br><small>For browsers only (do not paste as MCP)</small></td>
+                <td><code>${esc(diag.browserUrl)}</code></td>
+                <td><button type="button" data-copy-text="${esc(diag.browserUrl)}">Copy</button></td>
+              </tr>
+              <tr>
+                <td><strong>REST OpenAPI URL</strong><br><small>API contract (do not paste as MCP)</small></td>
+                <td><code>${esc(diag.openApiUrl)}</code></td>
+                <td><button type="button" data-copy-text="${esc(diag.openApiUrl)}">Copy</button></td>
+              </tr>
             </tbody>
           </table>
         </div>
+        <div class="row wrap" style="gap:10px">
+          <small><strong>Recommended:</strong> ${diag.recommendedMethod === 'dcr_url_only' ? 'Paste the MCP URL into your client for automatic OAuth registration, then sign in and consent.' : diag.recommendedMethod === 'manual_oauth' ? 'Register a pre-registered OAuth client below using the callback URI from your AI client.' : 'Use a local Bearer token or stdio MCP, or set RECORDS_PUBLIC_URL for remote OAuth.'}</small>
+        </div>
+        <details>
+          <summary style="cursor:pointer;font-size:0.9rem;font-weight:600">Connection diagnostics & protocol checks</summary>
+          <div class="stack" style="margin-top:8px;gap:8px">
+            <small>Unauthenticated <code>/mcp</code> requests return HTTP <code>401</code> with the standard RFC 9728 header <code>WWW-Authenticate: Bearer resource_metadata="..."</code>. These settings reflect internal configuration only — run the checks below from outside your proxy to confirm external reachability (no credentials needed):</small>
+            ${diag.diagnosticCommands.map((cmd) => `
+              <div class="row wrap" style="justify-content:space-between;gap:8px;align-items:center">
+                <div style="min-width:0;flex:1"><small><strong>${esc(cmd.label)}</strong></small><br><code style="word-break:break-all">${esc(cmd.command)}</code></div>
+                <button type="button" data-copy-text="${esc(cmd.command)}">Copy</button>
+              </div>
+            `).join('')}
+            <small>Docs & skill: <a href="https://github.com/arran4/records/blob/main/docs/setup.md" target="_blank" rel="noopener">Setup guide</a> &middot; <a href="https://github.com/arran4/records/blob/main/skills/records/SKILL.md" target="_blank" rel="noopener">Canonical Agent Skill</a> &middot; CLI: <code>records skill export</code> / <code>records skill install</code></small>
+          </div>
+        </details>
       </div>
 
       <div class="card pad stack">
-        <h3>OAuth 2.1 Clients (Gemini Connected Apps & remote MCP)</h3>
-        ${state.auth.oauth?.enabled
-          ? `<div class="callout"><b>OAuth enabled.</b> MCP URL: <code>${esc(state.auth.oauth.mcp_url)}</code> &middot; Public URL: <code>${esc(state.auth.oauth.public_url)}</code> &middot; DCR: <b>${state.auth.oauth.allow_dcr ? 'enabled' : 'disabled'}</b></div>`
-          : `<div class="callout warn">OAuth discovery endpoints are disabled until <code>RECORDS_PUBLIC_URL</code> (e.g. <code>https://records.example.com</code>) is configured on the server.</div>`}
-        ${state.lastIssuedOAuthClient ? `<div class="callout warn"><b>Copy OAuth credentials now (secret shown once):</b><br>Client ID: <code>${esc(state.lastIssuedOAuthClient.client.id)}</code>${state.lastIssuedOAuthClient.client_secret ? `<br>Client Secret: <code>${esc(state.lastIssuedOAuthClient.client_secret)}</code>` : ' (public client — PKCE S256 only)'}</div>` : ''}
+        <h3>OAuth 2.1 Clients ${diag.allowDCR ? '(Manual fallback & dynamic clients)' : '(Gemini Connected Apps & remote MCP)'}</h3>
+        ${state.lastIssuedOAuthClient ? `<div class="callout warn"><b>Copy OAuth credentials now (secret shown once):</b><br>App ID (OAuth Client ID): <code>${esc(state.lastIssuedOAuthClient.client.id)}</code>${state.lastIssuedOAuthClient.client_secret ? `<br>Client Secret: <code>${esc(state.lastIssuedOAuthClient.client_secret)}</code>` : ' (public client — PKCE S256 only)'}</div>` : ''}
         <div class="fields">
           <label class="field">Client name<input id="ocName" placeholder="Gemini Connected App"></label>
           <label class="field">Exact redirect URI (comma-separated for multiple)<input id="ocRedirect" placeholder="https://oauth-redirect.googleusercontent.com/r/..."></label>
@@ -988,7 +997,7 @@ function renderSettings() {
         <div><button id="createOAuthClientBtn" class="primary">Register OAuth client</button></div>
         <div class="table">
           <table>
-            <thead><tr><th>Name</th><th>Client ID</th><th>Source / Auth</th><th>Redirect URIs</th><th>Status</th><th></th></tr></thead>
+            <thead><tr><th>Name</th><th>App ID (OAuth Client ID)</th><th>Source / Auth</th><th>Redirect URIs</th><th>Status</th><th></th></tr></thead>
             <tbody>
               ${state.oauthClients.map((c) => `
                 <tr>
@@ -1021,6 +1030,52 @@ function renderSettings() {
             </tbody>
           </table>
         </div>
+      </div>
+
+      <div class="card pad stack">
+        <h3>Local / Manual Agent Bearer Tokens (CLI & stdio MCP)</h3>
+        ${state.lastIssuedToken ? `<div class="callout warn"><b>Copy token now (shown once):</b> <code>${esc(state.lastIssuedToken)}</code></div>` : ''}
+        <div class="fields">
+          <label class="field">Token name<input id="tName" placeholder="Local coding agent"></label>
+          <label class="field">Private Uncategorized access<select id="tUncat"><option value="true">Allowed</option><option value="false">Denied</option></select></label>
+        </div>
+        <div><button id="createTokenBtn" class="primary">Create agent token</button></div>
+        <div class="table">
+          <table>
+            <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Status</th><th></th></tr></thead>
+            <tbody>
+              ${state.tokens.map((t) => `
+                <tr>
+                  <td><strong>${esc(t.name)}</strong></td>
+                  <td><code>${esc(t.token_prefix)}...</code></td>
+                  <td><small>${esc((t.scopes || []).join(', '))}</small></td>
+                  <td>${t.revoked_at ? `<span class="tag needs_information">Revoked</span>` : `<span class="tag approved">Active</span>`}</td>
+                  <td>${t.revoked_at ? '' : `<button data-revoke-token="${t.id}">Revoke</button>`}</td>
+                </tr>
+              `).join('') || '<tr><td colspan="5" class="empty">No agent tokens created.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderSettings() {
+  const groups = state.context.groups || [];
+  const contacts = state.context.contacts || [];
+  return `
+    <div class="heading"><div><h1>Settings</h1><p>Manage nested groups, memberships, and local user accounts. For MCP and OAuth setup, see <button type="button" data-nav="connections">AI Connections & MCP</button>.</p></div></div>
+    <div class="stack">
+      <div class="card pad stack">
+        <h3>Create group (leave name empty for viewer-relative "With Alex")</h3>
+        <div class="fields">
+          <label class="field">Name (optional)<input id="gName" placeholder="Household (or leave empty for With ...)"></label>
+          <label class="field">Parent group (optional)<select id="gParent"><option value="">Top-level</option>${groups.filter((g) => !g.is_personal).map((g) => `<option value="${g.id}">${esc(g.display_name)}</option>`).join('')}</select></label>
+          <label class="field">Default currency<input id="gCurrency" value="AUD"></label>
+          <label class="field">Initial contact member (optional)<select id="gContact"><option value="">None</option>${contacts.map((c) => `<option value="${c.id}">${esc(c.display_name)}</option>`).join('')}</select></label>
+        </div>
+        <div><button id="createGroupBtn" class="primary">Create group</button></div>
       </div>
 
       ${state.auth.actor?.is_admin ? `
@@ -1062,6 +1117,7 @@ function render() {
   else if (state.page === 'contacts') mainHTML = renderContacts();
   else if (state.page === 'vendors') mainHTML = renderVendors();
   else if (state.page === 'rules') mainHTML = renderNotesAndRules('', 'Account rules & notes');
+  else if (state.page === 'connections') mainHTML = renderConnections();
   else if (state.page === 'settings') mainHTML = renderSettings();
 
   root.innerHTML = `
@@ -1081,6 +1137,7 @@ function render() {
           <button data-nav="records">Records</button>
           <button data-nav="inventory">Inventory</button>
           <button data-nav="uncat">Uncategorized</button>
+          <button data-nav="connections">AI & MCP</button>
           <button data-nav="settings">Settings</button>
         </div>
         <main class="main">${mainHTML}</main>
@@ -1181,6 +1238,11 @@ document.addEventListener('click', async (e) => {
       state.context = await api.getContext();
       render();
       toast('Location added');
+      return;
+    }
+    if (d.copyText !== undefined) {
+      await navigator.clipboard?.writeText(d.copyText);
+      toast('Copied to clipboard');
       return;
     }
     if (d.revokeToken) {

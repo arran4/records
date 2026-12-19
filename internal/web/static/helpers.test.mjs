@@ -12,6 +12,7 @@ import {
   upsertAllocationList,
   deriveReviewActions,
   buildAIQueueRequest,
+  buildConnectionDiagnostics,
 } from './helpers.js';
 
 test('currency formatting and parsing across exponents', () => {
@@ -212,4 +213,23 @@ test('buildAIQueueRequest preserves the existing initial task unless facts or fe
     comment: 'Check the date',
   });
   assert.equal(c.facts.lines[0].description, 'Item');
+});
+
+test('buildConnectionDiagnostics distinguishes OAuth disabled, manual OAuth, and DCR URL-only onboarding', () => {
+  const disabled = buildConnectionDiagnostics({ enabled: false, allow_dcr: false }, 'http://127.0.0.1:8080');
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.recommendedMethod, 'local_or_configure');
+  assert.match(disabled.statusSummary, /RECORDS_PUBLIC_URL/);
+  assert.equal(disabled.mcpUrl, 'http://127.0.0.1:8080/mcp');
+  assert.equal(disabled.openApiUrl, 'http://127.0.0.1:8080/openapi.yaml');
+
+  const manual = buildConnectionDiagnostics({ enabled: true, allow_dcr: false, public_url: 'https://records.example.com/', mcp_url: 'https://records.example.com/mcp' });
+  assert.equal(manual.recommendedMethod, 'manual_oauth');
+  assert.equal(manual.mcpUrl, 'https://records.example.com/mcp');
+  assert.equal(manual.discoveryUrls.protectedResource, 'https://records.example.com/.well-known/oauth-protected-resource/mcp');
+  assert.equal(manual.diagnosticCommands.length, 3);
+
+  const dcr = buildConnectionDiagnostics({ enabled: true, allow_dcr: true, public_url: 'https://records.example.com', mcp_url: 'https://records.example.com/mcp' });
+  assert.equal(dcr.recommendedMethod, 'dcr_url_only');
+  assert.match(dcr.statusSummary, /NOT anonymous/i);
 });

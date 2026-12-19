@@ -239,3 +239,49 @@ export function deriveReviewActions(c) {
     requiresSkipAIOnApprove: false,
   };
 }
+
+/**
+ * Builds credential-free AI connection metadata and diagnostic checks for the AI Connections & MCP page.
+ * @param {object} oauthStatus - auth.oauth object from /api/v1/auth/status
+ * @param {string} currentOrigin - window.location.origin fallback for display only
+ */
+export function buildConnectionDiagnostics(oauthStatus, currentOrigin = '') {
+  const oauth = oauthStatus || {};
+  const enabled = Boolean(oauth.enabled && oauth.public_url);
+  const allowDCR = Boolean(enabled && oauth.allow_dcr);
+  const base = (enabled ? String(oauth.public_url) : String(currentOrigin || 'http://127.0.0.1:8080')).replace(/\/+$/, '');
+  const mcpUrl = enabled && oauth.mcp_url ? String(oauth.mcp_url) : `${base}/mcp`;
+  const prmUrl = `${base}/.well-known/oauth-protected-resource/mcp`;
+  const asUrl = `${base}/.well-known/oauth-authorization-server`;
+  const openApiUrl = `${base}/openapi.yaml`;
+
+  let recommendedMethod = 'local_or_configure';
+  let statusSummary = 'Remote OAuth discovery is disabled because RECORDS_PUBLIC_URL is not configured. Set RECORDS_PUBLIC_URL to your public HTTPS origin and restart Records.';
+  if (enabled && allowDCR) {
+    recommendedMethod = 'dcr_url_only';
+    statusSummary = 'Automatic URL-only OAuth onboarding (DCR) is enabled. Registration is NOT anonymous access — interactive user sign-in and consent are always required.';
+  } else if (enabled) {
+    recommendedMethod = 'manual_oauth';
+    statusSummary = 'OAuth 2.1 discovery is enabled for pre-registered clients (manual App ID and Client Secret). Automatic DCR is disabled.';
+  }
+
+  return {
+    enabled,
+    allowDCR,
+    recommendedMethod,
+    statusSummary,
+    browserUrl: base,
+    openApiUrl,
+    mcpUrl,
+    discoveryUrls: {
+      protectedResource: prmUrl,
+      authorizationServer: asUrl,
+      openidConfiguration: `${base}/.well-known/openid-configuration`,
+    },
+    diagnosticCommands: [
+      { label: 'Protected resource metadata (RFC 9728)', command: `curl -fsS ${prmUrl}` },
+      { label: 'Authorization server metadata (RFC 8414)', command: `curl -fsS ${asUrl}` },
+      { label: 'Unauthenticated /mcp 401 challenge', command: `curl -sS -i -X POST ${mcpUrl} -H "Content-Type: application/json" -d '{}'` },
+    ],
+  };
+}
