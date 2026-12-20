@@ -19,7 +19,6 @@ import (
 	mcpserver "github.com/arran4/records/internal/mcp"
 	"github.com/arran4/records/internal/scenario"
 	"github.com/arran4/records/internal/skill"
-	"github.com/arran4/records/internal/storage"
 	"github.com/arran4/records/internal/web"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -28,25 +27,11 @@ func loadConfig(dataDirOverride string) AppConfig {
 	return LoadConfig(dataDirOverride, os.Getenv)
 }
 
-func openService(ctx context.Context, cfg AppConfig) (*records.Records, func(), error) {
-	sqlDB, err := db.Open(ctx, cfg.DBPath)
-	if err != nil {
-		return nil, nil, err
-	}
-	blobs, err := storage.New(cfg.BlobsDir, cfg.MaxUploadMB<<20)
-	if err != nil {
-		_ = sqlDB.Close()
-		return nil, nil, err
-	}
-	svc, err := records.New(ctx, sqlDB, blobs, records.Config{
-		LeaseDuration: time.Duration(cfg.LeaseMinutes) * time.Minute,
+func (cfg AppConfig) openRecords(ctx context.Context) (*records.Records, error) {
+	return records.Open(ctx, records.OpenOptions{
+		DatabasePath: cfg.DBPath, BlobsPath: cfg.BlobsDir, MaxUploadBytes: cfg.MaxUploadMB << 20,
+		Config: records.Config{LeaseDuration: time.Duration(cfg.LeaseMinutes) * time.Minute},
 	})
-	if err != nil {
-		_ = sqlDB.Close()
-		return nil, nil, err
-	}
-	cleanup := func() { _ = sqlDB.Close() }
-	return svc, cleanup, nil
 }
 
 // Serve is a subcommand `records serve` -- Start the Records HTTP, REST, MCP, and embedded web UI server.
@@ -87,11 +72,11 @@ func Serve(dataDir string, listen string, publicURL string, oauthAllowDCR bool, 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	svc, cleanup, err := openService(ctx, cfg)
+	svc, err := cfg.openRecords(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer svc.Close()
 
 	apiSrv := api.NewServer(svc, api.ServerConfig{
 		MaxUploadBytes:   cfg.MaxUploadMB << 20,
@@ -189,11 +174,11 @@ func Bootstrap(dataDir string, email string, name string, password string) error
 	}
 	cfg := loadConfig(dataDir)
 	ctx := context.Background()
-	svc, cleanup, err := openService(ctx, cfg)
+	svc, err := cfg.openRecords(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer svc.Close()
 
 	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{
 		Email:       email,
@@ -226,11 +211,11 @@ func UserCreate(dataDir string, email string, name string, password string, isAd
 	}
 	cfg := loadConfig(dataDir)
 	ctx := context.Background()
-	svc, cleanup, err := openService(ctx, cfg)
+	svc, err := cfg.openRecords(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer svc.Close()
 
 	acc, err := svc.CreateUser(ctx, nil, records.BootstrapInput{
 		Email:       email,
@@ -275,11 +260,11 @@ func splitCSV(value string) []string {
 func TokenCreate(dataDir string, email string, name string, scopesCSV string, allowUncat bool, groupsCSV string, storiesCSV string, groupMode string) error {
 	cfg := loadConfig(dataDir)
 	ctx := context.Background()
-	svc, cleanup, err := openService(ctx, cfg)
+	svc, err := cfg.openRecords(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer svc.Close()
 
 	raw, tok, err := svc.CreateAgentTokenByEmail(ctx, email, records.CreateAgentTokenInput{
 		Name:               name,
@@ -306,11 +291,11 @@ func TokenCreate(dataDir string, email string, name string, scopesCSV string, al
 func TokenRotate(dataDir string, email string, tokenID string) error {
 	cfg := loadConfig(dataDir)
 	ctx := context.Background()
-	svc, cleanup, err := openService(ctx, cfg)
+	svc, err := cfg.openRecords(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer svc.Close()
 
 	raw, tok, err := svc.RotateAgentTokenByEmail(ctx, email, tokenID)
 	if err != nil {
@@ -345,11 +330,11 @@ func MCP(dataDir string, token string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	svc, cleanup, err := openService(ctx, cfg)
+	svc, err := cfg.openRecords(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer svc.Close()
 
 	actor, err := svc.AuthenticateBearerToken(ctx, rawTok)
 	if err != nil {
@@ -559,11 +544,11 @@ type OAuthCmd struct{}
 func OAuthClientCreate(dataDir string, email string, name string, redirectCSV string, public bool, scopesCSV string, groupsCSV string, allowUncat bool, storiesCSV string, groupMode string) error {
 	cfg := loadConfig(dataDir)
 	ctx := context.Background()
-	svc, cleanup, err := openService(ctx, cfg)
+	svc, err := cfg.openRecords(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer svc.Close()
 
 	authMethod := "client_secret_basic"
 	if public {
@@ -600,11 +585,11 @@ func OAuthClientCreate(dataDir string, email string, name string, redirectCSV st
 func OAuthClientList(dataDir string) error {
 	cfg := loadConfig(dataDir)
 	ctx := context.Background()
-	svc, cleanup, err := openService(ctx, cfg)
+	svc, err := cfg.openRecords(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer svc.Close()
 
 	clients, err := svc.ListAllOAuthClients(ctx)
 	if err != nil {
@@ -634,11 +619,11 @@ func OAuthClientList(dataDir string) error {
 func OAuthClientRevoke(dataDir string, clientID string) error {
 	cfg := loadConfig(dataDir)
 	ctx := context.Background()
-	svc, cleanup, err := openService(ctx, cfg)
+	svc, err := cfg.openRecords(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer svc.Close()
 
 	if err := svc.RevokeOAuthClientByID(ctx, clientID); err != nil {
 		return err
@@ -657,11 +642,11 @@ func OAuthClientRevoke(dataDir string, clientID string) error {
 func OAuthClientRotateSecret(dataDir string, clientID string, revokeGrants bool) error {
 	cfg := loadConfig(dataDir)
 	ctx := context.Background()
-	svc, cleanup, err := openService(ctx, cfg)
+	svc, err := cfg.openRecords(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer svc.Close()
 
 	client, secret, err := svc.RotateOAuthClientSecretByID(ctx, clientID, revokeGrants)
 	if err != nil {
@@ -680,11 +665,11 @@ func OAuthClientRotateSecret(dataDir string, clientID string, revokeGrants bool)
 func OAuthGrantList(dataDir string, email string) error {
 	cfg := loadConfig(dataDir)
 	ctx := context.Background()
-	svc, cleanup, err := openService(ctx, cfg)
+	svc, err := cfg.openRecords(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer svc.Close()
 
 	grants, err := svc.ListOAuthGrantsByEmail(ctx, email)
 	if err != nil {
@@ -714,11 +699,11 @@ func OAuthGrantList(dataDir string, email string) error {
 func OAuthGrantRevoke(dataDir string, grantID string) error {
 	cfg := loadConfig(dataDir)
 	ctx := context.Background()
-	svc, cleanup, err := openService(ctx, cfg)
+	svc, err := cfg.openRecords(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer svc.Close()
 
 	if err := svc.RevokeOAuthGrantByID(ctx, grantID); err != nil {
 		return err

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arran4/records/internal/db"
 	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/storage"
@@ -33,6 +34,44 @@ type Records struct {
 	blobs      *storage.Store
 	instanceID string
 	cfg        Config
+	ownsDB     bool
+}
+
+// OpenOptions specifies the persisted data paths and runtime options for Records.
+type OpenOptions struct {
+	DatabasePath   string
+	BlobsPath      string
+	MaxUploadBytes int64
+	Config         Config
+}
+
+// Open opens the application and runs its existing database migrations and startup checks.
+func Open(ctx context.Context, opts OpenOptions) (*Records, error) {
+	sqlDB, err := db.Open(ctx, opts.DatabasePath)
+	if err != nil {
+		return nil, err
+	}
+	blobs, err := storage.New(opts.BlobsPath, opts.MaxUploadBytes)
+	if err != nil {
+		_ = sqlDB.Close()
+		return nil, err
+	}
+	app, err := New(ctx, sqlDB, blobs, opts.Config)
+	if err != nil {
+		_ = sqlDB.Close()
+		return nil, err
+	}
+	app.ownsDB = true
+	return app, nil
+}
+
+// Close closes the database when Records opened it. A database passed to New
+// remains owned by its caller.
+func (s *Records) Close() error {
+	if !s.ownsDB {
+		return nil
+	}
+	return s.db.Close()
 }
 
 // New constructs a Records backed by an open migrated SQLite DB and immutable blob store.

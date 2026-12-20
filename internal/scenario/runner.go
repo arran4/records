@@ -3,7 +3,6 @@ package scenario
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -15,9 +14,7 @@ import (
 	"time"
 
 	"github.com/arran4/records"
-	"github.com/arran4/records/internal/db"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/storage"
 	"github.com/arran4/records/testdata"
 	"golang.org/x/tools/txtar"
 )
@@ -42,8 +39,6 @@ type UserCredential struct {
 type LoadedScenario struct {
 	Spec               Spec
 	TempDir            string
-	DB                 *sql.DB
-	Blobs              *storage.Store
 	Service            *records.Records
 	Users              map[string]UserCredential
 	Tokens             map[string]IssuedToken
@@ -63,8 +58,8 @@ func (l *LoadedScenario) Cleanup() {
 	if l == nil {
 		return
 	}
-	if l.DB != nil {
-		_ = l.DB.Close()
+	if l.Service != nil {
+		_ = l.Service.Close()
 	}
 	if l.removeDirOnCleanup && l.TempDir != "" {
 		_ = os.RemoveAll(l.TempDir)
@@ -137,32 +132,24 @@ func ApplyInto(ctx context.Context, ar *txtar.Archive, targetDir string) (*Loade
 		}
 	}()
 
-	sqlDB, err := db.Open(ctx, filepath.Join(tmpDir, "records.db"))
+	svc, err := records.Open(ctx, records.OpenOptions{
+		DatabasePath:   filepath.Join(tmpDir, "records.db"),
+		BlobsPath:      filepath.Join(tmpDir, "blobs"),
+		MaxUploadBytes: 50 << 20,
+		Config:         records.Config{LeaseDuration: 10 * time.Minute},
+	})
 	if err != nil {
-		return nil, fmt.Errorf("open disposable sqlite: %w", err)
+		return nil, fmt.Errorf("open disposable Records: %w", err)
 	}
 	defer func() {
 		if cleanupOnErr {
-			_ = sqlDB.Close()
+			_ = svc.Close()
 		}
 	}()
-
-	blobs, err := storage.New(filepath.Join(tmpDir, "blobs"), 50<<20)
-	if err != nil {
-		return nil, fmt.Errorf("open disposable blobs: %w", err)
-	}
-	svc, err := records.New(ctx, sqlDB, blobs, records.Config{
-		LeaseDuration: 10 * time.Minute,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("init service: %w", err)
-	}
 
 	loaded := &LoadedScenario{
 		Spec:               spec,
 		TempDir:            tmpDir,
-		DB:                 sqlDB,
-		Blobs:              blobs,
 		Service:            svc,
 		Users:              map[string]UserCredential{},
 		Tokens:             map[string]IssuedToken{},
