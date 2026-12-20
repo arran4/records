@@ -30,8 +30,11 @@ func TestMCPStreamableHTTPProtocol20251125(t *testing.T) {
 	}
 
 	var msg struct {
-		Result struct{ ProtocolVersion string }
-		Error  *struct{ Code int }
+		Result struct {
+			ProtocolVersion string
+			ServerInfo      struct{ Name, Title string }
+		}
+		Error *struct{ Code int }
 	}
 	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
 		// Streamable HTTP permits a JSON body or an SSE message for this response.
@@ -55,7 +58,7 @@ func TestMCPStreamableHTTPProtocol20251125(t *testing.T) {
 	} else if err := json.NewDecoder(resp.Body).Decode(&msg); err != nil {
 		t.Fatal(err)
 	}
-	if msg.Error != nil || msg.Result.ProtocolVersion != "2025-11-25" {
+	if msg.Error != nil || msg.Result.ProtocolVersion != "2025-11-25" || msg.Result.ServerInfo.Name != "records" || msg.Result.ServerInfo.Title != "Records" {
 		t.Fatalf("unexpected initialize response: %+v", msg)
 	}
 }

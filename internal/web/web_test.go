@@ -29,6 +29,12 @@ func TestRenderIndexAndStaticRoutes(t *testing.T) {
 		t.Fatalf("expected module script tag in output: %s", html)
 	}
 
+	for _, marker := range []string{`<template id="ai-connections-start">`, "Connect with browser sign-in", "Create a scoped API key"} {
+		if !strings.Contains(html, marker) {
+			t.Errorf("missing rendered AI Connections component marker %q", marker)
+		}
+	}
+
 	h := web.NewHandler()
 	for _, asset := range []string{"/", "/helpers.js", "/app.js", "/api.js", "/styles.css"} {
 		rec := httptest.NewRecorder()

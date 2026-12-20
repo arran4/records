@@ -27,6 +27,7 @@ const skillResourceURI = "records://skill/SKILL.md"
 func NewServer(svc *records.Records) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "records",
+		Title:   "Records",
 		Version: svc.AppVersion(),
 	}, &mcp.ServerOptions{
 		Instructions: "Records external-agent MCP server. Workflow: call records_get_context, discover tasks via records_list_ai_tasks, acquire a lease with records_claim_ai_task, inspect attachments (use derived preview or authenticated REST GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content for >5 MiB files), submit proposals with records_submit_proposal using base_revision_id + lease_id, and never fabricate missing data or expect automatic human approval. Full guidance: " + skillResourceURI,

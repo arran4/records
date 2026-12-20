@@ -950,10 +950,10 @@ function renderConnections() {
   const groups = state.context.groups || [];
   const diag = buildConnectionDiagnostics(state.auth?.oauth, window.location.origin);
   return `
-    <div class="heading"><div><h1>AI Connections & MCP</h1><p>Connect an assistant using the MCP endpoint and choose what records it can access.</p></div></div>
     <div class="stack">
-      <div class="card pad stack">
-        <h3>Which URL do I paste into my AI assistant?</h3>
+      ${document.getElementById('ai-connections-start').innerHTML}
+      <details class="card pad stack">
+        <summary>Connection addresses and protocol details</summary>
         <div class="callout ${diag.enabled ? '' : 'warn'}">
           <strong>${diag.enabled ? ((diag.allowDCR || diag.cimdSupported) ? 'Automatic OAuth registration enabled' : 'OAuth discovery enabled') : 'Remote OAuth discovery disabled'}</strong><br>
           ${esc(diag.statusSummary)}
@@ -983,10 +983,10 @@ function renderConnections() {
             <small>Docs & skill: <a href="https://github.com/arran4/records/blob/main/docs/setup.md" target="_blank" rel="noopener">Setup guide</a> &middot; <a href="https://github.com/arran4/records/blob/main/skills/records/SKILL.md" target="_blank" rel="noopener">Canonical Agent Skill</a> &middot; CLI: <code>records skill export</code> / <code>records skill install</code>. Test connectivity by listing tools and calling <code>records_get_context</code> after authentication.</small>
           </div>
         </details>
-      </div>
+      </details>
 
-      <div class="card pad stack">
-        <h3>OAuth applications and grants</h3>
+      <details id="oauth-connection-options" class="card pad stack" ${state.lastIssuedOAuthClient ? 'open' : ''}>
+        <summary>OAuth setup and grants</summary>
         ${state.lastIssuedOAuthClient ? `<div class="callout warn"><b>${state.lastIssuedOAuthClient.client_secret ? 'Copy OAuth credentials now (secret shown once)' : 'Public OAuth application registered'}</b><br>App ID (OAuth Client ID): <code>${esc(state.lastIssuedOAuthClient.client.id)}</code> <button type="button" data-copy-text="${esc(state.lastIssuedOAuthClient.client.id)}">Copy App ID</button>${state.lastIssuedOAuthClient.client_secret ? `<br>Client Secret: <code>${esc(state.lastIssuedOAuthClient.client_secret)}</code> <button type="button" data-copy-text="${esc(state.lastIssuedOAuthClient.client_secret)}">Copy Secret</button>` : ' (public client — PKCE S256 only, no secret)'} <button type="button" data-dismiss-issued="oauth">Done</button></div>` : ''}
         <details ${diag.recommendedMethod === 'manual_oauth' ? 'open' : ''}>
           <summary>Manual OAuth client registration</summary>
@@ -1036,10 +1036,10 @@ function renderConnections() {
             </tbody>
           </table>
         </div>
-      </div>
+      </details>
 
-      <div class="card pad stack">
-        <h3>Local or manual agent tokens</h3>
+      <details id="key-connection-options" class="card pad stack" ${state.lastIssuedToken ? 'open' : ''}>
+        <summary>API keys (agent tokens)</summary>
         <p>Use the MCP URL with an <code>Authorization: Bearer &lt;token&gt;</code> header for a trusted HTTP client. For local stdio MCP, set <code>RECORDS_AGENT_TOKEN</code> and run <code>records mcp --data-dir &lt;data-directory&gt;</code>. List tools to verify connectivity.</p>
         ${state.lastIssuedToken ? `<div class="callout warn"><b>Copy token now (shown once):</b> <code>${esc(state.lastIssuedToken)}</code> <button type="button" data-copy-text="${esc(state.lastIssuedToken)}">Copy token</button> <button type="button" data-dismiss-issued="token">Done</button></div>` : ''}
         <div class="fields">
@@ -1063,7 +1063,7 @@ function renderConnections() {
             </tbody>
           </table>
         </div>
-      </div>
+      </details>
 
     </div>
   `;
@@ -1154,6 +1154,8 @@ function render() {
       </div>
     </div>
   `;
+  const mcpURL = root.querySelector('[data-connection-url]');
+  if (mcpURL) mcpURL.textContent = buildConnectionDiagnostics(state.auth?.oauth, window.location.origin).mcpUrl;
 }
 
 async function navigate(page, opts = {}) {
@@ -1200,6 +1202,44 @@ document.addEventListener('click', async (e) => {
   const d = btn.dataset;
 
   try {
+    if (d.connectionOpen) {
+      const options = document.getElementById(d.connectionOpen);
+      if (options) {
+        options.open = true;
+        options.scrollIntoView({block: 'start'});
+        options.querySelector('summary')?.focus({preventScroll: true});
+      }
+      return;
+    }
+    if ('copyMcp' in d) {
+      await navigator.clipboard.writeText(buildConnectionDiagnostics(state.auth?.oauth, window.location.origin).mcpUrl);
+      toast('MCP URL copied.');
+      return;
+    }
+    if ('checkMcp' in d) {
+      const result = root.querySelector('[data-connection-result]');
+      const address = new URL(buildConnectionDiagnostics(state.auth?.oauth, window.location.origin).mcpUrl);
+      if (address.origin !== window.location.origin) {
+        result.textContent = 'Open this page at the public address to check it from your current browser.';
+        return;
+      }
+      btn.disabled = true;
+      result.textContent = 'Checking without credentials…';
+      try {
+        const response = await fetch(address, {credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(8000)});
+        const challenge = response.headers.get('www-authenticate') || '';
+        result.textContent = response.status === 401 && /resource_metadata=/.test(challenge)
+          ? 'Reached from this browser; Records is asking for OAuth sign-in. Your assistant still needs to connect.'
+          : response.status === 401
+            ? 'Reached from this browser; browser sign-in was not advertised. A scoped API key is the fallback.'
+            : `Unexpected HTTP ${response.status} from this address. Check the connection details below.`;
+      } catch {
+        result.textContent = 'Could not reach the MCP endpoint from this browser.';
+      } finally {
+        btn.disabled = false;
+      }
+      return;
+    }
     if (d.nav) {
       const sub = d.nav === 'uncat' ? 'Inbox' : state.subTab;
       await navigate(d.nav, { subTab: sub });

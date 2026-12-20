@@ -1,0 +1,18 @@
+{{define "aiConnections"}}
+<template id="ai-connections-start">
+  <div class="heading"><div><h1>AI Connections</h1><p>Choose how your assistant signs in and which records it may use.</p></div></div>
+  <section class="card pad stack" aria-labelledby="connect-browser-title">
+    <h2 id="connect-browser-title">Connect with browser sign-in</h2>
+    <p>Copy the MCP URL into an assistant that supports browser sign-in. Open the sign-in link it gives you and review the access it requests.</p>
+    <code data-connection-url></code>
+    <div class="row wrap"><button class="primary" type="button" data-copy-mcp>Copy MCP URL</button> <button type="button" data-check-mcp>Check this address</button></div>
+    <small data-connection-result role="status">Not checked.</small>
+    <small>Need an App ID or callback URL? Open <button type="button" data-connection-open="oauth-connection-options">OAuth setup and grants</button>.</small>
+  </section>
+  <section class="card pad stack" aria-labelledby="connect-key-title">
+    <h2 id="connect-key-title">Create a scoped API key</h2>
+    <p>For the CLI or a custom client. Choose the groups and whether it can use uncategorized records. The key is shown once.</p>
+    <div><button type="button" data-connection-open="key-connection-options">Set up an API key</button></div>
+  </section>
+</template>
+{{end}}
