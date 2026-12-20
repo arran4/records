@@ -86,9 +86,9 @@ func safeRouteLabel(r *http.Request) string {
 	case p == "/healthz", p == "/openapi.yaml", p == "/mcp", p == "/":
 		return p
 	case strings.HasPrefix(p, "/.well-known/"):
-		return p
+		return "/.well-known/*"
 	case strings.HasPrefix(p, "/oauth/"):
-		return p
+		return "/oauth/*"
 	case strings.HasPrefix(p, "/api/"):
 		return "/api/*"
 	default:
@@ -130,6 +130,7 @@ func (s *Server) requestLoggingMiddleware(next http.Handler) http.Handler {
 			"status", sr.status,
 			"duration_ms", durMs,
 		)
+		s.logOAuthDiagnostics(req, sr.Header(), sr.status)
 	})
 }
 

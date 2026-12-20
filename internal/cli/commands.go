@@ -94,14 +94,15 @@ func Serve(dataDir string, listen string, publicURL string, oauthAllowDCR bool, 
 	defer cleanup()
 
 	apiSrv := api.NewServer(svc, api.ServerConfig{
-		MaxUploadBytes: cfg.MaxUploadMB << 20,
-		CookieSecure:   cfg.CookieSecure,
-		PublicURL:      cfg.PublicURL,
-		OAuthAllowDCR:  cfg.OAuthAllowDCR,
-		Logger:         logger,
-		OpenAPISpec:    docs.OpenAPISpec,
-		MCPHandler:     mcpserver.NewHTTPHandler(svc),
-		WebHandler:     web.NewHandler(),
+		MaxUploadBytes:   cfg.MaxUploadMB << 20,
+		CookieSecure:     cfg.CookieSecure,
+		PublicURL:        cfg.PublicURL,
+		OAuthAllowDCR:    cfg.OAuthAllowDCR,
+		OAuthDiagnostics: cfg.OAuthDiagnostics,
+		Logger:           logger,
+		OpenAPISpec:      docs.OpenAPISpec,
+		MCPHandler:       mcpserver.NewHTTPHandler(svc),
+		WebHandler:       web.NewHandler(),
 	})
 
 	httpSrv := &http.Server{

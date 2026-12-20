@@ -31,14 +31,15 @@ func WithActor(ctx context.Context, actor *domain.Actor) context.Context {
 }
 
 type ServerConfig struct {
-	MaxUploadBytes int64
-	CookieSecure   bool
-	PublicURL      string
-	OAuthAllowDCR  bool
-	Logger         *slog.Logger
-	OpenAPISpec    []byte
-	MCPHandler     http.Handler
-	WebHandler     http.Handler
+	MaxUploadBytes   int64
+	CookieSecure     bool
+	PublicURL        string
+	OAuthAllowDCR    bool
+	OAuthDiagnostics bool
+	Logger           *slog.Logger
+	OpenAPISpec      []byte
+	MCPHandler       http.Handler
+	WebHandler       http.Handler
 }
 
 type Server struct {
