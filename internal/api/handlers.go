@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
 )
 
@@ -87,7 +87,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
-	var in service.BootstrapInput
+	var in records.BootstrapInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -178,7 +178,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request, actor 
 		writeServiceError(w, err)
 		return
 	}
-	acc, err := s.svc.CreateUser(r.Context(), actor, service.BootstrapInput{
+	acc, err := s.svc.CreateUser(r.Context(), actor, records.BootstrapInput{
 		Email:       in.Email,
 		DisplayName: in.DisplayName,
 		Password:    in.Password,
@@ -201,12 +201,12 @@ func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request, actor 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":            toks,
-		"available_scopes": service.AllAgentScopes(),
+		"available_scopes": records.AllAgentScopes(),
 	})
 }
 
 func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.CreateAgentTokenInput
+	var in records.CreateAgentTokenInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -235,9 +235,9 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request, actor
 func (s *Server) handleListPermissions(w http.ResponseWriter, _ *http.Request, _ *domain.Actor) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"stories":        domain.PermissionStories(),
-		"agent_scopes":   service.AllAgentScopes(),
-		"oauth_scopes":   service.OAuthAllowedScopes(),
-		"default_scopes": service.DefaultOAuthScopes(),
+		"agent_scopes":   records.AllAgentScopes(),
+		"oauth_scopes":   records.OAuthAllowedScopes(),
+		"default_scopes": records.DefaultOAuthScopes(),
 	})
 }
 
@@ -275,7 +275,7 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request, actor 
 }
 
 func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.CreateGroupInput
+	var in records.CreateGroupInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -295,7 +295,7 @@ func (s *Server) handleGetGroup(w http.ResponseWriter, r *http.Request, actor *d
 }
 
 func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.UpdateGroupInput
+	var in records.UpdateGroupInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -309,7 +309,7 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request, actor
 }
 
 func (s *Server) handleAddGroupMember(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.GroupMemberInput
+	var in records.GroupMemberInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -332,7 +332,7 @@ func (s *Server) handleGetLedger(w http.ResponseWriter, r *http.Request, actor *
 }
 
 func (s *Server) handleRecordRepayment(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.RecordRepaymentInput
+	var in records.RecordRepaymentInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -356,7 +356,7 @@ func (s *Server) handleListContacts(w http.ResponseWriter, r *http.Request, acto
 }
 
 func (s *Server) handleCreateContact(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.CreateContactInput
+	var in records.CreateContactInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -383,7 +383,7 @@ func (s *Server) handleListVendors(w http.ResponseWriter, r *http.Request, actor
 }
 
 func (s *Server) handleCreateVendor(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.CreateVendorInput
+	var in records.CreateVendorInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -409,7 +409,7 @@ func (s *Server) handleListVendorLocations(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleCreateVendorLocation(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.CreateVendorLocationInput
+	var in records.CreateVendorLocationInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -435,7 +435,7 @@ func (s *Server) handleListNotes(w http.ResponseWriter, r *http.Request, actor *
 }
 
 func (s *Server) handleUpsertNote(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.UpsertNoteInput
+	var in records.UpsertNoteInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -461,7 +461,7 @@ func (s *Server) handleListRules(w http.ResponseWriter, r *http.Request, actor *
 }
 
 func (s *Server) handleUpsertRule(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.UpsertRuleInput
+	var in records.UpsertRuleInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -485,7 +485,7 @@ func (s *Server) handleListCases(w http.ResponseWriter, r *http.Request, actor *
 		b := false
 		splitPtr = &b
 	}
-	res, err := s.svc.ListCases(r.Context(), actor, service.ListCasesFilter{
+	res, err := s.svc.ListCases(r.Context(), actor, records.ListCasesFilter{
 		View:             q.Get("view"),
 		GroupID:          q.Get("group_id"),
 		Queue:            q.Get("queue"),
@@ -519,7 +519,7 @@ func (s *Server) handleCaptureCases(w http.ResponseWriter, r *http.Request, acto
 			writeServiceError(w, domain.ValidationError("invalid_multipart", err.Error(), nil))
 			return
 		}
-		var in service.CaptureCaseInput
+		var in records.CaptureCaseInput
 		type memFile struct {
 			name string
 			mime string
@@ -581,7 +581,7 @@ func (s *Server) handleCaptureCases(w http.ResponseWriter, r *http.Request, acto
 			}
 		}
 		for _, mf := range files {
-			in.Files = append(in.Files, service.CaptureFileInput{
+			in.Files = append(in.Files, records.CaptureFileInput{
 				Filename:     mf.name,
 				DeclaredMime: mf.mime,
 				Reader:       bytes.NewReader(mf.data),
@@ -602,7 +602,7 @@ func (s *Server) handleCaptureCases(w http.ResponseWriter, r *http.Request, acto
 		return
 	}
 
-	var in service.CaptureCaseInput
+	var in records.CaptureCaseInput
 	if err := decodeJSONBody(r, &in, 2<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -653,7 +653,7 @@ func (s *Server) handleAttachFile(w http.ResponseWriter, r *http.Request, actor 
 		writeServiceError(w, domain.ValidationError("invalid_multipart", err.Error(), nil))
 		return
 	}
-	in := service.AttachFileInput{
+	in := records.AttachFileInput{
 		CaseID: r.PathValue("case_id"),
 		Role:   storage.RoleOriginal,
 	}
@@ -742,7 +742,7 @@ func (s *Server) handleAddComment(w http.ResponseWriter, r *http.Request, actor 
 }
 
 func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.RevisionActionInput
+	var in records.RevisionActionInput
 	if err := decodeJSONBody(r, &in, 2<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -756,7 +756,7 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request, actor *
 }
 
 func (s *Server) handleMoveScope(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.MoveCaseScopeInput
+	var in records.MoveCaseScopeInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -784,7 +784,7 @@ func (s *Server) handleSetProcessingMode(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Server) handleQueueAI(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.RevisionActionInput
+	var in records.RevisionActionInput
 	if err := decodeJSONBody(r, &in, 2<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -796,7 +796,7 @@ func (s *Server) handleQueueAI(w http.ResponseWriter, r *http.Request, actor *do
 }
 
 func (s *Server) handleNeedsInfo(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.RevisionActionInput
+	var in records.RevisionActionInput
 	if err := decodeJSONBody(r, &in, 2<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -808,7 +808,7 @@ func (s *Server) handleNeedsInfo(w http.ResponseWriter, r *http.Request, actor *
 }
 
 func (s *Server) handleSubmitProposal(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.SubmitProposalInput
+	var in records.SubmitProposalInput
 	if err := decodeJSONBody(r, &in, 4<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -820,7 +820,7 @@ func (s *Server) handleSubmitProposal(w http.ResponseWriter, r *http.Request, ac
 }
 
 func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.ApproveInput
+	var in records.ApproveInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -832,7 +832,7 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request, actor *do
 }
 
 func (s *Server) handleArchive(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.ArchiveOrRejectInput
+	var in records.ArchiveOrRejectInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return
@@ -846,7 +846,7 @@ func (s *Server) handleArchive(w http.ResponseWriter, r *http.Request, actor *do
 func (s *Server) handleListAITasks(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	tasks, err := s.svc.ListAITasks(r.Context(), actor, service.ListAITasksFilter{
+	tasks, err := s.svc.ListAITasks(r.Context(), actor, records.ListAITasksFilter{
 		View:    q.Get("view"),
 		GroupID: q.Get("group_id"),
 		Limit:   limit,
@@ -856,13 +856,13 @@ func (s *Server) handleListAITasks(w http.ResponseWriter, r *http.Request, actor
 		return
 	}
 	if tasks == nil {
-		tasks = []service.AITaskView{}
+		tasks = []records.AITaskView{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": tasks})
 }
 
 func (s *Server) handleClaimAITask(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.ClaimAITaskInput
+	var in records.ClaimAITaskInput
 	_ = decodeJSONBody(r, &in, 1<<20) // optional body
 	tid := r.PathValue("task_id")
 	runIdempotent(w, r, s.svc, actor, "claimAITask:"+tid, in, http.StatusOK, func() (any, error) {
@@ -872,7 +872,7 @@ func (s *Server) handleClaimAITask(w http.ResponseWriter, r *http.Request, actor
 
 func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
 	q := r.URL.Query()
-	assets, err := s.svc.ListAssets(r.Context(), actor, service.ListAssetsFilter{
+	assets, err := s.svc.ListAssets(r.Context(), actor, records.ListAssetsFilter{
 		View:           q.Get("view"),
 		GroupID:        q.Get("group_id"),
 		Query:          q.Get("q"),
@@ -888,7 +888,7 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request, actor 
 }
 
 func (s *Server) handleCreateAsset(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.CreateAssetInput
+	var in records.CreateAssetInput
 	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
 		writeServiceError(w, err)
 		return

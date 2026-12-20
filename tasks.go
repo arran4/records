@@ -1,4 +1,4 @@
-package service
+package records
 
 import (
 	"context"
@@ -25,7 +25,7 @@ type AITaskView struct {
 	History []domain.CaseEvent `json:"history,omitempty"`
 }
 
-func (s *Service) ListAITasks(ctx context.Context, actor *domain.Actor, f ListAITasksFilter) ([]AITaskView, error) {
+func (s *Records) ListAITasks(ctx context.Context, actor *domain.Actor, f ListAITasksFilter) ([]AITaskView, error) {
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
@@ -127,7 +127,7 @@ type ClaimedTaskResult struct {
 	Context *domain.ContextPayload `json:"context,omitempty"`
 }
 
-func (s *Service) ClaimAITask(ctx context.Context, actor *domain.Actor, taskID string, in ClaimAITaskInput) (*ClaimedTaskResult, error) {
+func (s *Records) ClaimAITask(ctx context.Context, actor *domain.Actor, taskID string, in ClaimAITaskInput) (*ClaimedTaskResult, error) {
 	if err := requireScope(actor, domain.ScopeTasksClaim); err != nil {
 		return nil, err
 	}
@@ -270,7 +270,7 @@ type SubmitProposalInput struct {
 	Comment               string             `json:"comment,omitempty"`
 }
 
-func (s *Service) SubmitProposal(ctx context.Context, actor *domain.Actor, caseID string, in SubmitProposalInput) (*domain.Case, error) {
+func (s *Records) SubmitProposal(ctx context.Context, actor *domain.Actor, caseID string, in SubmitProposalInput) (*domain.Case, error) {
 	if err := requireScope(actor, domain.ScopeProposalsWrite); err != nil {
 		return nil, err
 	}

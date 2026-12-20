@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/scenario"
-	"github.com/arran4/records/internal/service"
 	"golang.org/x/tools/txtar"
 )
 
@@ -163,7 +163,7 @@ func TestScenario05_RestrictedPaginationAndLedger(t *testing.T) {
 		cursor := ""
 		pages := 0
 		for {
-			res, err := loaded.Service.ListCases(ctx, restricted, service.ListCasesFilter{
+			res, err := loaded.Service.ListCases(ctx, restricted, records.ListCasesFilter{
 				View:    view,
 				GroupID: gid,
 				Limit:   limit,
@@ -202,11 +202,11 @@ func TestScenario05_RestrictedPaginationAndLedger(t *testing.T) {
 	}
 
 	// Exact page-boundary check: 4 items with limit=2 MUST take 2 pages and emit NextCursor == nil on page 2.
-	p1, err := loaded.Service.ListCases(ctx, restricted, service.ListCasesFilter{View: "all", Limit: 2})
+	p1, err := loaded.Service.ListCases(ctx, restricted, records.ListCasesFilter{View: "all", Limit: 2})
 	if err != nil || len(p1.Items) != 2 || p1.NextCursor == nil {
 		t.Fatalf("page 1 expected 2 items + cursor, got items=%d cursor=%v err=%v", len(p1.Items), p1.NextCursor, err)
 	}
-	p2, err := loaded.Service.ListCases(ctx, restricted, service.ListCasesFilter{View: "all", Limit: 2, Cursor: *p1.NextCursor})
+	p2, err := loaded.Service.ListCases(ctx, restricted, records.ListCasesFilter{View: "all", Limit: 2, Cursor: *p1.NextCursor})
 	if err != nil || len(p2.Items) != 2 || p2.NextCursor != nil {
 		t.Fatalf("page 2 expected 2 items + nil cursor, got items=%d cursor=%v err=%v", len(p2.Items), p2.NextCursor, err)
 	}
@@ -224,7 +224,7 @@ func TestScenario05_RestrictedPaginationAndLedger(t *testing.T) {
 		AllowedGroupIDs:    map[string]bool{},
 		AllowUncategorized: false,
 	}
-	emptyRes, err := loaded.Service.ListCases(ctx, emptyAgent, service.ListCasesFilter{View: "all", Limit: 5})
+	emptyRes, err := loaded.Service.ListCases(ctx, emptyAgent, records.ListCasesFilter{View: "all", Limit: 5})
 	if err != nil || len(emptyRes.Items) != 0 || emptyRes.NextCursor != nil || emptyRes.Counts.AllActive != 0 {
 		t.Fatalf("expected completely empty result for zero-group agent, got %+v (err=%v)", emptyRes, err)
 	}

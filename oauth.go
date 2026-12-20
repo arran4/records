@@ -1,4 +1,4 @@
-package service
+package records
 
 import (
 	"context"
@@ -303,7 +303,7 @@ type DynamicOAuthClientInput struct {
 
 // CreateOAuthClient registers a manual OAuth 2.1 client owned by the authenticated human actor.
 // For confidential clients, clientSecret is returned once in plaintext and stored strictly as SHA-256 hash.
-func (s *Service) CreateOAuthClient(ctx context.Context, actor *domain.Actor, in CreateOAuthClientInput) (*domain.OAuthClient, string, error) {
+func (s *Records) CreateOAuthClient(ctx context.Context, actor *domain.Actor, in CreateOAuthClientInput) (*domain.OAuthClient, string, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, "", err
 	}
@@ -410,7 +410,7 @@ func (s *Service) CreateOAuthClient(ctx context.Context, actor *domain.Actor, in
 }
 
 // CreateOAuthClientByEmail registers a manual OAuth client for the specified account email (CLI usage).
-func (s *Service) CreateOAuthClientByEmail(ctx context.Context, email string, in CreateOAuthClientInput) (*domain.OAuthClient, string, error) {
+func (s *Records) CreateOAuthClientByEmail(ctx context.Context, email string, in CreateOAuthClientInput) (*domain.OAuthClient, string, error) {
 	cleanEmail := strings.TrimSpace(strings.ToLower(email))
 	row, err := s.q.GetAccountLookupByEmail(ctx, cleanEmail)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -433,7 +433,7 @@ func (s *Service) CreateOAuthClientByEmail(ctx context.Context, email string, in
 
 // RegisterDynamicOAuthClient handles hardened opt-in RFC 7591 dynamic client registration.
 // Registration alone grants zero data access; every grant requires interactive login and consent.
-func (s *Service) RegisterDynamicOAuthClient(ctx context.Context, in DynamicOAuthClientInput) (*domain.OAuthClient, string, error) {
+func (s *Records) RegisterDynamicOAuthClient(ctx context.Context, in DynamicOAuthClientInput) (*domain.OAuthClient, string, error) {
 	rawURIs := dedupeStrings(in.RedirectURIs)
 	if len(rawURIs) == 0 || len(rawURIs) > maxDynamicRedirectURIs {
 		return nil, "", domain.ValidationError("invalid_redirect_uri", fmt.Sprintf("provide between 1 and %d redirect_uris", maxDynamicRedirectURIs), nil)
@@ -558,7 +558,7 @@ func (s *Service) RegisterDynamicOAuthClient(ctx context.Context, in DynamicOAut
 }
 
 // GetOAuthClient loads a registered OAuth client by ID (without secret hash).
-func (s *Service) GetOAuthClient(ctx context.Context, clientID string) (*domain.OAuthClient, error) {
+func (s *Records) GetOAuthClient(ctx context.Context, clientID string) (*domain.OAuthClient, error) {
 	row, err := s.q.GetOAuthClientByID(ctx, strings.TrimSpace(clientID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.NotFoundError("OAuth client not found")
@@ -591,7 +591,7 @@ func mapOAuthClientRow(row sqlc.OauthClient) *domain.OAuthClient {
 }
 
 // ListOAuthClients returns OAuth clients owned by actor (admins see all clients).
-func (s *Service) ListOAuthClients(ctx context.Context, actor *domain.Actor) ([]domain.OAuthClient, error) {
+func (s *Records) ListOAuthClients(ctx context.Context, actor *domain.Actor) ([]domain.OAuthClient, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
@@ -627,7 +627,7 @@ func (s *Service) ListOAuthClients(ctx context.Context, actor *domain.Actor) ([]
 }
 
 // ListAllOAuthClients returns all registered OAuth clients (CLI & admin usage).
-func (s *Service) ListAllOAuthClients(ctx context.Context) ([]domain.OAuthClient, error) {
+func (s *Records) ListAllOAuthClients(ctx context.Context) ([]domain.OAuthClient, error) {
 	rows, err := s.q.ListAllOAuthClients(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list all oauth clients: %w", err)
@@ -657,7 +657,7 @@ func (s *Service) ListAllOAuthClients(ctx context.Context) ([]domain.OAuthClient
 }
 
 // RevokeOAuthClient revokes a client and cascades revocation to all its grants and tokens.
-func (s *Service) RevokeOAuthClient(ctx context.Context, actor *domain.Actor, clientID string) error {
+func (s *Records) RevokeOAuthClient(ctx context.Context, actor *domain.Actor, clientID string) error {
 	if err := requireHuman(actor); err != nil {
 		return err
 	}
@@ -685,7 +685,7 @@ func (s *Service) RevokeOAuthClient(ctx context.Context, actor *domain.Actor, cl
 }
 
 // RevokeOAuthClientByID revokes a client and all dependents by ID (CLI administration).
-func (s *Service) RevokeOAuthClientByID(ctx context.Context, clientID string) error {
+func (s *Records) RevokeOAuthClientByID(ctx context.Context, clientID string) error {
 	now := s.now().Format(time.RFC3339Nano)
 	return s.withTx(ctx, func(q *sqlc.Queries) error {
 		n, err := q.RevokeOAuthClientByID(ctx, sqlc.RevokeOAuthClientByIDParams{
@@ -706,7 +706,7 @@ func (s *Service) RevokeOAuthClientByID(ctx context.Context, clientID string) er
 // RotateOAuthClientSecret atomically replaces a confidential OAuth client's secret while keeping
 // its client_id, name, redirect URIs, and scope/group ceilings unchanged.
 // When revokeGrants is true (default in API/CLI), all derived grants and tokens are revoked atomically.
-func (s *Service) RotateOAuthClientSecret(ctx context.Context, actor *domain.Actor, clientID string, revokeGrants bool) (*domain.OAuthClient, string, error) {
+func (s *Records) RotateOAuthClientSecret(ctx context.Context, actor *domain.Actor, clientID string, revokeGrants bool) (*domain.OAuthClient, string, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, "", err
 	}
@@ -714,11 +714,11 @@ func (s *Service) RotateOAuthClientSecret(ctx context.Context, actor *domain.Act
 }
 
 // RotateOAuthClientSecretByID rotates a confidential client using local CLI administration authority.
-func (s *Service) RotateOAuthClientSecretByID(ctx context.Context, clientID string, revokeGrants bool) (*domain.OAuthClient, string, error) {
+func (s *Records) RotateOAuthClientSecretByID(ctx context.Context, clientID string, revokeGrants bool) (*domain.OAuthClient, string, error) {
 	return s.rotateOAuthClientSecret(ctx, "", true, clientID, revokeGrants)
 }
 
-func (s *Service) rotateOAuthClientSecret(ctx context.Context, accountID string, admin bool, clientID string, revokeGrants bool) (*domain.OAuthClient, string, error) {
+func (s *Records) rotateOAuthClientSecret(ctx context.Context, accountID string, admin bool, clientID string, revokeGrants bool) (*domain.OAuthClient, string, error) {
 	rawSecret, err := randomToken(OAuthClientSecretPrefix, 32)
 	if err != nil {
 		return nil, "", err
@@ -810,7 +810,7 @@ func revokeGrantTx(ctx context.Context, q *sqlc.Queries, grantID, now string) er
 	return q.RevokeOAuthRefreshTokensByGrant(ctx, sqlc.RevokeOAuthRefreshTokensByGrantParams{RevokedAt: nullStr(now), GrantID: grantID})
 }
 
-func (s *Service) authenticateOAuthClientTx(ctx context.Context, q *sqlc.Queries, clientID, clientSecret string, usedBasic, usedPost bool) (sqlc.OauthClient, error) {
+func (s *Records) authenticateOAuthClientTx(ctx context.Context, q *sqlc.Queries, clientID, clientSecret string, usedBasic, usedPost bool) (sqlc.OauthClient, error) {
 	if strings.TrimSpace(clientID) == "" {
 		return sqlc.OauthClient{}, domain.UnauthorizedError("invalid_client: missing client_id")
 	}
@@ -862,7 +862,7 @@ type IssueOAuthAuthCodeInput struct {
 }
 
 // IssueOAuthAuthorizationCode persists a short-lived one-time PKCE S256 authorization code.
-func (s *Service) IssueOAuthAuthorizationCode(ctx context.Context, actor *domain.Actor, in IssueOAuthAuthCodeInput) (string, error) {
+func (s *Records) IssueOAuthAuthorizationCode(ctx context.Context, actor *domain.Actor, in IssueOAuthAuthCodeInput) (string, error) {
 	if err := requireHuman(actor); err != nil {
 		return "", err
 	}
@@ -966,7 +966,7 @@ type ExchangeOAuthCodeInput struct {
 
 // ExchangeOAuthAuthorizationCode exchanges a one-time PKCE code for bounded access (and optional refresh) tokens.
 // Replaying a used code revokes its previously created grant and all derived tokens.
-func (s *Service) ExchangeOAuthAuthorizationCode(ctx context.Context, in ExchangeOAuthCodeInput) (*domain.OAuthTokenResponse, error) {
+func (s *Records) ExchangeOAuthAuthorizationCode(ctx context.Context, in ExchangeOAuthCodeInput) (*domain.OAuthTokenResponse, error) {
 	if strings.TrimSpace(in.Code) == "" || strings.TrimSpace(in.CodeVerifier) == "" {
 		return nil, domain.ValidationError("invalid_request", "code and code_verifier are required", nil)
 	}
@@ -1086,7 +1086,7 @@ type RefreshOAuthTokenInput struct {
 
 // RefreshOAuthToken rotates a refresh token and issues a fresh access token.
 // Reuse of a rotated refresh token revokes the entire parent grant and all derived tokens.
-func (s *Service) RefreshOAuthToken(ctx context.Context, in RefreshOAuthTokenInput) (*domain.OAuthTokenResponse, error) {
+func (s *Records) RefreshOAuthToken(ctx context.Context, in RefreshOAuthTokenInput) (*domain.OAuthTokenResponse, error) {
 	if strings.TrimSpace(in.RefreshToken) == "" {
 		return nil, domain.ValidationError("invalid_request", "refresh_token is required", nil)
 	}
@@ -1191,7 +1191,7 @@ type RevokeOAuthTokenInput struct {
 }
 
 // RevokeOAuthToken implements RFC 7009 revocation scoped to the authenticating client.
-func (s *Service) RevokeOAuthToken(ctx context.Context, in RevokeOAuthTokenInput) error {
+func (s *Records) RevokeOAuthToken(ctx context.Context, in RevokeOAuthTokenInput) error {
 	now := s.now().Format(time.RFC3339Nano)
 	return s.withTx(ctx, func(q *sqlc.Queries) error {
 		client, err := s.authenticateOAuthClientTx(ctx, q, in.ClientID, in.ClientSecret, in.UsedBasic, in.UsedPost)
@@ -1219,7 +1219,7 @@ func (s *Service) RevokeOAuthToken(ctx context.Context, in RevokeOAuthTokenInput
 	})
 }
 
-func (s *Service) issueAccessTokenTx(ctx context.Context, q *sqlc.Queries, grantID, clientID, accountID, resource, scopesJSON string, now time.Time) (string, error) {
+func (s *Records) issueAccessTokenTx(ctx context.Context, q *sqlc.Queries, grantID, clientID, accountID, resource, scopesJSON string, now time.Time) (string, error) {
 	raw, err := randomToken(OAuthAccessTokenPrefix, 32)
 	if err != nil {
 		return "", err
@@ -1241,7 +1241,7 @@ func (s *Service) issueAccessTokenTx(ctx context.Context, q *sqlc.Queries, grant
 	return raw, nil
 }
 
-func (s *Service) issueRefreshTokenTx(ctx context.Context, q *sqlc.Queries, grantID, clientID, accountID string, now time.Time) (string, string, error) {
+func (s *Records) issueRefreshTokenTx(ctx context.Context, q *sqlc.Queries, grantID, clientID, accountID string, now time.Time) (string, string, error) {
 	raw, err := randomToken(OAuthRefreshTokenPrefix, 32)
 	if err != nil {
 		return "", "", err
@@ -1264,7 +1264,7 @@ func (s *Service) issueRefreshTokenTx(ctx context.Context, q *sqlc.Queries, gran
 
 // AuthenticateOAuthAccessToken verifies a bounded OAuth access token, audience binding, and revocation status.
 // It always maps to ActorAgent with IsAdmin=false and strips human:approve defensively.
-func (s *Service) AuthenticateOAuthAccessToken(ctx context.Context, rawToken, expectedPublicURL string) (*domain.Actor, error) {
+func (s *Records) AuthenticateOAuthAccessToken(ctx context.Context, rawToken, expectedPublicURL string) (*domain.Actor, error) {
 	if strings.TrimSpace(rawToken) == "" {
 		return nil, domain.UnauthorizedError("missing bearer token")
 	}
@@ -1334,7 +1334,7 @@ func (s *Service) AuthenticateOAuthAccessToken(ctx context.Context, rawToken, ex
 }
 
 // ListOAuthGrants returns active and revoked OAuth grants for the authenticated human account.
-func (s *Service) ListOAuthGrants(ctx context.Context, actor *domain.Actor) ([]domain.OAuthGrant, error) {
+func (s *Records) ListOAuthGrants(ctx context.Context, actor *domain.Actor) ([]domain.OAuthGrant, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
@@ -1342,7 +1342,7 @@ func (s *Service) ListOAuthGrants(ctx context.Context, actor *domain.Actor) ([]d
 }
 
 // ListOAuthGrantsByEmail lists OAuth grants for the specified account email (CLI usage).
-func (s *Service) ListOAuthGrantsByEmail(ctx context.Context, email string) ([]domain.OAuthGrant, error) {
+func (s *Records) ListOAuthGrantsByEmail(ctx context.Context, email string) ([]domain.OAuthGrant, error) {
 	cleanEmail := strings.TrimSpace(strings.ToLower(email))
 	row, err := s.q.GetAccountLookupByEmail(ctx, cleanEmail)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1354,7 +1354,7 @@ func (s *Service) ListOAuthGrantsByEmail(ctx context.Context, email string) ([]d
 	return s.listOAuthGrantsForAccountID(ctx, row.ID)
 }
 
-func (s *Service) listOAuthGrantsForAccountID(ctx context.Context, accountID string) ([]domain.OAuthGrant, error) {
+func (s *Records) listOAuthGrantsForAccountID(ctx context.Context, accountID string) ([]domain.OAuthGrant, error) {
 	rows, err := s.q.ListOAuthGrantsByAccount(ctx, accountID)
 	if err != nil {
 		return nil, fmt.Errorf("list oauth grants: %w", err)
@@ -1382,7 +1382,7 @@ func (s *Service) listOAuthGrantsForAccountID(ctx context.Context, accountID str
 }
 
 // RevokeOAuthGrant revokes a grant owned by actor and cascades revocation to its tokens.
-func (s *Service) RevokeOAuthGrant(ctx context.Context, actor *domain.Actor, grantID string) error {
+func (s *Records) RevokeOAuthGrant(ctx context.Context, actor *domain.Actor, grantID string) error {
 	if err := requireHuman(actor); err != nil {
 		return err
 	}
@@ -1404,7 +1404,7 @@ func (s *Service) RevokeOAuthGrant(ctx context.Context, actor *domain.Actor, gra
 }
 
 // RevokeOAuthGrantByID revokes a grant and all tokens by ID (CLI usage).
-func (s *Service) RevokeOAuthGrantByID(ctx context.Context, grantID string) error {
+func (s *Records) RevokeOAuthGrantByID(ctx context.Context, grantID string) error {
 	now := s.now().Format(time.RFC3339Nano)
 	return s.withTx(ctx, func(q *sqlc.Queries) error {
 		n, err := q.RevokeOAuthGrantByID(ctx, sqlc.RevokeOAuthGrantByIDParams{

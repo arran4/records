@@ -13,17 +13,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/docs"
 	"github.com/arran4/records/internal/api"
 	"github.com/arran4/records/internal/db"
 	"github.com/arran4/records/internal/domain"
 	mcpserver "github.com/arran4/records/internal/mcp"
-	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
 	"gopkg.in/yaml.v3"
 )
 
-func newTestHTTPServer(t *testing.T) (*httptest.Server, *service.Service) {
+func newTestHTTPServer(t *testing.T) (*httptest.Server, *records.Records) {
 	t.Helper()
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -37,7 +37,7 @@ func newTestHTTPServer(t *testing.T) (*httptest.Server, *service.Service) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := service.New(ctx, sqlDB, blobs, service.Config{})
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestAPIAuthCSRFTokensUploadAndSecurityHeaders(t *testing.T) {
 	// 7. Create human_only & unreleased human_first cases via human session, verify agent Bearer gets 404 & hidden counts.
 	resp, fullTokOut := doJSON(t, humanClient, "POST", ts.URL+"/api/v1/tokens", csrf, "", "", map[string]any{
 		"name":   "full-read-agent",
-		"scopes": service.AllAgentScopes(),
+		"scopes": records.AllAgentScopes(),
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create full agent token status = %d", resp.StatusCode)

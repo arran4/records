@@ -1,4 +1,4 @@
-package service
+package records
 
 import (
 	"context"
@@ -37,7 +37,7 @@ type CaptureCaseInput struct {
 	RawExtraction  map[string]any        `json:"raw_extraction,omitempty"`
 }
 
-func (s *Service) CaptureCases(ctx context.Context, actor *domain.Actor, in CaptureCaseInput) ([]domain.Case, error) {
+func (s *Records) CaptureCases(ctx context.Context, actor *domain.Actor, in CaptureCaseInput) ([]domain.Case, error) {
 	if err := requireScope(actor, domain.ScopeCasesCapture); err != nil {
 		return nil, err
 	}
@@ -125,7 +125,7 @@ func nonEmptyStr(s, fallback string) string {
 	return strings.TrimSpace(s)
 }
 
-func (s *Service) createSingleCase(ctx context.Context, actor *domain.Actor, in CaptureCaseInput, files []storedFileMeta) (*domain.Case, error) {
+func (s *Records) createSingleCase(ctx context.Context, actor *domain.Actor, in CaptureCaseInput, files []storedFileMeta) (*domain.Case, error) {
 	var created *domain.Case
 	err := s.withTx(ctx, func(q *sqlc.Queries) error {
 		now := nowUTC()
@@ -299,7 +299,7 @@ type AttachFileInput struct {
 	Reader         io.Reader
 }
 
-func (s *Service) AttachFile(ctx context.Context, actor *domain.Actor, in AttachFileInput) (*domain.Attachment, error) {
+func (s *Records) AttachFile(ctx context.Context, actor *domain.Actor, in AttachFileInput) (*domain.Attachment, error) {
 	if err := requireScope(actor, domain.ScopeCasesCapture); err != nil {
 		return nil, err
 	}
@@ -391,7 +391,7 @@ func (s *Service) AttachFile(ctx context.Context, actor *domain.Actor, in Attach
 	return att, err
 }
 
-func (s *Service) OpenAttachment(ctx context.Context, actor *domain.Actor, caseID, attachmentID string) (*domain.Attachment, *os.File, error) {
+func (s *Records) OpenAttachment(ctx context.Context, actor *domain.Actor, caseID, attachmentID string) (*domain.Attachment, *os.File, error) {
 	if actor == nil {
 		return nil, nil, domain.UnauthorizedError("authentication required")
 	}
@@ -457,7 +457,7 @@ type ListCasesFilter struct {
 	Limit            int
 }
 
-func (s *Service) actorScopePredicate(ctx context.Context, actor *domain.Actor, view, groupID string) (string, []any, bool, error) {
+func (s *Records) actorScopePredicate(ctx context.Context, actor *domain.Actor, view, groupID string) (string, []any, bool, error) {
 	switch view {
 	case "uncategorized":
 		if !actor.CanAccessUncategorized() {
@@ -515,7 +515,7 @@ func (s *Service) actorScopePredicate(ctx context.Context, actor *domain.Actor, 
 	}
 }
 
-func (s *Service) ListCases(ctx context.Context, actor *domain.Actor, f ListCasesFilter) (*domain.CaseListResult, error) {
+func (s *Records) ListCases(ctx context.Context, actor *domain.Actor, f ListCasesFilter) (*domain.CaseListResult, error) {
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
@@ -682,7 +682,7 @@ func (s *Service) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 	}, nil
 }
 
-func (s *Service) computeQueueCounts(ctx context.Context, actor *domain.Actor, view, groupID string) (domain.QueueCounts, error) {
+func (s *Records) computeQueueCounts(ctx context.Context, actor *domain.Actor, view, groupID string) (domain.QueueCounts, error) {
 	var counts domain.QueueCounts
 	var agentOnly, allowUncat, hasGroupFilter int64
 	if actor.Kind == domain.ActorAgent {
@@ -743,7 +743,7 @@ func (s *Service) computeQueueCounts(ctx context.Context, actor *domain.Actor, v
 	return counts, nil
 }
 
-func (s *Service) GetCase(ctx context.Context, actor *domain.Actor, caseID string) (*domain.Case, error) {
+func (s *Records) GetCase(ctx context.Context, actor *domain.Actor, caseID string) (*domain.Case, error) {
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
@@ -753,7 +753,7 @@ func (s *Service) GetCase(ctx context.Context, actor *domain.Actor, caseID strin
 	return s.loadCaseTx(ctx, s.q, actor, caseID)
 }
 
-func (s *Service) GetCaseHistory(ctx context.Context, actor *domain.Actor, caseID string) ([]domain.CaseEvent, error) {
+func (s *Records) GetCaseHistory(ctx context.Context, actor *domain.Actor, caseID string) ([]domain.CaseEvent, error) {
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
@@ -786,7 +786,7 @@ func (s *Service) GetCaseHistory(ctx context.Context, actor *domain.Actor, caseI
 	return out, nil
 }
 
-func (s *Service) ListCaseRevisions(ctx context.Context, actor *domain.Actor, caseID string) ([]domain.CaseRevision, error) {
+func (s *Records) ListCaseRevisions(ctx context.Context, actor *domain.Actor, caseID string) ([]domain.CaseRevision, error) {
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
@@ -830,7 +830,7 @@ func (s *Service) ListCaseRevisions(ctx context.Context, actor *domain.Actor, ca
 	return out, nil
 }
 
-func (s *Service) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, caseID string) (*domain.Case, error) {
+func (s *Records) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, caseID string) (*domain.Case, error) {
 	row, err := q.GetCaseByID(ctx, caseID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.NotFoundError("case not found")
@@ -1050,7 +1050,7 @@ func computeCaseAIStatus(c *domain.Case) string {
 	return "not_queued"
 }
 
-func (s *Service) appendEventTx(ctx context.Context, q *sqlc.Queries, caseID, revID, baseRevID string, actor *domain.Actor, evType, comment string, payload map[string]any, now string) error {
+func (s *Records) appendEventTx(ctx context.Context, q *sqlc.Queries, caseID, revID, baseRevID string, actor *domain.Actor, evType, comment string, payload map[string]any, now string) error {
 	payloadStr := "{}"
 	if payload != nil {
 		payloadStr = encodeJSON(payload)

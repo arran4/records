@@ -1,4 +1,4 @@
-package service_test
+package records_test
 
 import (
 	"context"
@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/db"
 	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
 )
 
@@ -24,7 +24,7 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 	dbPath := filepath.Join(tmp, "records.db")
 	blobsDir := filepath.Join(tmp, "blobs")
 
-	openAt := func(ver string) (*service.Service, *sql.DB, func()) {
+	openAt := func(ver string) (*records.Records, *sql.DB, func()) {
 		t.Helper()
 		sqlDB, err := db.Open(ctx, dbPath)
 		if err != nil {
@@ -35,7 +35,7 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 			_ = sqlDB.Close()
 			t.Fatalf("open blobs: %v", err)
 		}
-		svc, err := service.New(ctx, sqlDB, blobs, service.Config{AppVersion: ver})
+		svc, err := records.New(ctx, sqlDB, blobs, records.Config{AppVersion: ver})
 		if err != nil {
 			_ = sqlDB.Close()
 			t.Fatalf("new service: %v", err)
@@ -45,7 +45,7 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 
 	// Start v0.0.3, bootstrap, sign in, create durable agent token & OAuth client.
 	svc1, _, close1 := openAt("v0.0.3")
-	acc, err := svc1.Bootstrap(ctx, service.BootstrapInput{
+	acc, err := svc1.Bootstrap(ctx, records.BootstrapInput{
 		Email:       "owner@example.test",
 		DisplayName: "Owner",
 		Password:    "pass-owner-123",
@@ -70,11 +70,11 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("login second session: %v", err)
 	}
-	manualRaw, _, err := svc1.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{Name: "durable-cli"})
+	manualRaw, _, err := svc1.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{Name: "durable-cli"})
 	if err != nil {
 		t.Fatalf("create token: %v", err)
 	}
-	client, secret, err := svc1.CreateOAuthClient(ctx, human, service.CreateOAuthClientInput{
+	client, secret, err := svc1.CreateOAuthClient(ctx, human, records.CreateOAuthClientInput{
 		Name:         "durable-oauth",
 		Scopes:       []string{domain.ScopeCasesRead, domain.ScopeOfflineAccess},
 		RedirectURIs: []string{"https://oauth-redirect.googleusercontent.com/r/durable"},
@@ -85,7 +85,7 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 	const publicURL = "https://records.example.test"
 	verifier := strings.Repeat("A", 43)
 	challenge := sha256.Sum256([]byte(verifier))
-	code, err := svc1.IssueOAuthAuthorizationCode(ctx, human, service.IssueOAuthAuthCodeInput{
+	code, err := svc1.IssueOAuthAuthorizationCode(ctx, human, records.IssueOAuthAuthCodeInput{
 		ClientID: client.ID, RedirectURI: client.RedirectURIs[0],
 		CodeChallenge: base64.RawURLEncoding.EncodeToString(challenge[:]), CodeChallengeMethod: "S256",
 		Resource: publicURL + "/mcp", PublicURL: publicURL, Scopes: client.Scopes,
@@ -93,16 +93,16 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("issue authorization code: %v", err)
 	}
-	tokens, err := svc1.ExchangeOAuthAuthorizationCode(ctx, service.ExchangeOAuthCodeInput{
+	tokens, err := svc1.ExchangeOAuthAuthorizationCode(ctx, records.ExchangeOAuthCodeInput{
 		Code: code, ClientID: client.ID, ClientSecret: secret, UsedBasic: true,
 		RedirectURI: client.RedirectURIs[0], CodeVerifier: verifier, PublicURL: publicURL, Resource: publicURL + "/mcp",
 	})
 	if err != nil || tokens.RefreshToken == "" {
 		t.Fatalf("exchange code with refresh grant: %v", err)
 	}
-	cases, err := svc1.CaptureCases(ctx, human, service.CaptureCaseInput{
+	cases, err := svc1.CaptureCases(ctx, human, records.CaptureCaseInput{
 		CaptureNote: "Preserved receipt",
-		Files:       []service.CaptureFileInput{{Filename: "receipt.txt", Reader: strings.NewReader("Receipt evidence")}},
+		Files:       []records.CaptureFileInput{{Filename: "receipt.txt", Reader: strings.NewReader("Receipt evidence")}},
 	})
 	if err != nil {
 		t.Fatalf("capture receipt: %v", err)
@@ -154,7 +154,7 @@ func TestBrowserSessionVersionBindingAndDurableCredentials(t *testing.T) {
 	if _, _, err := svcBack.AuthenticateSession(ctx, sessTok); err == nil {
 		t.Fatalf("old v0.0.3 session never presented to v0.0.4 must not revive on rollback")
 	}
-	if _, err := svcBack.RefreshOAuthToken(ctx, service.RefreshOAuthTokenInput{
+	if _, err := svcBack.RefreshOAuthToken(ctx, records.RefreshOAuthTokenInput{
 		RefreshToken: tokens.RefreshToken, ClientID: client.ID, ClientSecret: secret, UsedBasic: true,
 		PublicURL: publicURL, Resource: publicURL + "/mcp",
 	}); err != nil {

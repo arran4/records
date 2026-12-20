@@ -20,18 +20,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/api"
 	"github.com/arran4/records/internal/db"
 	"github.com/arran4/records/internal/domain"
 	mcpserver "github.com/arran4/records/internal/mcp"
-	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type oauthTestEnv struct {
 	t         *testing.T
-	svc       *service.Service
+	svc       *records.Records
 	db        *sql.DB
 	srv       *httptest.Server
 	publicURL string
@@ -63,7 +63,7 @@ func newOAuthTestEnv(t *testing.T, publicURL string, allowDCR bool) *oauthTestEn
 		db:  sqlDB,
 		now: time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC),
 	}
-	svc, err := service.New(ctx, sqlDB, blobs, service.Config{
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{
 		OAuthAccessTTL:   time.Hour,
 		OAuthRefreshTTL:  24 * time.Hour,
 		OAuthAuthCodeTTL: 5 * time.Minute,
@@ -78,7 +78,7 @@ func newOAuthTestEnv(t *testing.T, publicURL string, allowDCR bool) *oauthTestEn
 	}
 	env.svc = svc
 
-	acc, err := svc.Bootstrap(ctx, service.BootstrapInput{
+	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{
 		Email:       "owner@example.test",
 		DisplayName: "Owner",
 		Password:    "correct-horse-battery",
@@ -97,18 +97,18 @@ func newOAuthTestEnv(t *testing.T, publicURL string, allowDCR bool) *oauthTestEn
 		IsAdmin:            true,
 	}
 	nameA, nameB := "Household", "Work"
-	gA, err := svc.CreateGroup(ctx, env.human, service.CreateGroupInput{Name: &nameA, DefaultCurrency: "AUD"})
+	gA, err := svc.CreateGroup(ctx, env.human, records.CreateGroupInput{Name: &nameA, DefaultCurrency: "AUD"})
 	if err != nil {
 		t.Fatalf("create group A: %v", err)
 	}
-	gB, err := svc.CreateGroup(ctx, env.human, service.CreateGroupInput{Name: &nameB, DefaultCurrency: "AUD"})
+	gB, err := svc.CreateGroup(ctx, env.human, records.CreateGroupInput{Name: &nameB, DefaultCurrency: "AUD"})
 	if err != nil {
 		t.Fatalf("create group B: %v", err)
 	}
 	env.groupA = gA
 	env.groupB = gB
 
-	manualRaw, _, err := svc.CreateAgentToken(ctx, env.human, service.CreateAgentTokenInput{
+	manualRaw, _, err := svc.CreateAgentToken(ctx, env.human, records.CreateAgentTokenInput{
 		Name: "manual-cli",
 	})
 	if err != nil {
@@ -483,7 +483,7 @@ func TestOAuthAuthorizationCodePKCEAndSecurityGuards(t *testing.T) {
 	geminiCallback := "https://oauth-redirect.googleusercontent.com/r/records-synthetic-id"
 
 	// Reject human:approve during manual registration.
-	if _, _, err := env.svc.CreateOAuthClient(context.Background(), env.human, service.CreateOAuthClientInput{
+	if _, _, err := env.svc.CreateOAuthClient(context.Background(), env.human, records.CreateOAuthClientInput{
 		Name:         "Bad",
 		RedirectURIs: []string{geminiCallback},
 		Scopes:       []string{domain.ScopeHumanApprove},
@@ -492,7 +492,7 @@ func TestOAuthAuthorizationCodePKCEAndSecurityGuards(t *testing.T) {
 	}
 
 	// Register confidential client matching Gemini's exact callback URI.
-	client, secret, err := env.svc.CreateOAuthClient(context.Background(), env.human, service.CreateOAuthClientInput{
+	client, secret, err := env.svc.CreateOAuthClient(context.Background(), env.human, records.CreateOAuthClientInput{
 		Name:                    "Gemini Connected App",
 		RedirectURIs:            []string{geminiCallback},
 		TokenEndpointAuthMethod: "client_secret_basic",
@@ -615,7 +615,7 @@ func TestOAuthAuthorizationCodePKCEAndSecurityGuards(t *testing.T) {
 	}
 
 	// Second flow via client_secret_post + refresh rotation + reuse detection + expiry.
-	postClient, postSecret, err := env.svc.CreateOAuthClient(context.Background(), env.human, service.CreateOAuthClientInput{
+	postClient, postSecret, err := env.svc.CreateOAuthClient(context.Background(), env.human, records.CreateOAuthClientInput{
 		Name:                    "Post Client",
 		RedirectURIs:            []string{geminiCallback},
 		TokenEndpointAuthMethod: "client_secret_post",
@@ -689,7 +689,7 @@ func TestOAuthAuthorizationCodePKCEAndSecurityGuards(t *testing.T) {
 	}
 
 	// Public client (auth method "none") + RFC 7009 revocation.
-	pubClient, pubSecret, err := env.svc.CreateOAuthClient(context.Background(), env.human, service.CreateOAuthClientInput{
+	pubClient, pubSecret, err := env.svc.CreateOAuthClient(context.Background(), env.human, records.CreateOAuthClientInput{
 		Name:                    "Public Client",
 		RedirectURIs:            []string{"http://127.0.0.1:43210/callback"},
 		TokenEndpointAuthMethod: "none",
@@ -738,40 +738,40 @@ func TestOAuthMCPEndToEndPrivacyAndManualTokenCoexistence(t *testing.T) {
 
 	// Seed cases: groupA normal (with >5 MiB attachment), groupA human_only, groupA unreleased human_first, groupB normal, uncategorized normal.
 	bigBytes := bytes.Repeat([]byte("A"), (5<<20)+1024)
-	cNormA, err := env.svc.CaptureCases(ctx, env.human, service.CaptureCaseInput{
+	cNormA, err := env.svc.CaptureCases(ctx, env.human, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: env.groupA.ID},
 		ProcessingMode: domain.ModeNormal,
 		CaptureNote:    "Bunnings receipt in Household",
-		Files: []service.CaptureFileInput{
+		Files: []records.CaptureFileInput{
 			{Filename: "big-photo.bin", DeclaredMime: "application/octet-stream", Reader: bytes.NewReader(bigBytes), Source: "upload"},
 		},
 	})
 	if err != nil {
 		t.Fatalf("capture groupA normal: %v", err)
 	}
-	cHumanOnlyA, _ := env.svc.CaptureCases(ctx, env.human, service.CaptureCaseInput{
+	cHumanOnlyA, _ := env.svc.CaptureCases(ctx, env.human, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: env.groupA.ID},
 		ProcessingMode: domain.ModeHumanOnly,
 		CaptureNote:    "Private medical",
 	})
-	cHumanFirstA, _ := env.svc.CaptureCases(ctx, env.human, service.CaptureCaseInput{
+	cHumanFirstA, _ := env.svc.CaptureCases(ctx, env.human, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: env.groupA.ID},
 		ProcessingMode: domain.ModeHumanFirst,
 		CaptureNote:    "Hold before AI",
 	})
-	cGroupB, _ := env.svc.CaptureCases(ctx, env.human, service.CaptureCaseInput{
+	cGroupB, _ := env.svc.CaptureCases(ctx, env.human, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: env.groupB.ID},
 		ProcessingMode: domain.ModeNormal,
 		CaptureNote:    "Work expense",
 	})
-	cUncat, _ := env.svc.CaptureCases(ctx, env.human, service.CaptureCaseInput{
+	cUncat, _ := env.svc.CaptureCases(ctx, env.human, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
 		ProcessingMode: domain.ModeNormal,
 		CaptureNote:    "Private uncategorized",
 	})
 
 	cb := "https://oauth-redirect.googleusercontent.com/r/records-e2e"
-	client, secret, err := env.svc.CreateOAuthClient(ctx, env.human, service.CreateOAuthClientInput{
+	client, secret, err := env.svc.CreateOAuthClient(ctx, env.human, records.CreateOAuthClientInput{
 		Name:               "Gemini E2E",
 		RedirectURIs:       []string{cb},
 		AllowedGroupIDs:    []string{env.groupA.ID},

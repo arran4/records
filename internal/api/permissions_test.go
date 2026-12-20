@@ -10,14 +10,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/service"
 )
 
 func TestOAuthStoryConsentNarrowing(t *testing.T) {
 	env := newOAuthTestEnv(t, "SELF", false)
 	ctx := t.Context()
-	client, secret, err := env.svc.CreateOAuthClient(ctx, env.human, service.CreateOAuthClientInput{
+	client, secret, err := env.svc.CreateOAuthClient(ctx, env.human, records.CreateOAuthClientInput{
 		Name: "Finder", RedirectURIs: []string{"https://client.example.test/callback"},
 		PermissionStories: []string{"find_records"}, Scopes: []string{domain.ScopeOfflineAccess},
 		GroupAccessMode: "selected", AllowedGroupIDs: []string{env.groupA.ID},

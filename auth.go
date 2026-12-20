@@ -1,4 +1,4 @@
-package service
+package records
 
 import (
 	"context"
@@ -63,7 +63,7 @@ func randomToken(prefix string, byteLen int) (string, error) {
 }
 
 // NeedsBootstrap reports whether the instance has no local accounts yet.
-func (s *Service) NeedsBootstrap(ctx context.Context) (bool, error) {
+func (s *Records) NeedsBootstrap(ctx context.Context) (bool, error) {
 	count, err := s.q.CountAccounts(ctx)
 	if err != nil {
 		return false, fmt.Errorf("count accounts: %w", err)
@@ -79,7 +79,7 @@ type BootstrapInput struct {
 
 // Bootstrap creates the initial admin account, self-contact, and seeded Personal group.
 // It fails with ErrConflict if any account already exists.
-func (s *Service) Bootstrap(ctx context.Context, in BootstrapInput) (*domain.Account, error) {
+func (s *Records) Bootstrap(ctx context.Context, in BootstrapInput) (*domain.Account, error) {
 	in.Email = strings.TrimSpace(strings.ToLower(in.Email))
 	in.DisplayName = strings.TrimSpace(in.DisplayName)
 	if in.Email == "" || !strings.Contains(in.Email, "@") {
@@ -108,7 +108,7 @@ func (s *Service) Bootstrap(ctx context.Context, in BootstrapInput) (*domain.Acc
 }
 
 // CreateUser creates a new local account (admin-only when called via API; CLI may pass nil actor).
-func (s *Service) CreateUser(ctx context.Context, actor *domain.Actor, in BootstrapInput, isAdmin bool) (*domain.Account, error) {
+func (s *Records) CreateUser(ctx context.Context, actor *domain.Actor, in BootstrapInput, isAdmin bool) (*domain.Account, error) {
 	if actor != nil {
 		if err := requireHuman(actor); err != nil {
 			return nil, err
@@ -144,7 +144,7 @@ func (s *Service) CreateUser(ctx context.Context, actor *domain.Actor, in Bootst
 	return acc, err
 }
 
-func (s *Service) createAccountTx(ctx context.Context, q *sqlc.Queries, email, displayName, password string, isAdmin bool) (*domain.Account, error) {
+func (s *Records) createAccountTx(ctx context.Context, q *sqlc.Queries, email, displayName, password string, isAdmin bool) (*domain.Account, error) {
 	hashBytes, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return nil, fmt.Errorf("hash password: %w", err)
@@ -223,12 +223,12 @@ func (s *Service) createAccountTx(ctx context.Context, q *sqlc.Queries, email, d
 
 // Version-bound hashes also prevent pre-version-binding binaries from accepting
 // current browser cookies if the installation is rolled back to such a binary.
-func (s *Service) hashBrowserSession(rawToken string) string {
+func (s *Records) hashBrowserSession(rawToken string) string {
 	return hashSecret("session\x00" + s.cfg.AppVersion + "\x00" + rawToken)
 }
 
 // Login authenticates email + password and returns the raw session token, Session metadata, and Account.
-func (s *Service) Login(ctx context.Context, email, password string) (string, *domain.Session, *domain.Account, error) {
+func (s *Records) Login(ctx context.Context, email, password string) (string, *domain.Session, *domain.Account, error) {
 	email = strings.TrimSpace(strings.ToLower(email))
 	row, err := s.q.GetAccountByEmail(ctx, email)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -283,7 +283,7 @@ func (s *Service) Login(ctx context.Context, email, password string) (string, *d
 }
 
 // Logout invalidates the given raw session token.
-func (s *Service) Logout(ctx context.Context, rawToken string) error {
+func (s *Records) Logout(ctx context.Context, rawToken string) error {
 	if rawToken == "" {
 		return nil
 	}
@@ -291,7 +291,7 @@ func (s *Service) Logout(ctx context.Context, rawToken string) error {
 }
 
 // AuthenticateSession validates a browser session cookie token and returns the Actor and Session.
-func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (*domain.Actor, *domain.Session, error) {
+func (s *Records) AuthenticateSession(ctx context.Context, rawToken string) (*domain.Actor, *domain.Session, error) {
 	if strings.TrimSpace(rawToken) == "" {
 		return nil, nil, domain.UnauthorizedError("missing session")
 	}
@@ -328,7 +328,7 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (*do
 }
 
 // AuthenticateBearerToken validates a revocable scoped agent Bearer token.
-func (s *Service) AuthenticateBearerToken(ctx context.Context, rawToken string) (*domain.Actor, error) {
+func (s *Records) AuthenticateBearerToken(ctx context.Context, rawToken string) (*domain.Actor, error) {
 	if strings.TrimSpace(rawToken) == "" {
 		return nil, domain.UnauthorizedError("missing bearer token")
 	}
@@ -389,7 +389,7 @@ type CreateAgentTokenInput struct {
 }
 
 // CreateAgentToken issues a new revocable scoped agent token (returned once to the caller).
-func (s *Service) CreateAgentToken(ctx context.Context, actor *domain.Actor, in CreateAgentTokenInput) (string, *domain.AgentToken, error) {
+func (s *Records) CreateAgentToken(ctx context.Context, actor *domain.Actor, in CreateAgentTokenInput) (string, *domain.AgentToken, error) {
 	if err := requireHuman(actor); err != nil {
 		return "", nil, err
 	}
@@ -470,7 +470,7 @@ func (s *Service) CreateAgentToken(ctx context.Context, actor *domain.Actor, in 
 }
 
 // CreateAgentTokenByEmail issues a scoped agent token for the specified local account email (used by CLI administration).
-func (s *Service) CreateAgentTokenByEmail(ctx context.Context, email string, in CreateAgentTokenInput) (string, *domain.AgentToken, error) {
+func (s *Records) CreateAgentTokenByEmail(ctx context.Context, email string, in CreateAgentTokenInput) (string, *domain.AgentToken, error) {
 	cleanEmail := strings.TrimSpace(strings.ToLower(email))
 	row, err := s.q.GetAccountLookupByEmail(ctx, cleanEmail)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -492,7 +492,7 @@ func (s *Service) CreateAgentTokenByEmail(ctx context.Context, email string, in 
 }
 
 // ListAgentTokens returns all agent tokens belonging to the authenticated human account.
-func (s *Service) ListAgentTokens(ctx context.Context, actor *domain.Actor) ([]domain.AgentToken, error) {
+func (s *Records) ListAgentTokens(ctx context.Context, actor *domain.Actor) ([]domain.AgentToken, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
@@ -523,7 +523,7 @@ func (s *Service) ListAgentTokens(ctx context.Context, actor *domain.Actor) ([]d
 }
 
 // RevokeAgentToken revokes an agent token owned by actor.
-func (s *Service) RevokeAgentToken(ctx context.Context, actor *domain.Actor, tokenID string) error {
+func (s *Records) RevokeAgentToken(ctx context.Context, actor *domain.Actor, tokenID string) error {
 	if err := requireHuman(actor); err != nil {
 		return err
 	}
@@ -543,7 +543,7 @@ func (s *Service) RevokeAgentToken(ctx context.Context, actor *domain.Actor, tok
 
 // RotateAgentToken atomically replaces an active agent token's secret while preserving
 // its ID, name, scopes, allowed groups, and uncategorized flag. The new secret is returned once.
-func (s *Service) RotateAgentToken(ctx context.Context, actor *domain.Actor, tokenID string) (string, *domain.AgentToken, error) {
+func (s *Records) RotateAgentToken(ctx context.Context, actor *domain.Actor, tokenID string) (string, *domain.AgentToken, error) {
 	if err := requireHuman(actor); err != nil {
 		return "", nil, err
 	}
@@ -609,7 +609,7 @@ func (s *Service) RotateAgentToken(ctx context.Context, actor *domain.Actor, tok
 }
 
 // RotateAgentTokenByEmail regenerates an active agent token for the specified account email (CLI usage).
-func (s *Service) RotateAgentTokenByEmail(ctx context.Context, email, tokenID string) (string, *domain.AgentToken, error) {
+func (s *Records) RotateAgentTokenByEmail(ctx context.Context, email, tokenID string) (string, *domain.AgentToken, error) {
 	cleanEmail := strings.TrimSpace(strings.ToLower(email))
 	row, err := s.q.GetAccountLookupByEmail(ctx, cleanEmail)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -631,7 +631,7 @@ func (s *Service) RotateAgentTokenByEmail(ctx context.Context, email, tokenID st
 }
 
 // ListAccounts returns local accounts visible to an admin user (or self if non-admin).
-func (s *Service) ListAccounts(ctx context.Context, actor *domain.Actor) ([]domain.Account, error) {
+func (s *Records) ListAccounts(ctx context.Context, actor *domain.Actor) ([]domain.Account, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}

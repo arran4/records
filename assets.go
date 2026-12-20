@@ -1,4 +1,4 @@
-package service
+package records
 
 import (
 	"context"
@@ -22,7 +22,7 @@ type ListAssetsFilter struct {
 	WarrantyActive bool
 }
 
-func (s *Service) ListAssets(ctx context.Context, actor *domain.Actor, f ListAssetsFilter) ([]domain.Asset, error) {
+func (s *Records) ListAssets(ctx context.Context, actor *domain.Actor, f ListAssetsFilter) ([]domain.Asset, error) {
 	if err := requireScope(actor, domain.ScopeAssetsRead); err != nil {
 		return nil, err
 	}
@@ -134,7 +134,7 @@ type CreateAssetInput struct {
 	Notes              string          `json:"notes,omitempty"`
 }
 
-func (s *Service) CreateAsset(ctx context.Context, actor *domain.Actor, in CreateAssetInput) (*domain.Asset, error) {
+func (s *Records) CreateAsset(ctx context.Context, actor *domain.Actor, in CreateAssetInput) (*domain.Asset, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}

@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/service"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
@@ -121,7 +121,7 @@ func TestOfficialMCPSDKOAuthClientMinimalDCREndToEnd(t *testing.T) {
 	ctx := context.Background()
 
 	// Seed one visible case so the independent client executes a real tool against real SQLite data.
-	captured, err := env.svc.CaptureCases(ctx, env.human, service.CaptureCaseInput{
+	captured, err := env.svc.CaptureCases(ctx, env.human, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
 		ProcessingMode: domain.ModeNormal,
 		CaptureNote:    "SDK OAuth E2E synthetic receipt",

@@ -1,4 +1,4 @@
-package service
+package records
 
 import (
 	"context"
@@ -26,8 +26,8 @@ type Config struct {
 	Now              func() time.Time
 }
 
-// Service implements the shared transactional application layer for UI, REST, MCP, and CLI.
-type Service struct {
+// Records implements the shared transactional application layer for UI, REST, MCP, and CLI.
+type Records struct {
 	db         *sql.DB
 	q          *sqlc.Queries
 	blobs      *storage.Store
@@ -35,8 +35,8 @@ type Service struct {
 	cfg        Config
 }
 
-// New constructs a Service backed by an open migrated SQLite DB and immutable blob store.
-func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Service, error) {
+// New constructs a Records backed by an open migrated SQLite DB and immutable blob store.
+func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Records, error) {
 	if cfg.LeaseDuration <= 0 {
 		cfg.LeaseDuration = 10 * time.Minute
 	}
@@ -67,7 +67,7 @@ func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Se
 	if err := q.DeleteSessionsFromOtherVersions(ctx, cfg.AppVersion); err != nil {
 		return nil, fmt.Errorf("invalidate browser sessions: %w", err)
 	}
-	return &Service{
+	return &Records{
 		db:         db,
 		q:          q,
 		blobs:      blobs,
@@ -77,19 +77,19 @@ func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Se
 }
 
 // InstanceID returns the persisted installation UUID.
-func (s *Service) InstanceID() string {
+func (s *Records) InstanceID() string {
 	return s.instanceID
 }
 
 // AppVersion returns the runtime version used for browser session validation.
-func (s *Service) AppVersion() string { return s.cfg.AppVersion }
+func (s *Records) AppVersion() string { return s.cfg.AppVersion }
 
 // Blobs returns the underlying blob store.
-func (s *Service) Blobs() *storage.Store {
+func (s *Records) Blobs() *storage.Store {
 	return s.blobs
 }
 
-func (s *Service) now() time.Time {
+func (s *Records) now() time.Time {
 	if s.cfg.Now != nil {
 		return s.cfg.Now().UTC()
 	}
@@ -100,7 +100,7 @@ func nowUTC() string {
 	return time.Now().UTC().Format(time.RFC3339Nano)
 }
 
-func (s *Service) withTx(ctx context.Context, fn func(q *sqlc.Queries) error) error {
+func (s *Records) withTx(ctx context.Context, fn func(q *sqlc.Queries) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)

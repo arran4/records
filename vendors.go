@@ -1,4 +1,4 @@
-package service
+package records
 
 import (
 	"context"
@@ -27,7 +27,7 @@ type CreateVendorLocationInput struct {
 	StoreNumber string `json:"store_number,omitempty"`
 }
 
-func (s *Service) ListVendors(ctx context.Context, actor *domain.Actor, query, groupID string) ([]domain.Vendor, error) {
+func (s *Records) ListVendors(ctx context.Context, actor *domain.Actor, query, groupID string) ([]domain.Vendor, error) {
 	if err := requireScope(actor, domain.ScopeContextRead); err != nil {
 		return nil, err
 	}
@@ -82,7 +82,7 @@ func (s *Service) ListVendors(ctx context.Context, actor *domain.Actor, query, g
 	return out, nil
 }
 
-func (s *Service) ListVendorLocations(ctx context.Context, actor *domain.Actor, vendorID string) ([]domain.VendorLocation, error) {
+func (s *Records) ListVendorLocations(ctx context.Context, actor *domain.Actor, vendorID string) ([]domain.VendorLocation, error) {
 	if err := requireScope(actor, domain.ScopeContextRead); err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ func (s *Service) ListVendorLocations(ctx context.Context, actor *domain.Actor, 
 	return s.loadVendorLocations(ctx, s.q, vendorID)
 }
 
-func (s *Service) requireVendorVisible(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, vendorID string) error {
+func (s *Records) requireVendorVisible(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, vendorID string) error {
 	vis, err := q.GetVendorVisibility(ctx, vendorID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.NotFoundError("vendor not found")
@@ -109,7 +109,7 @@ func (s *Service) requireVendorVisible(ctx context.Context, q *sqlc.Queries, act
 	return nil
 }
 
-func (s *Service) loadVendorLocations(ctx context.Context, q *sqlc.Queries, vendorID string) ([]domain.VendorLocation, error) {
+func (s *Records) loadVendorLocations(ctx context.Context, q *sqlc.Queries, vendorID string) ([]domain.VendorLocation, error) {
 	rows, err := q.ListVendorLocations(ctx, vendorID)
 	if err != nil {
 		return nil, err
@@ -131,7 +131,7 @@ func (s *Service) loadVendorLocations(ctx context.Context, q *sqlc.Queries, vend
 	return out, nil
 }
 
-func (s *Service) CreateVendor(ctx context.Context, actor *domain.Actor, in CreateVendorInput) (*domain.Vendor, error) {
+func (s *Records) CreateVendor(ctx context.Context, actor *domain.Actor, in CreateVendorInput) (*domain.Vendor, error) {
 	if err := requireScope(actor, domain.ScopeVendorsWrite); err != nil {
 		return nil, err
 	}
@@ -181,7 +181,7 @@ func insertVendor(ctx context.Context, q *sqlc.Queries, accountID string, in Cre
 	}, nil
 }
 
-func (s *Service) CreateVendorLocation(ctx context.Context, actor *domain.Actor, vendorID string, in CreateVendorLocationInput) (*domain.VendorLocation, error) {
+func (s *Records) CreateVendorLocation(ctx context.Context, actor *domain.Actor, vendorID string, in CreateVendorLocationInput) (*domain.VendorLocation, error) {
 	if err := requireScope(actor, domain.ScopeVendorsWrite); err != nil {
 		return nil, err
 	}
@@ -230,7 +230,7 @@ func insertVendorLocation(ctx context.Context, q *sqlc.Queries, vendorID string,
 
 // canonicalizeFactsVendorTx normalizes vendor aliases/locations against caller-visible vendors
 // without ever leaking private vendor aliases across accounts.
-func (s *Service) canonicalizeFactsVendorTx(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, scope domain.Scope, facts *domain.RecordFacts) error {
+func (s *Records) canonicalizeFactsVendorTx(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, scope domain.Scope, facts *domain.RecordFacts) error {
 	if facts.VendorID != "" {
 		if err := s.requireVendorVisible(ctx, q, actor, facts.VendorID); err != nil {
 			facts.VendorID = ""

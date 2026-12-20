@@ -12,12 +12,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/docs"
 	"github.com/arran4/records/internal/api"
 	"github.com/arran4/records/internal/db"
 	mcpserver "github.com/arran4/records/internal/mcp"
 	"github.com/arran4/records/internal/scenario"
-	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/skill"
 	"github.com/arran4/records/internal/storage"
 	"github.com/arran4/records/internal/web"
@@ -28,7 +28,7 @@ func loadConfig(dataDirOverride string) AppConfig {
 	return LoadConfig(dataDirOverride, os.Getenv)
 }
 
-func openService(ctx context.Context, cfg AppConfig) (*service.Service, func(), error) {
+func openService(ctx context.Context, cfg AppConfig) (*records.Records, func(), error) {
 	sqlDB, err := db.Open(ctx, cfg.DBPath)
 	if err != nil {
 		return nil, nil, err
@@ -38,7 +38,7 @@ func openService(ctx context.Context, cfg AppConfig) (*service.Service, func(), 
 		_ = sqlDB.Close()
 		return nil, nil, err
 	}
-	svc, err := service.New(ctx, sqlDB, blobs, service.Config{
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{
 		LeaseDuration: time.Duration(cfg.LeaseMinutes) * time.Minute,
 	})
 	if err != nil {
@@ -78,7 +78,7 @@ func Serve(dataDir string, listen string, publicURL string, oauthAllowDCR bool, 
 	}
 	slog.SetDefault(logger)
 
-	validatedPublicURL, err := service.ValidatePublicURL(cfg.PublicURL)
+	validatedPublicURL, err := records.ValidatePublicURL(cfg.PublicURL)
 	if err != nil {
 		return err
 	}
@@ -194,7 +194,7 @@ func Bootstrap(dataDir string, email string, name string, password string) error
 	}
 	defer cleanup()
 
-	acc, err := svc.Bootstrap(ctx, service.BootstrapInput{
+	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{
 		Email:       email,
 		DisplayName: name,
 		Password:    pw,
@@ -231,7 +231,7 @@ func UserCreate(dataDir string, email string, name string, password string, isAd
 	}
 	defer cleanup()
 
-	acc, err := svc.CreateUser(ctx, nil, service.BootstrapInput{
+	acc, err := svc.CreateUser(ctx, nil, records.BootstrapInput{
 		Email:       email,
 		DisplayName: name,
 		Password:    pw,
@@ -280,7 +280,7 @@ func TokenCreate(dataDir string, email string, name string, scopesCSV string, al
 	}
 	defer cleanup()
 
-	raw, tok, err := svc.CreateAgentTokenByEmail(ctx, email, service.CreateAgentTokenInput{
+	raw, tok, err := svc.CreateAgentTokenByEmail(ctx, email, records.CreateAgentTokenInput{
 		Name:               name,
 		Scopes:             splitCSV(scopesCSV),
 		PermissionStories:  splitCSV(storiesCSV),
@@ -568,7 +568,7 @@ func OAuthClientCreate(dataDir string, email string, name string, redirectCSV st
 	if public {
 		authMethod = "none"
 	}
-	client, secret, err := svc.CreateOAuthClientByEmail(ctx, email, service.CreateOAuthClientInput{
+	client, secret, err := svc.CreateOAuthClientByEmail(ctx, email, records.CreateOAuthClientInput{
 		Name:                    name,
 		RedirectURIs:            splitCSV(redirectCSV),
 		TokenEndpointAuthMethod: authMethod,

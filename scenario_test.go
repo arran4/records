@@ -1,4 +1,4 @@
-package service_test
+package records_test
 
 import (
 	"bytes"
@@ -10,16 +10,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/db"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
 	"golang.org/x/tools/txtar"
 )
 
 func loadTxtar(t *testing.T, name string) map[string][]byte {
 	t.Helper()
-	ar, err := txtar.ParseFile(filepath.Join("..", "..", "testdata", "scenarios", name))
+	ar, err := txtar.ParseFile(filepath.Join("testdata", "scenarios", name))
 	if err != nil {
 		t.Fatalf("parse txtar %s: %v", name, err)
 	}
@@ -31,7 +31,7 @@ func loadTxtar(t *testing.T, name string) map[string][]byte {
 	return out
 }
 
-func newTestService(t *testing.T) *service.Service {
+func newTestService(t *testing.T) *records.Records {
 	t.Helper()
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -45,7 +45,7 @@ func newTestService(t *testing.T) *service.Service {
 	if err != nil {
 		t.Fatalf("open blobs: %v", err)
 	}
-	svc, err := service.New(ctx, sqlDB, blobs, service.Config{LeaseDuration: 2 * time.Minute})
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{LeaseDuration: 2 * time.Minute})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
@@ -88,19 +88,19 @@ func TestScenario01_CaptureIsolationAndGroupNaming(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	aliceAcc, err := svc.Bootstrap(ctx, service.BootstrapInput{Email: spec.AliceEmail, DisplayName: spec.AliceName, Password: "password123"})
+	aliceAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{Email: spec.AliceEmail, DisplayName: spec.AliceName, Password: "password123"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	alexAcc, err := svc.CreateUser(ctx, nil, service.BootstrapInput{Email: spec.AlexEmail, DisplayName: spec.AlexName, Password: "password123"}, false)
+	alexAcc, err := svc.CreateUser(ctx, nil, records.BootstrapInput{Email: spec.AlexEmail, DisplayName: spec.AlexName, Password: "password123"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	alanaAcc, err := svc.CreateUser(ctx, nil, service.BootstrapInput{Email: spec.AlanaEmail, DisplayName: spec.AlanaName, Password: "password123"}, false)
+	alanaAcc, err := svc.CreateUser(ctx, nil, records.BootstrapInput{Email: spec.AlanaEmail, DisplayName: spec.AlanaName, Password: "password123"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	eveAcc, err := svc.CreateUser(ctx, nil, service.BootstrapInput{Email: spec.OutsiderEmail, DisplayName: spec.OutsiderName, Password: "password123"}, false)
+	eveAcc, err := svc.CreateUser(ctx, nil, records.BootstrapInput{Email: spec.OutsiderEmail, DisplayName: spec.OutsiderName, Password: "password123"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,13 +110,13 @@ func TestScenario01_CaptureIsolationAndGroupNaming(t *testing.T) {
 	eve := humanActor(eveAcc)
 
 	// Private vendor alias & note for Alice.
-	if _, err := svc.CreateVendor(ctx, alice, service.CreateVendorInput{
+	if _, err := svc.CreateVendor(ctx, alice, records.CreateVendorInput{
 		CanonicalName: spec.PrivateVendorName,
 		Aliases:       []string{spec.PrivateVendorAlias},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.UpsertNote(ctx, alice, service.UpsertNoteInput{
+	if _, err := svc.UpsertNote(ctx, alice, records.UpsertNoteInput{
 		Title: "Private note",
 		Body:  string(files["note_private.txt"]),
 	}); err != nil {
@@ -124,11 +124,11 @@ func TestScenario01_CaptureIsolationAndGroupNaming(t *testing.T) {
 	}
 
 	// Capture private multi-file Uncategorized case for Alice.
-	privCases, err := svc.CaptureCases(ctx, alice, service.CaptureCaseInput{
+	privCases, err := svc.CaptureCases(ctx, alice, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
 		ProcessingMode: domain.ModeNormal,
 		CaptureNote:    "Private pharmacy receipt",
-		Files: []service.CaptureFileInput{
+		Files: []records.CaptureFileInput{
 			{Filename: "receipt_private.txt", Reader: bytes.NewReader(files["receipt_private.txt"])},
 			{Filename: "note_private.txt", Reader: bytes.NewReader(files["note_private.txt"])},
 		},
@@ -142,8 +142,8 @@ func TestScenario01_CaptureIsolationAndGroupNaming(t *testing.T) {
 	}
 
 	// Create unnamed direct group with Alex -> displays "With Alex" for Alice, "With Alice" for Alex!
-	withAlex, err := svc.CreateGroup(ctx, alice, service.CreateGroupInput{
-		Members: []service.GroupMemberInput{{PartyKind: domain.PartyMember, PartyID: alexAcc.ID}},
+	withAlex, err := svc.CreateGroup(ctx, alice, records.CreateGroupInput{
+		Members: []records.GroupMemberInput{{PartyKind: domain.PartyMember, PartyID: alexAcc.ID}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -160,8 +160,8 @@ func TestScenario01_CaptureIsolationAndGroupNaming(t *testing.T) {
 	}
 
 	// Unnamed group with Alex and Alana -> "With Alex and Alana".
-	withAlexAlana, err := svc.CreateGroup(ctx, alice, service.CreateGroupInput{
-		Members: []service.GroupMemberInput{
+	withAlexAlana, err := svc.CreateGroup(ctx, alice, records.CreateGroupInput{
+		Members: []records.GroupMemberInput{
 			{PartyKind: domain.PartyMember, PartyID: alexAcc.ID},
 			{PartyKind: domain.PartyMember, PartyID: alanaAcc.ID},
 		},
@@ -175,15 +175,15 @@ func TestScenario01_CaptureIsolationAndGroupNaming(t *testing.T) {
 
 	// Nested groups: Household (Alice + Alex) -> Dinner (Alice only): Alex must NOT inherit access to Dinner!
 	hhName := "Household"
-	household, err := svc.CreateGroup(ctx, alice, service.CreateGroupInput{
+	household, err := svc.CreateGroup(ctx, alice, records.CreateGroupInput{
 		Name:    &hhName,
-		Members: []service.GroupMemberInput{{PartyKind: domain.PartyMember, PartyID: alexAcc.ID}},
+		Members: []records.GroupMemberInput{{PartyKind: domain.PartyMember, PartyID: alexAcc.ID}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	dinnerName := "Dinner"
-	dinner, err := svc.CreateGroup(ctx, alice, service.CreateGroupInput{
+	dinner, err := svc.CreateGroup(ctx, alice, records.CreateGroupInput{
 		Name:     &dinnerName,
 		ParentID: &household.ID,
 	})
@@ -192,15 +192,15 @@ func TestScenario01_CaptureIsolationAndGroupNaming(t *testing.T) {
 	}
 
 	// Cycle prevention check.
-	if _, err := svc.UpdateGroup(ctx, alice, household.ID, service.UpdateGroupInput{ParentID: &dinner.ID}); !errors.Is(err, domain.ErrValidation) {
+	if _, err := svc.UpdateGroup(ctx, alice, household.ID, records.UpdateGroupInput{ParentID: &dinner.ID}); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("expected cycle prevention error, got %v", err)
 	}
 
 	// Capture into Dinner (Alice only) and into Household (Alice + Alex).
-	dinnerCases, err := svc.CaptureCases(ctx, alice, service.CaptureCaseInput{
+	dinnerCases, err := svc.CaptureCases(ctx, alice, records.CaptureCaseInput{
 		Scope:       domain.Scope{Kind: domain.ScopeGroup, GroupID: dinner.ID},
 		CaptureNote: "Alice private dinner child group",
-		Files:       []service.CaptureFileInput{{Filename: "receipt_shared.txt", Reader: bytes.NewReader(files["receipt_shared.txt"])}},
+		Files:       []records.CaptureFileInput{{Filename: "receipt_shared.txt", Reader: bytes.NewReader(files["receipt_shared.txt"])}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func TestScenario01_CaptureIsolationAndGroupNaming(t *testing.T) {
 	}
 
 	// Eve (outsider) sees zero cases, zero AI tasks, zero Alice private vendor aliases, zero notes.
-	eveCases, err := svc.ListCases(ctx, eve, service.ListCasesFilter{View: "all"})
+	eveCases, err := svc.ListCases(ctx, eve, records.ListCasesFilter{View: "all"})
 	if err != nil || len(eveCases.Items) != 0 {
 		t.Fatalf("expected 0 cases for Eve, got %d (err=%v)", len(eveCases.Items), err)
 	}
@@ -233,13 +233,13 @@ func TestScenario01_CaptureIsolationAndGroupNaming(t *testing.T) {
 	if len(eveCtx.Vendors) != 0 || len(eveCtx.Notes) != 0 {
 		t.Fatalf("expected no leaked private vendors/notes to Eve: %+v", eveCtx)
 	}
-	eveTasks, err := svc.ListAITasks(ctx, eve, service.ListAITasksFilter{View: "all"})
+	eveTasks, err := svc.ListAITasks(ctx, eve, records.ListAITasksFilter{View: "all"})
 	if err != nil || len(eveTasks) != 0 {
 		t.Fatalf("expected 0 AI tasks for Eve, got %d (err=%v)", len(eveTasks), err)
 	}
 
 	// Eve cannot capture into Household.
-	if _, err := svc.CaptureCases(ctx, eve, service.CaptureCaseInput{
+	if _, err := svc.CaptureCases(ctx, eve, records.CaptureCaseInput{
 		Scope: domain.Scope{Kind: domain.ScopeGroup, GroupID: household.ID},
 	}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound when Eve captures into Household, got %v", err)
@@ -251,12 +251,12 @@ func TestScenario02_AIQueueRedoAndStaleConflict(t *testing.T) {
 	files := loadTxtar(t, "02_ai_queue_and_redo.txtar")
 	svc := newTestService(t)
 
-	acc, err := svc.Bootstrap(ctx, service.BootstrapInput{Email: "user@example.test", DisplayName: "Owner", Password: "password123"})
+	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{Email: "user@example.test", DisplayName: "Owner", Password: "password123"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	human := humanActor(acc)
-	rawTok, _, err := svc.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{Name: "test-agent"})
+	rawTok, _, err := svc.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{Name: "test-agent"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,10 +266,10 @@ func TestScenario02_AIQueueRedoAndStaleConflict(t *testing.T) {
 	}
 
 	// 1. human_only case must NEVER appear in AI tasks or accept proposals.
-	hoList, err := svc.CaptureCases(ctx, human, service.CaptureCaseInput{
+	hoList, err := svc.CaptureCases(ctx, human, records.CaptureCaseInput{
 		ProcessingMode: domain.ModeHumanOnly,
 		CaptureNote:    "Sensitive tax document",
-		Files:          []service.CaptureFileInput{{Filename: "invoice.pdf", Reader: bytes.NewReader(files["invoice.pdf"])}},
+		Files:          []records.CaptureFileInput{{Filename: "invoice.pdf", Reader: bytes.NewReader(files["invoice.pdf"])}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -277,17 +277,17 @@ func TestScenario02_AIQueueRedoAndStaleConflict(t *testing.T) {
 	hoCase := hoList[0]
 
 	// 2. human_first case is hidden from AI until human explicitly releases it via QueueAI.
-	hfList, err := svc.CaptureCases(ctx, human, service.CaptureCaseInput{
+	hfList, err := svc.CaptureCases(ctx, human, records.CaptureCaseInput{
 		ProcessingMode: domain.ModeHumanFirst,
 		CaptureNote:    "Hold until triaged",
-		Files:          []service.CaptureFileInput{{Filename: "invoice.pdf", Reader: bytes.NewReader(files["invoice.pdf"])}},
+		Files:          []records.CaptureFileInput{{Filename: "invoice.pdf", Reader: bytes.NewReader(files["invoice.pdf"])}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	hfCase := hfList[0]
 
-	tasks, err := svc.ListAITasks(ctx, agent, service.ListAITasksFilter{View: "all"})
+	tasks, err := svc.ListAITasks(ctx, agent, records.ListAITasksFilter{View: "all"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func TestScenario02_AIQueueRedoAndStaleConflict(t *testing.T) {
 	}
 
 	// Direct proposal against human_only or unreleased human_first must conceal existence (ErrNotFound).
-	var prop1 service.SubmitProposalInput
+	var prop1 records.SubmitProposalInput
 	if err := json.Unmarshal(files["proposal_v1.json"], &prop1); err != nil {
 		t.Fatal(err)
 	}
@@ -310,19 +310,19 @@ func TestScenario02_AIQueueRedoAndStaleConflict(t *testing.T) {
 	}
 
 	// Release human_first to AI -> now appears in AI queue!
-	hfReleased, err := svc.QueueAI(ctx, human, hfCase.ID, service.RevisionActionInput{
+	hfReleased, err := svc.QueueAI(ctx, human, hfCase.ID, records.RevisionActionInput{
 		BaseRevisionID: hfCase.RevisionID,
 		Comment:        "Please extract invoice lines",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tasks, err = svc.ListAITasks(ctx, agent, service.ListAITasksFilter{View: "all"})
+	tasks, err = svc.ListAITasks(ctx, agent, records.ListAITasksFilter{View: "all"})
 	if err != nil || len(tasks) != 1 {
 		t.Fatalf("expected 1 AI task after release, got %d (err=%v)", len(tasks), err)
 	}
 
-	claimed, err := svc.ClaimAITask(ctx, agent, tasks[0].Task.ID, service.ClaimAITaskInput{BaseRevisionID: hfReleased.RevisionID})
+	claimed, err := svc.ClaimAITask(ctx, agent, tasks[0].Task.ID, records.ClaimAITaskInput{BaseRevisionID: hfReleased.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestScenario02_AIQueueRedoAndStaleConflict(t *testing.T) {
 	// Human edits branch note & requests AI redo with comment.
 	editedFacts := afterProp1.Facts
 	editedFacts.VendorLocationName = "Chadstone Homemaker"
-	afterRedoReq, err := svc.QueueAI(ctx, human, hfCase.ID, service.RevisionActionInput{
+	afterRedoReq, err := svc.QueueAI(ctx, human, hfCase.ID, records.RevisionActionInput{
 		BaseRevisionID: afterProp1.RevisionID,
 		Comment:        "Fix reference to INV-1001-CORRECTED and add Office label, keep my branch edit",
 		Facts:          &editedFacts,
@@ -354,7 +354,7 @@ func TestScenario02_AIQueueRedoAndStaleConflict(t *testing.T) {
 	}
 
 	// Agent attempting to submit using stale revision ID must receive 409 ErrConflict!
-	var prop2 service.SubmitProposalInput
+	var prop2 records.SubmitProposalInput
 	if err := json.Unmarshal(files["proposal_v2.json"], &prop2); err != nil {
 		t.Fatal(err)
 	}
@@ -364,11 +364,11 @@ func TestScenario02_AIQueueRedoAndStaleConflict(t *testing.T) {
 	}
 
 	// Agent claims redo task, sees human's comment and latest edits, and resubmits preserving branch edit!
-	redoTasks, err := svc.ListAITasks(ctx, agent, service.ListAITasksFilter{View: "all"})
+	redoTasks, err := svc.ListAITasks(ctx, agent, records.ListAITasksFilter{View: "all"})
 	if err != nil || len(redoTasks) != 1 {
 		t.Fatalf("expected 1 redo task, got %d", len(redoTasks))
 	}
-	redoClaimed, err := svc.ClaimAITask(ctx, agent, redoTasks[0].Task.ID, service.ClaimAITaskInput{})
+	redoClaimed, err := svc.ClaimAITask(ctx, agent, redoTasks[0].Task.ID, records.ClaimAITaskInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +394,7 @@ func TestScenario02_AIQueueRedoAndStaleConflict(t *testing.T) {
 	}
 
 	// Human approves.
-	approved, err := svc.ApproveRevision(ctx, human, afterProp2.ID, service.ApproveInput{BaseRevisionID: afterProp2.RevisionID})
+	approved, err := svc.ApproveRevision(ctx, human, afterProp2.ID, records.ApproveInput{BaseRevisionID: afterProp2.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +415,7 @@ func TestScenario02_AIQueueRedoAndStaleConflict(t *testing.T) {
 		t.Fatalf("expected approved_revision_id unchanged while pending enhancement exists")
 	}
 
-	reverted, err := svc.ArchiveOrReject(ctx, human, enhanced.ID, service.ArchiveOrRejectInput{
+	reverted, err := svc.ArchiveOrReject(ctx, human, enhanced.ID, records.ArchiveOrRejectInput{
 		BaseRevisionID: enhanced.RevisionID,
 		Action:         "reject_proposal",
 		Comment:        "Keep original approved reference",
@@ -433,14 +433,14 @@ func TestScenario03_UnsplitAssetPromotionExactOnce(t *testing.T) {
 	files := loadTxtar(t, "03_unsplit_asset_promotion.txtar")
 	svc := newTestService(t)
 
-	acc, err := svc.Bootstrap(ctx, service.BootstrapInput{Email: "owner@example.test", DisplayName: "Sam", Password: "password123"})
+	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{Email: "owner@example.test", DisplayName: "Sam", Password: "password123"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	human := humanActor(acc)
 
 	// Contact "Jamie" is the legal owner of the drill even though filed in Sam's Personal group!
-	jamie, err := svc.CreateContact(ctx, human, service.CreateContactInput{DisplayName: "Jamie"})
+	jamie, err := svc.CreateContact(ctx, human, records.CreateContactInput{DisplayName: "Jamie"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -468,11 +468,11 @@ func TestScenario03_UnsplitAssetPromotionExactOnce(t *testing.T) {
 		},
 	}
 
-	captured, err := svc.CaptureCases(ctx, human, service.CaptureCaseInput{
+	captured, err := svc.CaptureCases(ctx, human, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: personal.ID},
 		ProcessingMode: domain.ModeHumanOnly,
 		CaptureNote:    "Bunnings drill receipt + warranty email",
-		Files: []service.CaptureFileInput{
+		Files: []records.CaptureFileInput{
 			{Filename: "bunnings_receipt.pdf", Reader: bytes.NewReader(files["bunnings_receipt.pdf"])},
 			{Filename: "warranty_email.eml", Reader: bytes.NewReader(files["warranty_email.eml"])},
 		},
@@ -483,7 +483,7 @@ func TestScenario03_UnsplitAssetPromotionExactOnce(t *testing.T) {
 	}
 	c := captured[0]
 
-	approved, err := svc.ApproveRevision(ctx, human, c.ID, service.ApproveInput{BaseRevisionID: c.RevisionID})
+	approved, err := svc.ApproveRevision(ctx, human, c.ID, records.ApproveInput{BaseRevisionID: c.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,7 +501,7 @@ func TestScenario03_UnsplitAssetPromotionExactOnce(t *testing.T) {
 	// Post-approval correction revision must NOT create a duplicate asset for drill-line-1!
 	corrFacts := approved.Facts
 	corrFacts.Reference = "INV-8827-R1"
-	draft, err := svc.SaveDraft(ctx, human, approved.ID, service.RevisionActionInput{
+	draft, err := svc.SaveDraft(ctx, human, approved.ID, records.RevisionActionInput{
 		BaseRevisionID: approved.RevisionID,
 		Comment:        "Fix reference suffix",
 		Facts:          &corrFacts,
@@ -509,7 +509,7 @@ func TestScenario03_UnsplitAssetPromotionExactOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reapproved, err := svc.ApproveRevision(ctx, human, draft.ID, service.ApproveInput{BaseRevisionID: draft.RevisionID})
+	reapproved, err := svc.ApproveRevision(ctx, human, draft.ID, records.ApproveInput{BaseRevisionID: draft.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +518,7 @@ func TestScenario03_UnsplitAssetPromotionExactOnce(t *testing.T) {
 	}
 
 	// Search inventory by branch/vendor/owner.
-	found, err := svc.ListAssets(ctx, human, service.ListAssetsFilter{View: "group", GroupID: personal.ID, Query: "Ringwood"})
+	found, err := svc.ListAssets(ctx, human, records.ListAssetsFilter{View: "group", GroupID: personal.ID, Query: "Ringwood"})
 	if err != nil || len(found) != 1 {
 		t.Fatalf("expected 1 asset in Ringwood search, got %d (err=%v)", len(found), err)
 	}
@@ -529,18 +529,18 @@ func TestScenario04_SplitLedgerRepaymentAndOverride(t *testing.T) {
 	files := loadTxtar(t, "04_split_ledger_repayment_override.txtar")
 	svc := newTestService(t)
 
-	youAcc, err := svc.Bootstrap(ctx, service.BootstrapInput{Email: "you@example.test", DisplayName: "You", Password: "password123"})
+	youAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{Email: "you@example.test", DisplayName: "You", Password: "password123"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	alexAcc, err := svc.CreateUser(ctx, nil, service.BootstrapInput{Email: "alex@example.test", DisplayName: "Alex", Password: "password123"}, false)
+	alexAcc, err := svc.CreateUser(ctx, nil, records.BootstrapInput{Email: "alex@example.test", DisplayName: "Alex", Password: "password123"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	you := humanActor(youAcc)
 
 	// Canonical vendor alias Woolies -> Woolworths.
-	_, err = svc.CreateVendor(ctx, you, service.CreateVendorInput{
+	_, err = svc.CreateVendor(ctx, you, records.CreateVendorInput{
 		CanonicalName: "Woolworths",
 		Aliases:       []string{"Woolies"},
 	})
@@ -549,9 +549,9 @@ func TestScenario04_SplitLedgerRepaymentAndOverride(t *testing.T) {
 	}
 
 	hhName := "Household"
-	group, err := svc.CreateGroup(ctx, you, service.CreateGroupInput{
+	group, err := svc.CreateGroup(ctx, you, records.CreateGroupInput{
 		Name:    &hhName,
-		Members: []service.GroupMemberInput{{PartyKind: domain.PartyMember, PartyID: alexAcc.ID}},
+		Members: []records.GroupMemberInput{{PartyKind: domain.PartyMember, PartyID: alexAcc.ID}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -589,10 +589,10 @@ func TestScenario04_SplitLedgerRepaymentAndOverride(t *testing.T) {
 		{Participant: alexRef, Method: "amount", Value: "0"},
 	}
 
-	captured, err := svc.CaptureCases(ctx, you, service.CaptureCaseInput{
+	captured, err := svc.CaptureCases(ctx, you, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: group.ID},
 		ProcessingMode: domain.ModeHumanOnly,
-		Files: []service.CaptureFileInput{
+		Files: []records.CaptureFileInput{
 			{Filename: "receipt.jpg", Reader: bytes.NewReader(files["receipt.jpg"])},
 			{Filename: "order_confirmation.pdf", Reader: bytes.NewReader(files["order_confirmation.pdf"])},
 		},
@@ -606,7 +606,7 @@ func TestScenario04_SplitLedgerRepaymentAndOverride(t *testing.T) {
 		t.Fatalf("expected vendor canonicalized from Woolies -> Woolworths, got %q", c.Facts.VendorName)
 	}
 
-	approved, err := svc.ApproveRevision(ctx, you, c.ID, service.ApproveInput{BaseRevisionID: c.RevisionID})
+	approved, err := svc.ApproveRevision(ctx, you, c.ID, records.ApproveInput{BaseRevisionID: c.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -621,7 +621,7 @@ func TestScenario04_SplitLedgerRepaymentAndOverride(t *testing.T) {
 	}
 
 	// Separate repayment of 6.70 -> net 0 while original contributions remain unchanged.
-	if _, err := svc.RecordRepayment(ctx, you, group.ID, service.RecordRepaymentInput{
+	if _, err := svc.RecordRepayment(ctx, you, group.ID, records.RecordRepaymentInput{
 		From:         alexRef,
 		To:           youRef,
 		Currency:     "AUD",
@@ -674,7 +674,7 @@ func TestScenario04_SplitLedgerRepaymentAndOverride(t *testing.T) {
 			{Payer: youRef, AmountMinor: ptrInt64(5000), Provenance: "explicit"},
 		},
 	}
-	badCaptured, err := svc.CaptureCases(ctx, you, service.CaptureCaseInput{
+	badCaptured, err := svc.CaptureCases(ctx, you, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: group.ID},
 		ProcessingMode: domain.ModeHumanOnly,
 		Facts:          &badFacts,
@@ -685,11 +685,11 @@ func TestScenario04_SplitLedgerRepaymentAndOverride(t *testing.T) {
 	badCase := badCaptured[0]
 
 	// Normal approval MUST fail.
-	if _, err := svc.ApproveRevision(ctx, you, badCase.ID, service.ApproveInput{BaseRevisionID: badCase.RevisionID}); !errors.Is(err, domain.ErrValidation) {
+	if _, err := svc.ApproveRevision(ctx, you, badCase.ID, records.ApproveInput{BaseRevisionID: badCase.RevisionID}); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("expected ErrValidation on discrepant normal approval, got %v", err)
 	}
 	// Explicit human override with reason succeeds, records audit event, and excludes unresolved split from balance!
-	overridden, err := svc.ApproveRevision(ctx, you, badCase.ID, service.ApproveInput{
+	overridden, err := svc.ApproveRevision(ctx, you, badCase.ID, records.ApproveInput{
 		BaseRevisionID:        badCase.RevisionID,
 		OverrideDiscrepancies: true,
 		Reason:                "Waiting on Alex receipt confirmation for remaining 50.00",
@@ -717,7 +717,7 @@ func TestScenario04_SplitLedgerRepaymentAndOverride(t *testing.T) {
 	// Post-approval correction fixes funding to 5000 + 5000 -> resolves discrepancy and updates balance cleanly!
 	fixedFacts := overridden.Facts
 	fixedFacts.Funding = append(fixedFacts.Funding, domain.Contribution{Payer: alexRef, AmountMinor: ptrInt64(5000), Provenance: "explicit"})
-	fixedDraft, err := svc.SaveDraft(ctx, you, overridden.ID, service.RevisionActionInput{
+	fixedDraft, err := svc.SaveDraft(ctx, you, overridden.ID, records.RevisionActionInput{
 		BaseRevisionID: overridden.RevisionID,
 		Comment:        "Confirmed Alex paid remaining 50.00",
 		Facts:          &fixedFacts,
@@ -725,7 +725,7 @@ func TestScenario04_SplitLedgerRepaymentAndOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolvedCase, err := svc.ApproveRevision(ctx, you, fixedDraft.ID, service.ApproveInput{BaseRevisionID: fixedDraft.RevisionID})
+	resolvedCase, err := svc.ApproveRevision(ctx, you, fixedDraft.ID, records.ApproveInput{BaseRevisionID: fixedDraft.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -752,14 +752,14 @@ func TestSaveDraftAndNextPreservesInitialAIWork(t *testing.T) {
 	files := loadTxtar(t, "02_ai_queue_and_redo.txtar")
 	svc := newTestService(t)
 
-	acc, err := svc.Bootstrap(ctx, service.BootstrapInput{
+	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{
 		Email: "review@example.test", DisplayName: "Owner", Password: "password123",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	human := humanActor(acc)
-	raw, _, err := svc.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{Name: "test-agent"})
+	raw, _, err := svc.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{Name: "test-agent"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -767,9 +767,9 @@ func TestSaveDraftAndNextPreservesInitialAIWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cases, err := svc.CaptureCases(ctx, human, service.CaptureCaseInput{
+	cases, err := svc.CaptureCases(ctx, human, records.CaptureCaseInput{
 		ProcessingMode: domain.ModeNormal,
-		Files: []service.CaptureFileInput{
+		Files: []records.CaptureFileInput{
 			{Filename: "invoice.pdf", Reader: bytes.NewReader(files["invoice.pdf"])},
 		},
 	})
@@ -782,7 +782,7 @@ func TestSaveDraftAndNextPreservesInitialAIWork(t *testing.T) {
 	}
 	taskID := c.PendingAITask.ID
 
-	unchanged, err := svc.QueueAI(ctx, human, c.ID, service.RevisionActionInput{BaseRevisionID: c.RevisionID})
+	unchanged, err := svc.QueueAI(ctx, human, c.ID, records.RevisionActionInput{BaseRevisionID: c.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -790,11 +790,11 @@ func TestSaveDraftAndNextPreservesInitialAIWork(t *testing.T) {
 		t.Fatal("unchanged draft unexpectedly replaced the initial revision or task")
 	}
 
-	claimed, err := svc.ClaimAITask(ctx, agent, taskID, service.ClaimAITaskInput{BaseRevisionID: c.RevisionID})
+	claimed, err := svc.ClaimAITask(ctx, agent, taskID, records.ClaimAITaskInput{BaseRevisionID: c.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	stillLeased, err := svc.QueueAI(ctx, human, c.ID, service.RevisionActionInput{BaseRevisionID: c.RevisionID})
+	stillLeased, err := svc.QueueAI(ctx, human, c.ID, records.RevisionActionInput{BaseRevisionID: c.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -805,7 +805,7 @@ func TestSaveDraftAndNextPreservesInitialAIWork(t *testing.T) {
 
 	facts := stillLeased.Facts
 	facts.Reference = "Human-supplied invoice reference"
-	edited, err := svc.QueueAI(ctx, human, c.ID, service.RevisionActionInput{
+	edited, err := svc.QueueAI(ctx, human, c.ID, records.RevisionActionInput{
 		BaseRevisionID: stillLeased.RevisionID,
 		Facts:          &facts,
 		Comment:        "Please confirm the reference",
@@ -821,14 +821,14 @@ func TestSaveDraftAndNextPreservesInitialAIWork(t *testing.T) {
 		edited.PendingAITask.Kind != "triage" || edited.PendingAITask.State != "queued" {
 		t.Fatalf("expected a fresh initial task against edited revision, got %+v", edited.PendingAITask)
 	}
-	tasks, err := svc.ListAITasks(ctx, agent, service.ListAITasksFilter{View: "all"})
+	tasks, err := svc.ListAITasks(ctx, agent, records.ListAITasksFilter{View: "all"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(tasks) != 1 || tasks[0].Task.ID != edited.PendingAITask.ID {
 		t.Fatalf("expected exactly one eligible task for edited draft, got %+v", tasks)
 	}
-	if _, err := svc.ClaimAITask(ctx, agent, edited.PendingAITask.ID, service.ClaimAITaskInput{BaseRevisionID: edited.RevisionID}); err != nil {
+	if _, err := svc.ClaimAITask(ctx, agent, edited.PendingAITask.ID, records.ClaimAITaskInput{BaseRevisionID: edited.RevisionID}); err != nil {
 		t.Fatalf("task for the edited draft is not claimable: %v", err)
 	}
 }

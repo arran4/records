@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/db"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
 	"github.com/arran4/records/testdata"
 	"golang.org/x/tools/txtar"
@@ -44,7 +44,7 @@ type LoadedScenario struct {
 	TempDir            string
 	DB                 *sql.DB
 	Blobs              *storage.Store
-	Service            *service.Service
+	Service            *records.Records
 	Users              map[string]UserCredential
 	Tokens             map[string]IssuedToken
 	Contacts           map[string]*domain.Contact
@@ -151,7 +151,7 @@ func ApplyInto(ctx context.Context, ar *txtar.Archive, targetDir string) (*Loade
 	if err != nil {
 		return nil, fmt.Errorf("open disposable blobs: %w", err)
 	}
-	svc, err := service.New(ctx, sqlDB, blobs, service.Config{
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{
 		LeaseDuration: 10 * time.Minute,
 	})
 	if err != nil {
@@ -267,13 +267,13 @@ func (l *LoadedScenario) seed(ctx context.Context) error {
 		var acc *domain.Account
 		var err error
 		if i == 0 {
-			acc, err = l.Service.Bootstrap(ctx, service.BootstrapInput{
+			acc, err = l.Service.Bootstrap(ctx, records.BootstrapInput{
 				Email:       u.Email,
 				DisplayName: u.DisplayName,
 				Password:    u.Password,
 			})
 		} else {
-			acc, err = l.Service.CreateUser(ctx, nil, service.BootstrapInput{
+			acc, err = l.Service.CreateUser(ctx, nil, records.BootstrapInput{
 				Email:       u.Email,
 				DisplayName: u.DisplayName,
 				Password:    u.Password,
@@ -310,7 +310,7 @@ func (l *LoadedScenario) seed(ctx context.Context) error {
 			}
 			linkedID = u.Account.ID
 		}
-		created, err := l.Service.CreateContact(ctx, actor, service.CreateContactInput{
+		created, err := l.Service.CreateContact(ctx, actor, records.CreateContactInput{
 			DisplayName:     ct.DisplayName,
 			Email:           ct.Email,
 			Notes:           ct.Notes,
@@ -336,7 +336,7 @@ func (l *LoadedScenario) seed(ctx context.Context) error {
 			}
 			parentID = &pid
 		}
-		var members []service.GroupMemberInput
+		var members []records.GroupMemberInput
 		for _, m := range g.Members {
 			var pid string
 			if m.PartyKind == domain.PartyMember {
@@ -352,14 +352,14 @@ func (l *LoadedScenario) seed(ctx context.Context) error {
 				}
 				pid = c.ID
 			}
-			members = append(members, service.GroupMemberInput{
+			members = append(members, records.GroupMemberInput{
 				PartyKind:   m.PartyKind,
 				PartyID:     pid,
 				DisplayName: m.DisplayName,
 				Role:        m.Role,
 			})
 		}
-		created, err := l.Service.CreateGroup(ctx, actor, service.CreateGroupInput{
+		created, err := l.Service.CreateGroup(ctx, actor, records.CreateGroupInput{
 			Name:            g.Name,
 			ParentID:        parentID,
 			DefaultCurrency: g.DefaultCurrency,
@@ -385,7 +385,7 @@ func (l *LoadedScenario) seed(ctx context.Context) error {
 			}
 			allowedGroups = append(allowedGroups, gid)
 		}
-		raw, tok, err := l.Service.CreateAgentToken(ctx, actor, service.CreateAgentTokenInput{
+		raw, tok, err := l.Service.CreateAgentToken(ctx, actor, records.CreateAgentTokenInput{
 			Name:               tk.Name,
 			Scopes:             tk.Scopes,
 			AllowedGroupIDs:    allowedGroups,
@@ -422,7 +422,7 @@ func (l *LoadedScenario) seed(ctx context.Context) error {
 			}
 			gid = &id
 		}
-		created, err := l.Service.CreateVendor(ctx, actor, service.CreateVendorInput{
+		created, err := l.Service.CreateVendor(ctx, actor, records.CreateVendorInput{
 			CanonicalName: v.CanonicalName,
 			Aliases:       v.Aliases,
 			GroupID:       gid,
@@ -432,7 +432,7 @@ func (l *LoadedScenario) seed(ctx context.Context) error {
 		}
 		l.Vendors[v.Ref] = created
 		for _, loc := range v.Locations {
-			cl, err := l.Service.CreateVendorLocation(ctx, actor, created.ID, service.CreateVendorLocationInput{
+			cl, err := l.Service.CreateVendorLocation(ctx, actor, created.ID, records.CreateVendorLocationInput{
 				DisplayName: loc.DisplayName,
 				Address:     loc.Address,
 				Locality:    loc.Locality,
@@ -462,7 +462,7 @@ func (l *LoadedScenario) seed(ctx context.Context) error {
 			}
 			gid = &id
 		}
-		if _, err := l.Service.UpsertNote(ctx, actor, service.UpsertNoteInput{
+		if _, err := l.Service.UpsertNote(ctx, actor, records.UpsertNoteInput{
 			GroupID: gid,
 			Title:   n.Title,
 			Body:    n.Body,
@@ -483,7 +483,7 @@ func (l *LoadedScenario) seed(ctx context.Context) error {
 			}
 			gid = &id
 		}
-		if _, err := l.Service.UpsertRule(ctx, actor, service.UpsertRuleInput{
+		if _, err := l.Service.UpsertRule(ctx, actor, records.UpsertRuleInput{
 			GroupID: gid,
 			Title:   r.Title,
 			Body:    r.Body,
@@ -511,7 +511,7 @@ func (l *LoadedScenario) seed(ctx context.Context) error {
 			scope.GroupID = gid
 		}
 
-		var fileInputs []service.CaptureFileInput
+		var fileInputs []records.CaptureFileInput
 		for _, f := range cs.Files {
 			raw, ok := l.files[f.ArchiveName]
 			if !ok {
@@ -533,7 +533,7 @@ func (l *LoadedScenario) seed(ctx context.Context) error {
 			if role == "" {
 				role = storage.RoleOriginal
 			}
-			fileInputs = append(fileInputs, service.CaptureFileInput{
+			fileInputs = append(fileInputs, records.CaptureFileInput{
 				Filename:     fn,
 				DeclaredMime: f.MimeType,
 				Reader:       bytes.NewReader(payload),
@@ -551,7 +551,7 @@ func (l *LoadedScenario) seed(ctx context.Context) error {
 			factsPtr = &f
 		}
 
-		createdList, err := l.Service.CaptureCases(ctx, actor, service.CaptureCaseInput{
+		createdList, err := l.Service.CaptureCases(ctx, actor, records.CaptureCaseInput{
 			Scope:          scope,
 			ProcessingMode: cs.ProcessingMode,
 			CaptureNote:    cs.CaptureNote,
@@ -602,7 +602,7 @@ func (l *LoadedScenario) runAction(ctx context.Context, act ActionSpec) error {
 			}
 			factsPtr = &f
 		}
-		updated, err := l.Service.QueueAI(ctx, actor, c.ID, service.RevisionActionInput{
+		updated, err := l.Service.QueueAI(ctx, actor, c.ID, records.RevisionActionInput{
 			BaseRevisionID: c.RevisionID,
 			Comment:        act.Comment,
 			Facts:          factsPtr,
@@ -613,7 +613,7 @@ func (l *LoadedScenario) runAction(ctx context.Context, act ActionSpec) error {
 		l.Cases[act.CaseRef] = updated
 		return nil
 	case "needs_information":
-		updated, err := l.Service.NeedsInformation(ctx, actor, c.ID, service.RevisionActionInput{
+		updated, err := l.Service.NeedsInformation(ctx, actor, c.ID, records.RevisionActionInput{
 			BaseRevisionID: c.RevisionID,
 			Comment:        act.Comment,
 		})
@@ -641,7 +641,7 @@ func (l *LoadedScenario) runAction(ctx context.Context, act ActionSpec) error {
 		}
 		var leaseID string
 		if c.PendingAITask != nil {
-			claimed, err := l.Service.ClaimAITask(ctx, actor, c.PendingAITask.ID, service.ClaimAITaskInput{
+			claimed, err := l.Service.ClaimAITask(ctx, actor, c.PendingAITask.ID, records.ClaimAITaskInput{
 				BaseRevisionID: c.RevisionID,
 			})
 			if err != nil {
@@ -649,7 +649,7 @@ func (l *LoadedScenario) runAction(ctx context.Context, act ActionSpec) error {
 			}
 			leaseID = claimed.Task.LeaseID
 		}
-		updated, err := l.Service.SubmitProposal(ctx, actor, c.ID, service.SubmitProposalInput{
+		updated, err := l.Service.SubmitProposal(ctx, actor, c.ID, records.SubmitProposalInput{
 			BaseRevisionID: c.RevisionID,
 			LeaseID:        leaseID,
 			SuggestedScope: sugScope,
@@ -664,7 +664,7 @@ func (l *LoadedScenario) runAction(ctx context.Context, act ActionSpec) error {
 		l.Cases[act.CaseRef] = updated
 		return nil
 	case "approve":
-		updated, err := l.Service.ApproveRevision(ctx, actor, c.ID, service.ApproveInput{
+		updated, err := l.Service.ApproveRevision(ctx, actor, c.ID, records.ApproveInput{
 			BaseRevisionID:        c.RevisionID,
 			OverrideDiscrepancies: act.OverrideDiscrepancies,
 			SkipAI:                act.SkipAI,
@@ -691,7 +691,7 @@ func (l *LoadedScenario) runAction(ctx context.Context, act ActionSpec) error {
 		if act.CaseRef != "" {
 			linkedID = c.ID
 		}
-		_, err = l.Service.RecordRepayment(ctx, actor, gid, service.RecordRepaymentInput{
+		_, err = l.Service.RecordRepayment(ctx, actor, gid, records.RecordRepaymentInput{
 			From:         fromRef,
 			To:           toRef,
 			Currency:     act.Currency,
@@ -756,7 +756,7 @@ func (l *LoadedScenario) Verify(ctx context.Context) error {
 					return fmt.Errorf("assertion %d: %w", i+1, err)
 				}
 			}
-			assets, err := l.Service.ListAssets(ctx, actor, service.ListAssetsFilter{View: view, GroupID: gid})
+			assets, err := l.Service.ListAssets(ctx, actor, records.ListAssetsFilter{View: view, GroupID: gid})
 			if err != nil {
 				return fmt.Errorf("assertion %d ListAssets: %w", i+1, err)
 			}
@@ -801,7 +801,7 @@ func (l *LoadedScenario) Verify(ctx context.Context) error {
 			if _, err := l.Service.GetCase(ctx, actor, c.ID); !errors.Is(err, domain.ErrNotFound) {
 				return fmt.Errorf("assertion %d expected ErrNotFound for %s reading %s, got %v", i+1, a.ActorRef, a.CaseRef, err)
 			}
-			list, err := l.Service.ListCases(ctx, actor, service.ListCasesFilter{View: "all"})
+			list, err := l.Service.ListCases(ctx, actor, records.ListCasesFilter{View: "all"})
 			if err != nil {
 				return fmt.Errorf("assertion %d ListCases: %w", i+1, err)
 			}

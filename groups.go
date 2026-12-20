@@ -1,4 +1,4 @@
-package service
+package records
 
 import (
 	"context"
@@ -20,7 +20,7 @@ type CreateContactInput struct {
 	LinkedAccountID string `json:"linked_account_id,omitempty"`
 }
 
-func (s *Service) ListContacts(ctx context.Context, actor *domain.Actor) ([]domain.Contact, error) {
+func (s *Records) ListContacts(ctx context.Context, actor *domain.Actor) ([]domain.Contact, error) {
 	if err := requireScope(actor, domain.ScopeContextRead); err != nil {
 		return nil, err
 	}
@@ -44,7 +44,7 @@ func (s *Service) ListContacts(ctx context.Context, actor *domain.Actor) ([]doma
 	return out, nil
 }
 
-func (s *Service) CreateContact(ctx context.Context, actor *domain.Actor, in CreateContactInput) (*domain.Contact, error) {
+func (s *Records) CreateContact(ctx context.Context, actor *domain.Actor, in CreateContactInput) (*domain.Contact, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
@@ -105,7 +105,7 @@ type CreateGroupInput struct {
 	Members         []GroupMemberInput `json:"members,omitempty"`
 }
 
-func (s *Service) ListGroups(ctx context.Context, actor *domain.Actor) ([]domain.Group, error) {
+func (s *Records) ListGroups(ctx context.Context, actor *domain.Actor) ([]domain.Group, error) {
 	if err := requireScope(actor, domain.ScopeContextRead); err != nil {
 		return nil, err
 	}
@@ -151,7 +151,7 @@ func (s *Service) ListGroups(ctx context.Context, actor *domain.Actor) ([]domain
 	return groups, nil
 }
 
-func (s *Service) GetGroup(ctx context.Context, actor *domain.Actor, groupID string) (*domain.Group, error) {
+func (s *Records) GetGroup(ctx context.Context, actor *domain.Actor, groupID string) (*domain.Group, error) {
 	if err := requireScope(actor, domain.ScopeContextRead); err != nil {
 		return nil, err
 	}
@@ -161,7 +161,7 @@ func (s *Service) GetGroup(ctx context.Context, actor *domain.Actor, groupID str
 	return s.loadGroupByID(ctx, s.q, groupID, actor.AccountID)
 }
 
-func (s *Service) loadGroupByID(ctx context.Context, q *sqlc.Queries, groupID, viewerAccountID string) (*domain.Group, error) {
+func (s *Records) loadGroupByID(ctx context.Context, q *sqlc.Queries, groupID, viewerAccountID string) (*domain.Group, error) {
 	r, err := q.GetGroupByID(ctx, groupID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.NotFoundError("group not found")
@@ -196,7 +196,7 @@ func (s *Service) loadGroupByID(ctx context.Context, q *sqlc.Queries, groupID, v
 	return &g, nil
 }
 
-func (s *Service) loadGroupMembers(ctx context.Context, q *sqlc.Queries, groupID string) ([]domain.GroupMember, error) {
+func (s *Records) loadGroupMembers(ctx context.Context, q *sqlc.Queries, groupID string) ([]domain.GroupMember, error) {
 	rows, err := q.ListGroupMembers(ctx, groupID)
 	if err != nil {
 		return nil, err
@@ -247,7 +247,7 @@ func ComputeGroupDisplayName(explicitName *string, isPersonal bool, members []do
 	}
 }
 
-func (s *Service) CreateGroup(ctx context.Context, actor *domain.Actor, in CreateGroupInput) (*domain.Group, error) {
+func (s *Records) CreateGroup(ctx context.Context, actor *domain.Actor, in CreateGroupInput) (*domain.Group, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
@@ -326,7 +326,7 @@ func (s *Service) CreateGroup(ctx context.Context, actor *domain.Actor, in Creat
 	return created, err
 }
 
-func (s *Service) insertGroupMemberTx(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, groupID string, m GroupMemberInput, now string) error {
+func (s *Records) insertGroupMemberTx(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, groupID string, m GroupMemberInput, now string) error {
 	role := strings.TrimSpace(m.Role)
 	if role == "" {
 		role = "member"
@@ -400,7 +400,7 @@ type UpdateGroupInput struct {
 	ApprovalPolicy  *string `json:"approval_policy,omitempty"`
 }
 
-func (s *Service) UpdateGroup(ctx context.Context, actor *domain.Actor, groupID string, in UpdateGroupInput) (*domain.Group, error) {
+func (s *Records) UpdateGroup(ctx context.Context, actor *domain.Actor, groupID string, in UpdateGroupInput) (*domain.Group, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
@@ -485,7 +485,7 @@ func checkGroupNoCycleTx(ctx context.Context, q *sqlc.Queries, groupID, candidat
 	return nil
 }
 
-func (s *Service) AddGroupMember(ctx context.Context, actor *domain.Actor, groupID string, in GroupMemberInput) (*domain.Group, error) {
+func (s *Records) AddGroupMember(ctx context.Context, actor *domain.Actor, groupID string, in GroupMemberInput) (*domain.Group, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
@@ -512,7 +512,7 @@ func (s *Service) AddGroupMember(ctx context.Context, actor *domain.Actor, group
 
 // GetContext returns only authorized groups, contacts, vendors+locations, notes, and standing rules
 // relevant to the caller and optional target groupID/caseID.
-func (s *Service) GetContext(ctx context.Context, actor *domain.Actor, groupID, caseID string) (*domain.ContextPayload, error) {
+func (s *Records) GetContext(ctx context.Context, actor *domain.Actor, groupID, caseID string) (*domain.ContextPayload, error) {
 	if err := requireScope(actor, domain.ScopeContextRead); err != nil {
 		return nil, err
 	}
@@ -577,7 +577,7 @@ func (s *Service) GetContext(ctx context.Context, actor *domain.Actor, groupID, 
 	}, nil
 }
 
-func (s *Service) resolvePartyLabel(ctx context.Context, q *sqlc.Queries, ref domain.PartyRef) domain.PartyRef {
+func (s *Records) resolvePartyLabel(ctx context.Context, q *sqlc.Queries, ref domain.PartyRef) domain.PartyRef {
 	if ref.Label != "" {
 		return ref
 	}
