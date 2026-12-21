@@ -19,3 +19,8 @@ backups
 /tmp*
 .playwright-cli
 .DS_Store
+
+# Documentation build-only inputs
+docs/themes
+docs/public
+docs/resources

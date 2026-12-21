@@ -1,32 +1,25 @@
+---
+title: "Installation and operation"
+weight: 40
+---
+
 # Records: setup, operation and integration
 
-[Back to Records](../README.md) · [Published releases](https://github.com/arran4/records/releases)
+[Back to Records](https://github.com/arran4/records) · [Published releases](https://github.com/arran4/records/releases)
 
-This guide is for people installing or administering Records, connecting an AI assistant, or developing the application. For a plain-language introduction, see the README.
+This guide is for people installing or administering Records or connecting an AI assistant. See the [configuration reference](configuration.md) for all runtime settings and [development guide](development.md) for building from source.
 
 ## Interactive Scenario Quick Start
 
 Run an isolated, pre-populated loopback server without modifying any real data:
 
 ```bash
-go run ./cmd/records scenario serve
+records scenario serve
 ```
 
 This seeds a disposable SQLite database and blob store from the embedded `dogfood` `.txtar` scenario, starts a loopback server on `http://127.0.0.1:8080`, and prints disposable login credentials and an agent Bearer token. Data in the temporary directory is removed on shutdown.
 
-With a downloaded `records` binary, use `records scenario serve` instead of `go run ./cmd/records scenario serve`.
-
-To keep scenario data in a chosen empty directory for inspection (refuses to overwrite an existing `records.db`):
-
-```bash
-go run ./cmd/records scenario serve --listen 127.0.0.1:8080 --data-dir ./tmp-dogfood ./testdata/scenarios/dogfood.txtar
-```
-
-Run the embedded scenario assertion suite via CLI:
-
-```bash
-go run ./cmd/records scenario verify
-```
+For a source checkout and scenario development, see the [development guide](development.md).
 
 ## Installing and Running Records
 
@@ -36,13 +29,7 @@ A native installation does not require Docker or Docker Compose. Download a bina
 records serve --listen 127.0.0.1:8080
 ```
 
-Or run from the repository with Go installed:
-
-```bash
-go run ./cmd/records serve --listen 127.0.0.1:8080
-```
-
-These commands keep persistent data in `./data` by default. Open `http://127.0.0.1:8080` to set up the first account. Use `records scenario serve` instead when you want disposable sample data.
+This command keeps persistent data in `./data` by default. Open `http://127.0.0.1:8080` to set up the first account. Use `records scenario serve` instead when you want disposable sample data.
 
 ### Optional Docker Compose deployment example
 
@@ -70,7 +57,7 @@ volumes:
 Create a `.env` in the same directory with your deployment details (choose an existing release tag):
 
 ```dotenv
-RECORDS_IMAGE_TAG=REPLACE_WITH_PUBLISHED_TAG
+RECORDS_IMAGE_TAG=v0.1.0
 RECORDS_PUBLIC_URL=https://records.example.com
 ```
 
@@ -88,7 +75,7 @@ Configure the route as follows:
 - Forward the entire site, including `/mcp`, `/oauth/*`, `/.well-known/*` and `/api/*`, without rewriting paths or dropping authorization headers or query parameters. Allow streamed MCP responses, and configure upload size and timeouts to accommodate your documents.
 - Keep `RECORDS_COOKIE_SECURE=true` for HTTPS. The backend needs only to be reachable by the proxy; it does not need a public port. With a shared container network, you can omit the example's host port mapping.
 
-If Records is only used locally, no reverse proxy is needed. See the configuration reference below for optional settings, including OAuth client registration.
+If Records is only used locally, no reverse proxy is needed. See the [configuration reference](configuration.md) for optional settings, including OAuth client registration.
 
 ```bash
 docker compose pull
@@ -98,13 +85,6 @@ docker compose up -d
 Open your HTTPS site to create the initial account. Preserve the same volume and Compose project when upgrading.
 
 **Already running Records?** Existing Compose files remain valid; you do not need to replace them. Keep your existing data mount (whether a named volume or a bind mount) and update the image tag and relevant configuration in place.
-
-For container development or smoke testing, the repository's `Dockerfile` remains available:
-
-```bash
-docker build -t records:local .
-docker run --rm records:local scenario verify
-```
 
 ## Account Bootstrap & Users
 
@@ -124,7 +104,7 @@ docker compose exec -T -e RECORDS_BOOTSTRAP_PASSWORD="choose-a-strong-password" 
   records records bootstrap --email you@example.com --name "Your Name"
 ```
 
-Create additional local user accounts (`RECORDS_USER_PASSWORD` overrides `--password`):
+Create additional local user accounts (`--password` takes precedence over `RECORDS_USER_PASSWORD`):
 
 ```bash
 RECORDS_USER_PASSWORD="choose-a-strong-password" \
@@ -133,47 +113,17 @@ RECORDS_USER_PASSWORD="choose-a-strong-password" \
 
 ## Configuration
 
-Explicit CLI flags override environment variables:
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `RECORDS_DATA_DIR` | `./data` (`/data` in Docker) | Base directory for SQLite database and blobs |
-| `RECORDS_DB_PATH` | `<RECORDS_DATA_DIR>/records.db` | Override SQLite database file path |
-| `RECORDS_BLOBS_DIR` | `<RECORDS_DATA_DIR>/blobs` | Override immutable blob storage directory |
-| `RECORDS_LISTEN` | `:8080` | HTTP listen address (`serve`) |
-| `RECORDS_PORT` | `8080` | Loopback host port in the Compose example |
-| `RECORDS_IMAGE_TAG` | Set explicitly to a published release | Image tag used by the optional Compose example |
-| `RECORDS_MAX_UPLOAD_MB` | `50` | Maximum attachment upload size (MiB) |
-| `RECORDS_COOKIE_SECURE` | `false` (`true` in the HTTPS Compose example) | Set `Secure` attribute on session/CSRF cookies |
-| `RECORDS_LEASE_MINUTES` | `10` | AI task lease duration in minutes |
-| `RECORDS_LOG_LEVEL` | `info` | Structured log level on stderr: `debug`, `info`, `warn`, or `error` |
-| `RECORDS_PUBLIC_URL` | unset | Explicit public HTTPS base URL (e.g. `https://records.example.com`) enabling OAuth 2.1 discovery & `/oauth/*` endpoints (never inferred from `X-Forwarded-*`) |
-| `RECORDS_OAUTH_ALLOW_DCR` | `false` | Opt-in hardened RFC 7591 Dynamic Client Registration (`/oauth/register`, rate-limited and capped; registration alone grants zero data access) |
-| `RECORDS_AGENT_TOKEN` | unset | Bearer token used by `records mcp` stdio mode |
-| `RECORDS_BOOTSTRAP_PASSWORD` | unset | Optional password input for `records bootstrap` |
-| `RECORDS_USER_PASSWORD` | unset | Optional password input for `records user create` |
-
-Inspect resolved settings (with secrets redacted):
-
-```bash
-records config --data-dir ./data
-```
+See the [configuration and troubleshooting reference](configuration.md) for runtime environment variables, CLI overrides, container settings and logging.
 
 ### Troubleshooting Logs
 
-Records emits structured `log/slog` entries to `stderr` (quiet on normal `/healthz` and static asset requests at `info` level). Every REST, OAuth, and MCP request receives a correlation `request_id` (`X-Request-Id`), and OAuth/MCP events record safe stage and reason codes without logging passwords, tokens, codes, secrets, full redirect URIs, query strings, or receipt content.
-
-For live OAuth or MCP troubleshooting, set `RECORDS_LOG_LEVEL=debug` (or pass `--log-level debug`) and inspect `stderr` or container logs:
-
-```bash
-docker compose logs -f records
-```
+See [Troubleshooting OAuth and MCP](configuration.md#troubleshooting-oauth-and-mcp).
 
 ## Agent Skill & Connecting an External MCP Agent
 
 ### Canonical Agent Skill (`skills/records/SKILL.md`)
 
-Records ships a canonical [Agent Skill (`skills/records/SKILL.md`)](../skills/records/SKILL.md) and detailed workflow reference ([`skills/records/references/mcp-workflow.md`](../skills/records/references/mcp-workflow.md)). External agents can also read `records://skill/SKILL.md` directly over MCP.
+Records ships a canonical [Agent Skill (`skills/records/SKILL.md`)](https://github.com/arran4/records/blob/main/skills/records/SKILL.md) and detailed workflow reference ([`skills/records/references/mcp-workflow.md`](https://github.com/arran4/records/blob/main/skills/records/references/mcp-workflow.md)). External agents can also read `records://skill/SKILL.md` directly over MCP.
 
 Discover, export, or install the bundled skill from the `records` binary without silently modifying existing agent folders:
 
@@ -353,35 +303,9 @@ Run the commands from your deployment directory (use `-f` if you use a non-defau
 
 ## Local Development & Code Generation
 
-Requires **Go 1.25+** and **Node.js 20+** (for `node --test` JS helper checks). Generation tools: `github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0` (invoked via `go generate`) and `gosubc` (`arran4/go-subcommand`).
-
-```bash
-# Regenerate SQLC typed queries from Goose migrations + internal/db/queries/*.sql
-go generate ./internal/db/...
-
-# Validate and regenerate CLI wiring (do not hand-edit cmd/)
-# The project template forwards the generated runtime build metadata to Records.
-gosubc validate --dir .
-gosubc generate --dir . --config gosubc.mdc
-
-# Run full verification suite
-go vet ./...
-go test -count=1 ./...
-go test -count=1 -race ./...
-node --test internal/web/static/helpers.test.mjs
-```
+See the [development guide](development.md).
 
 ## API Contract & Current Limitations
 
-- **Authoritative OpenAPI 3.1.0 contract**: [`docs/openapi.yaml`](openapi.yaml) (also served live at `/openapi.yaml`).
+- **Authoritative OpenAPI 3.1.0 contract**: [`docs/openapi.yaml`](https://github.com/arran4/records/blob/main/docs/openapi.yaml) (also served live at `/openapi.yaml`).
 - **Deferred / out of scope**: Native/Flutter client, server-side LLM calls, automated email inbox polling, bank statement import/reconciliation, Splitwise history migration, portable `.tar` case exchange/federation, and native OS/pull-packager distribution.
-
-### Optional OAuth diagnostics
-
-To collect additional protocol diagnostics, temporarily add
-`RECORDS_OAUTH_DIAGNOSTICS: "true"` to the Records service's Compose
-`environment` and recreate the container. The setting defaults to off.
-Diagnostics report the server's own request ID, known endpoint, response status
-and whether protocol inputs were present. They do not include request/response
-bodies, credentials, callback URLs, or query/form values. This does not change
-OAuth configuration or access. Remove the setting again after troubleshooting.
