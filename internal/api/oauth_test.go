@@ -1047,4 +1047,268 @@ func TestOAuthDynamicClientRegistrationOptInAndHardening(t *testing.T) {
 	}
 }
 
+func TestDynamicRegistrationRedirectURIsAndValidation(t *testing.T) {
+	env := newOAuthTestEnv(t, "SELF", true)
+
+	// 6, 10, and 20 distinct HTTPS redirect URIs must all succeed (no arbitrary count cap).
+	for _, n := range []int{6, 10, 20} {
+		uris := make([]string, n)
+		for i := range uris {
+			uris[i] = fmt.Sprintf("https://oauth-redirect.example.test/r/app-%d-%02d", n, i+1)
+		}
+		payload, err := json.Marshal(map[string]any{
+			"client_name":                "Google",
+			"redirect_uris":              uris,
+			"token_endpoint_auth_method": "none",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Post(env.srv.URL+"/oauth/register", "application/json", bytes.NewReader(payload))
+		if err != nil {
+			t.Fatalf("POST /oauth/register (%d URIs): %v", n, err)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("expected 201 for %d redirect URIs, got %d: %v", n, resp.StatusCode, body)
+		}
+		gotURIs, ok := body["redirect_uris"].([]any)
+		if !ok || len(gotURIs) != n {
+			t.Fatalf("expected %d redirect URIs echoed back, got %v", n, body["redirect_uris"])
+		}
+	}
+
+	// Duplicate redirect URIs are deduplicated.
+	dupPayload := `{"client_name":"Dup","redirect_uris":["https://oauth-redirect.example.test/r/dup","https://oauth-redirect.example.test/r/dup","https://oauth-redirect.example.test/r/dup2"],"token_endpoint_auth_method":"none"}`
+	resp, err := http.Post(env.srv.URL+"/oauth/register", "application/json", strings.NewReader(dupPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dupBody map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&dupBody)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for deduped DCR, got %d: %v", resp.StatusCode, dupBody)
+	}
+	if got := dupBody["redirect_uris"].([]any); len(got) != 2 {
+		t.Fatalf("expected 2 deduplicated URIs, got %v", got)
+	}
+
+	// Empty redirect_uris and invalid URI shapes are rejected.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"empty_list", `{"client_name":"Empty","redirect_uris":[]}`},
+		{"syntax", `{"client_name":"Syntax","redirect_uris":["/relative/path"]}`},
+		{"scheme_http_non_loopback", `{"client_name":"HTTP","redirect_uris":["http://example.com/cb"]}`},
+		{"userinfo", `{"client_name":"UserInfo","redirect_uris":["https://user:pass@example.com/cb"]}`},
+		{"wildcard", `{"client_name":"Wildcard","redirect_uris":["https://example.com/*"]}`},
+		{"fragment", `{"client_name":"Fragment","redirect_uris":["https://example.com/cb#frag"]}`},
+		{"private_ip", `{"client_name":"PrivIP","redirect_uris":["https://10.0.0.5/cb"]}`},
+	} {
+		r, err := http.Post(env.srv.URL+"/oauth/register", "application/json", strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var errBody map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&errBody)
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest || errBody["error"] != "invalid_redirect_uri" {
+			t.Fatalf("%s: expected 400 invalid_redirect_uri, got %d %v", tc.name, r.StatusCode, errBody)
+		}
+	}
+
+	// Oversized request body (> 64 KiB) is rejected.
+	huge := `{"client_name":"Huge","redirect_uris":["https://example.com/` + strings.Repeat("a", 70<<10) + `"]}`
+	rHuge, err := http.Post(env.srv.URL+"/oauth/register", "application/json", strings.NewReader(huge))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rHuge.Body.Close()
+	if rHuge.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for oversized DCR body, got %d", rHuge.StatusCode)
+	}
+}
+
+func TestOAuthTokenAndRefreshResourceParameterHandling(t *testing.T) {
+	env := newOAuthTestEnv(t, "SELF", false)
+	ctx := context.Background()
+	cb := "https://oauth-redirect.example.test/r/resource-test"
+	client, secret, err := env.svc.CreateOAuthClient(ctx, env.human, records.CreateOAuthClientInput{
+		Name:         "Resource Test",
+		RedirectURIs: []string{cb},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpRes := env.publicURL + "/mcp"
+	wrongRes := "https://other.example.test/mcp"
+	scope := strings.Join([]string{domain.ScopeContextRead, domain.ScopeCasesRead, domain.ScopeOfflineAccess}, " ")
+	verifier := "resource-test-pkce-verifier-0123456789abcdef-ghij"
+
+	postTokenAt := func(rawQuery string, form url.Values) (int, map[string]any) {
+		t.Helper()
+		target := env.srv.URL + "/oauth/token"
+		if rawQuery != "" {
+			target += "?" + rawQuery
+		}
+		req, _ := http.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth(url.QueryEscape(client.ID), url.QueryEscape(secret))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// Authorize repeated / empty resource checks.
+	hc := noRedirectClient(nil)
+	qBase := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {client.ID},
+		"redirect_uri":          {cb},
+		"code_challenge":        {makePKCE(verifier)},
+		"code_challenge_method": {"S256"},
+		"state":                 {"res-authz"},
+	}
+	qRep := url.Values{}
+	for k, vs := range qBase {
+		qRep[k] = vs
+	}
+	qRep.Add("resource", mcpRes)
+	qRep.Add("resource", mcpRes)
+	resp, err := hc.Get(env.srv.URL + "/oauth/authorize?" + qRep.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || !strings.Contains(resp.Header.Get("Location"), "error=invalid_request") {
+		t.Fatalf("expected repeated authorize resource rejection, got %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	qEmpty := url.Values{}
+	for k, vs := range qBase {
+		qEmpty[k] = vs
+	}
+	qEmpty.Set("resource", "   ")
+	resp, err = hc.Get(env.srv.URL + "/oauth/authorize?" + qEmpty.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || !strings.Contains(resp.Header.Get("Location"), "error=invalid_target") {
+		t.Fatalf("expected empty authorize resource rejection, got %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// Test exchange cases: query-only, form-only, matching query+form, omitted, and error cases.
+	for _, tc := range []struct {
+		name      string
+		query     string
+		formRes   []string
+		wantCode  int
+		wantError string
+	}{
+		{"query_only", "resource=" + url.QueryEscape(mcpRes), nil, http.StatusOK, ""},
+		{"form_only", "", []string{mcpRes}, http.StatusOK, ""},
+		{"matching_query_and_form", "resource=" + url.QueryEscape(mcpRes+"/"), []string{mcpRes}, http.StatusOK, ""},
+		{"omitted", "", nil, http.StatusOK, ""},
+		{"conflicting_query_and_form", "resource=" + url.QueryEscape(mcpRes), []string{wrongRes}, http.StatusBadRequest, "invalid_request"},
+		{"repeated_query", "resource=" + url.QueryEscape(mcpRes) + "&resource=" + url.QueryEscape(mcpRes), nil, http.StatusBadRequest, "invalid_request"},
+		{"repeated_form", "", []string{mcpRes, mcpRes}, http.StatusBadRequest, "invalid_request"},
+		{"empty_query", "resource=", nil, http.StatusBadRequest, "invalid_target"},
+		{"empty_form", "", []string{""}, http.StatusBadRequest, "invalid_target"},
+		{"wrong_audience_query", "resource=" + url.QueryEscape(wrongRes), nil, http.StatusBadRequest, "invalid_target"},
+		{"wrong_audience_form", "", []string{wrongRes}, http.StatusBadRequest, "invalid_target"},
+		{"mismatched_base_vs_mcp_resource", "resource=" + url.QueryEscape(env.publicURL), nil, http.StatusBadRequest, "invalid_target"},
+	} {
+		t.Run("exchange_"+tc.name, func(t *testing.T) {
+			code, _, rErr, _ := env.runLoginAndAuthorize(t, client.ID, cb, verifier, "s-"+tc.name, scope, mcpRes, true, []string{env.groupA.ID}, false)
+			if rErr != "" || code == "" {
+				t.Fatalf("authorize failed: %q", rErr)
+			}
+			form := url.Values{
+				"grant_type":    {"authorization_code"},
+				"code":          {code},
+				"redirect_uri":  {cb},
+				"code_verifier": {verifier},
+			}
+			for _, v := range tc.formRes {
+				form.Add("resource", v)
+			}
+			status, body := postTokenAt(tc.query, form)
+			if status != tc.wantCode {
+				t.Fatalf("status=%d want=%d body=%v", status, tc.wantCode, body)
+			}
+			if tc.wantError != "" {
+				if body["error"] != tc.wantError {
+					t.Fatalf("error=%v want=%q body=%v", body["error"], tc.wantError, body)
+				}
+				return
+			}
+			// Also test refresh_token for this exact resource combination!
+			rt := body["refresh_token"].(string)
+			refForm := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {rt}}
+			for _, v := range tc.formRes {
+				refForm.Add("resource", v)
+			}
+			rStatus, rBody := postTokenAt(tc.query, refForm)
+			if rStatus != http.StatusOK {
+				t.Fatalf("refresh %s failed: %d %v", tc.name, rStatus, rBody)
+			}
+			if _, err := env.svc.AuthenticateOAuthAccessToken(ctx, rBody["access_token"].(string), env.publicURL); err != nil {
+				t.Fatalf("refreshed token failed audience check: %v", err)
+			}
+			if _, err := env.svc.AuthenticateOAuthAccessToken(ctx, rBody["access_token"].(string), "https://other.example.test"); err == nil {
+				t.Fatalf("refreshed token unexpectedly passed wrong audience check")
+			}
+		})
+	}
+
+	// Explicit refresh rejection cases (conflicting, repeated, wrong audience, empty).
+	code, _, rErr, _ := env.runLoginAndAuthorize(t, client.ID, cb, verifier, "s-ref-neg", scope, mcpRes, true, []string{env.groupA.ID}, false)
+	if rErr != "" || code == "" {
+		t.Fatalf("authorize failed: %q", rErr)
+	}
+	status, tok := postTokenAt("resource="+url.QueryEscape(mcpRes), url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {cb},
+		"code_verifier": {verifier},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("setup exchange failed: %d %v", status, tok)
+	}
+	rt := tok["refresh_token"].(string)
+	for _, tc := range []struct {
+		name      string
+		query     string
+		formRes   []string
+		wantError string
+	}{
+		{"conflicting", "resource=" + url.QueryEscape(mcpRes), []string{wrongRes}, "invalid_request"},
+		{"repeated_query", "resource=" + url.QueryEscape(mcpRes) + "&resource=" + url.QueryEscape(mcpRes), nil, "invalid_request"},
+		{"empty_query", "resource=", nil, "invalid_target"},
+		{"wrong_query", "resource=" + url.QueryEscape(wrongRes), nil, "invalid_target"},
+		{"wrong_form", "", []string{wrongRes}, "invalid_target"},
+	} {
+		t.Run("refresh_reject_"+tc.name, func(t *testing.T) {
+			f := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {rt}}
+			for _, v := range tc.formRes {
+				f.Add("resource", v)
+			}
+			st, b := postTokenAt(tc.query, f)
+			if st != http.StatusBadRequest || b["error"] != tc.wantError {
+				t.Fatalf("refresh %s: got %d %v, want 400 %s", tc.name, st, b, tc.wantError)
+			}
+		})
+	}
+}
+
 func boolPtr(v bool) *bool { return &v }

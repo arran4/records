@@ -460,6 +460,24 @@ func (s *Server) handleOAuthAuthorizeGet(w http.ResponseWriter, r *http.Request)
 		writeOAuthRedirectError(w, r, redirectURI, errCode, errDesc, state)
 		return
 	}
+	if len(q["resource"]) > 1 {
+		s.logStage(r, slog.LevelWarn, "oauth.authorize",
+			"result", "redirect_error",
+			"reason", "repeated_resource",
+			"has_resource", true,
+		)
+		writeOAuthRedirectError(w, r, redirectURI, "invalid_request", "repeated resource parameter is not allowed", state)
+		return
+	}
+	if q.Has("resource") && strings.TrimSpace(q.Get("resource")) == "" {
+		s.logStage(r, slog.LevelWarn, "oauth.authorize",
+			"result", "redirect_error",
+			"reason", "invalid_resource",
+			"has_resource", true,
+		)
+		writeOAuthRedirectError(w, r, redirectURI, "invalid_target", "resource parameter must not be empty", state)
+		return
+	}
 
 	actor, sess := s.currentHumanSession(r)
 	if actor == nil || sess == nil {
@@ -636,6 +654,35 @@ func mapServiceOAuthError(w http.ResponseWriter, err error) {
 	writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 }
 
+func extractOAuthResourceParam(r *http.Request) (string, error) {
+	qVals := r.URL.Query()["resource"]
+	fVals := r.PostForm["resource"]
+	if len(qVals) > 1 || len(fVals) > 1 {
+		return "", domain.ValidationError("invalid_request", "repeated resource parameter is not allowed", nil)
+	}
+	if len(qVals) == 1 && strings.TrimSpace(qVals[0]) == "" {
+		return "", domain.ValidationError("invalid_target", "resource parameter must not be empty", nil)
+	}
+	if len(fVals) == 1 && strings.TrimSpace(fVals[0]) == "" {
+		return "", domain.ValidationError("invalid_target", "resource parameter must not be empty", nil)
+	}
+	if len(qVals) == 1 && len(fVals) == 1 {
+		qNorm := strings.TrimRight(strings.TrimSpace(qVals[0]), "/")
+		fNorm := strings.TrimRight(strings.TrimSpace(fVals[0]), "/")
+		if qNorm != fNorm {
+			return "", domain.ValidationError("invalid_request", "conflicting resource parameters in query and form", nil)
+		}
+		return strings.TrimSpace(fVals[0]), nil
+	}
+	if len(qVals) == 1 {
+		return strings.TrimSpace(qVals[0]), nil
+	}
+	if len(fVals) == 1 {
+		return strings.TrimSpace(fVals[0]), nil
+	}
+	return "", nil
+}
+
 func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 	setOAuthNoStoreHeaders(w)
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
@@ -650,6 +697,12 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		mapServiceOAuthError(w, err)
 		return
 	}
+	resourceParam, err := extractOAuthResourceParam(r)
+	if err != nil {
+		s.logStage(r, slog.LevelWarn, "oauth.token", "result", "rejected", "reason", classifyOAuthReason("", err.Error()))
+		mapServiceOAuthError(w, err)
+		return
+	}
 
 	grantType := r.PostFormValue("grant_type")
 	switch grantType {
@@ -658,7 +711,7 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 			Code:         r.PostFormValue("code"),
 			RedirectURI:  r.PostFormValue("redirect_uri"),
 			CodeVerifier: r.PostFormValue("code_verifier"),
-			Resource:     r.PostFormValue("resource"),
+			Resource:     resourceParam,
 			PublicURL:    s.cfg.PublicURL,
 			ClientID:     clientID,
 			ClientSecret: clientSecret,
@@ -676,7 +729,7 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		tok, err := s.svc.RefreshOAuthToken(r.Context(), records.RefreshOAuthTokenInput{
 			RefreshToken: r.PostFormValue("refresh_token"),
 			Scope:        r.PostFormValue("scope"),
-			Resource:     r.PostFormValue("resource"),
+			Resource:     resourceParam,
 			PublicURL:    s.cfg.PublicURL,
 			ClientID:     clientID,
 			ClientSecret: clientSecret,

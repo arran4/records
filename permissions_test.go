@@ -258,4 +258,148 @@ func TestStoryBasedPermissionsAndExplicitGroupSelection(t *testing.T) {
 	}
 }
 
+func TestProposalMerchantCreationScopeBoundaries(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	sqlDB, err := db.Open(ctx, filepath.Join(tmp, "records.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	blobs, err := storage.New(filepath.Join(tmp, "blobs"), 16<<20)
+	if err != nil {
+		t.Fatalf("open blobs: %v", err)
+	}
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		Email:       "owner@example.test",
+		DisplayName: "Owner",
+		Password:    "pass-owner-123",
+	})
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	human := &domain.Actor{
+		Kind:               domain.ActorHuman,
+		AccountID:          acc.ID,
+		DisplayName:        acc.DisplayName,
+		Email:              acc.Email,
+		SelfContactID:      acc.SelfContactID,
+		AllowUncategorized: true,
+		IsAdmin:            true,
+	}
+	nameA, nameB := "GroupA", "GroupB"
+	grpA, err := svc.CreateGroup(ctx, human, records.CreateGroupInput{Name: &nameA, DefaultCurrency: "AUD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grpB, err := svc.CreateGroup(ctx, human, records.CreateGroupInput{Name: &nameB, DefaultCurrency: "AUD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopeA := domain.Scope{Kind: domain.ScopeGroup, GroupID: grpA.ID}
+	scopeB := domain.Scope{Kind: domain.ScopeGroup, GroupID: grpB.ID}
+
+	// Pre-existing vendor in GroupB and private vendor owned by human.
+	vendorB, err := svc.CreateVendor(ctx, human, records.CreateVendorInput{CanonicalName: "VendorBOnly", GroupID: &grpB.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	privVendor, err := svc.CreateVendor(ctx, human, records.CreateVendorInput{CanonicalName: "PrivateOnlyVendor"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cA, err := svc.CaptureCases(ctx, human, records.CaptureCaseInput{Scope: scopeA, CaptureNote: "merchant test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Agent has process_inbox for BOTH GroupA and GroupB, no vendors:write, no uncategorized.
+	rawTok, _, err := svc.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{
+		Name:               "InboxBoth",
+		PermissionStories:  []string{"process_inbox"},
+		GroupAccessMode:    "selected",
+		AllowedGroupIDs:    []string{grpA.ID, grpB.ID},
+		AllowUncategorized: boolPointer(false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := svc.AuthenticateBearerToken(ctx, rawTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Default CreateMissingMerchant=false creates ZERO persistent vendors.
+	p1, err := svc.SubmitProposal(ctx, agent, cA[0].ID, records.SubmitProposalInput{
+		BaseRevisionID: cA[0].RevisionID,
+		Facts:          domain.RecordFacts{DocumentKind: domain.KindReceipt, VendorName: "NotPersisted", Currency: "AUD"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.Facts.VendorID != "" {
+		t.Fatalf("expected no vendor created when CreateMissingMerchant=false, got %q", p1.Facts.VendorID)
+	}
+
+	// 2. CreateMissingMerchant=true creates ONLY in current case scope (GroupA), NEVER in SuggestedScope (GroupB).
+	p2, err := svc.SubmitProposal(ctx, agent, cA[0].ID, records.SubmitProposalInput{
+		BaseRevisionID:        p1.RevisionID,
+		SuggestedScope:        &scopeB,
+		CreateMissingMerchant: true,
+		Facts:                 domain.RecordFacts{DocumentKind: domain.KindReceipt, VendorName: "CaseScopedShop", VendorLocationName: "Main St", Currency: "AUD"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2.Facts.VendorID == "" {
+		t.Fatal("expected vendor created in case scope")
+	}
+	vA, err := svc.ListVendors(ctx, human, "CaseScopedShop", grpA.ID)
+	if err != nil || len(vA) != 1 || vA[0].GroupID == nil || *vA[0].GroupID != grpA.ID {
+		t.Fatalf("expected vendor strictly in GroupA, got %+v err=%v", vA, err)
+	}
+	vB, err := svc.ListVendors(ctx, human, "CaseScopedShop", grpB.ID)
+	if err != nil || len(vB) != 0 {
+		t.Fatalf("vendor leaked into SuggestedScope GroupB: %+v err=%v", vB, err)
+	}
+
+	// 3. Cannot add branch locations onto another group's or private vendor via a GroupA proposal.
+	p3, err := svc.SubmitProposal(ctx, agent, cA[0].ID, records.SubmitProposalInput{
+		BaseRevisionID:        p2.RevisionID,
+		CreateMissingMerchant: true,
+		Facts:                 domain.RecordFacts{DocumentKind: domain.KindReceipt, VendorID: vendorB.ID, VendorLocationName: "InjectedBranchB", Currency: "AUD"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	locsB, err := svc.ListVendorLocations(ctx, human, vendorB.ID)
+	if err != nil || len(locsB) != 0 {
+		t.Fatalf("proposal must not inject branch into another group's vendor: %+v err=%v", locsB, err)
+	}
+	if _, err := svc.SubmitProposal(ctx, agent, cA[0].ID, records.SubmitProposalInput{
+		BaseRevisionID:        p3.RevisionID,
+		CreateMissingMerchant: true,
+		Facts:                 domain.RecordFacts{DocumentKind: domain.KindReceipt, VendorID: privVendor.ID, VendorLocationName: "InjectedPrivateBranch", Currency: "AUD"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	locsPriv, err := svc.ListVendorLocations(ctx, human, privVendor.ID)
+	if err != nil || len(locsPriv) != 0 {
+		t.Fatalf("proposal must not inject branch into private vendor: %+v err=%v", locsPriv, err)
+	}
+
+	// 4. Standalone CreateVendor / CreateVendorLocation still forbidden without vendors:write.
+	if _, err := svc.CreateVendor(ctx, agent, records.CreateVendorInput{CanonicalName: "DirectFail", GroupID: &grpA.ID}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected forbidden standalone CreateVendor, got %v", err)
+	}
+	if _, err := svc.CreateVendorLocation(ctx, agent, vA[0].ID, records.CreateVendorLocationInput{DisplayName: "DirectLocFail"}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("expected forbidden standalone CreateVendorLocation, got %v", err)
+	}
+}
+
 func boolPointer(value bool) *bool { return &value }

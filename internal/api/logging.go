@@ -141,7 +141,11 @@ func classifyOAuthReason(code, msg string) string {
 	switch {
 	case strings.Contains(lower, "client_name"):
 		return "missing_optional_metadata"
-	case strings.Contains(lower, "scheme"):
+	case strings.Contains(lower, "at least one redirect_uri") || strings.Contains(lower, "redirect uri must not be empty"):
+		return "missing_redirect_uri"
+	case strings.Contains(lower, "absolute url") || strings.Contains(lower, "valid host"):
+		return "invalid_redirect_syntax"
+	case strings.Contains(lower, "scheme") || strings.Contains(lower, "must use https"):
 		return "invalid_redirect_scheme"
 	case strings.Contains(lower, "wildcard"):
 		return "invalid_redirect_wildcard"
@@ -165,6 +169,10 @@ func classifyOAuthReason(code, msg string) string {
 		return "unsupported_scope"
 	case strings.Contains(lower, "pkce"):
 		return "invalid_pkce"
+	case strings.Contains(lower, "conflicting resource"):
+		return "conflicting_resource"
+	case strings.Contains(lower, "repeated resource"):
+		return "repeated_resource"
 	case strings.Contains(lower, "resource"):
 		return "invalid_resource"
 	case strings.Contains(lower, "expired") || strings.Contains(lower, "revoked") || strings.Contains(lower, "already been used") || strings.Contains(lower, "reuse"):

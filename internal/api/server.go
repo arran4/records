@@ -212,6 +212,7 @@ func (s *Server) withAuthChallenge(next authedHandler) http.HandlerFunc {
 
 func (s *Server) mcpAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Accel-Buffering", "no")
 		actor, _, err := s.authenticateRequest(r)
 		if err != nil {
 			if errors.Is(err, domain.ErrUnauthorized) {

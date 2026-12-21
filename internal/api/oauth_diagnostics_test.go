@@ -25,7 +25,20 @@ func TestOAuthDiagnosticsAreOptInAndRedacted(t *testing.T) {
 	s.cfg.OAuthDiagnostics = true
 	s.logOAuthDiagnostics(req, outHeaders, http.StatusUnauthorized)
 	line := logs.String()
-	for _, want := range []string{`"stage":"oauth.diagnostics"`, `"endpoint":"token"`, `"status":401`, `"redirect_uri_present":true`, `"authorization_present":true`, `"resource_present":true`, `"metadata_challenge":true`} {
+	for _, want := range []string{
+		`"stage":"oauth.diagnostics"`,
+		`"endpoint":"token"`,
+		`"method":"POST"`,
+		`"status":401`,
+		`"redirect_uri_present":true`,
+		`"authorization_present":true`,
+		`"resource_present":true`,
+		`"resource_in_query":true`,
+		`"resource_in_form":false`,
+		`"has_mcp_session_header":false`,
+		`"has_mcp_protocol_header":false`,
+		`"metadata_challenge":true`,
+	} {
 		if !strings.Contains(line, want) {
 			t.Errorf("missing safe diagnostic %s", want)
 		}
@@ -33,10 +46,51 @@ func TestOAuthDiagnosticsAreOptInAndRedacted(t *testing.T) {
 	if strings.Contains(line, secret) {
 		t.Fatal("request or response value leaked in OAuth diagnostics")
 	}
+
+	// Verify openid_configuration, login, and MCP header flags are tracked safely without leaking values.
+	logs.Reset()
+	mcpReq := httptest.NewRequest(http.MethodPost, "https://example.test/mcp", nil)
+	mcpReq.Header.Set("Mcp-Session-Id", secret)
+	mcpReq.Header.Set("MCP-Protocol-Version", "2025-11-25")
+	s.logOAuthDiagnostics(mcpReq, http.Header{}, http.StatusOK)
+	if got := logs.String(); strings.Contains(got, secret) || !strings.Contains(got, `"has_mcp_session_header":true`) || !strings.Contains(got, `"has_mcp_protocol_header":true`) {
+		t.Fatalf("unexpected MCP diagnostic line: %s", got)
+	}
+	for ep, want := range map[string]string{
+		"/.well-known/openid-configuration": "openid_configuration",
+		"/oauth/login":                      "login",
+	} {
+		logs.Reset()
+		s.logOAuthDiagnostics(httptest.NewRequest(http.MethodGet, "https://example.test"+ep, nil), http.Header{}, http.StatusOK)
+		if !strings.Contains(logs.String(), `"endpoint":"`+want+`"`) {
+			t.Fatalf("expected endpoint %q for %s, got %s", want, ep, logs.String())
+		}
+	}
 	for _, path := range []string{"/oauth/" + secret, "/.well-known/" + secret} {
 		r := httptest.NewRequest(http.MethodGet, path, nil)
 		if strings.Contains(safeRouteLabel(r), secret) {
 			t.Fatal("unmatched OAuth path leaked in access log")
+		}
+	}
+}
+
+func TestClassifyOAuthReasonCategories(t *testing.T) {
+	cases := []struct {
+		code, msg, want string
+	}{
+		{"invalid_redirect_uri", "at least one redirect_uri is required", "missing_redirect_uri"},
+		{"invalid_redirect_uri", "redirect URI must not be empty", "missing_redirect_uri"},
+		{"invalid_redirect_uri", "redirect URI must be an absolute URL", "invalid_redirect_syntax"},
+		{"invalid_redirect_uri", "redirect URI must include a valid host", "invalid_redirect_syntax"},
+		{"invalid_redirect_uri", "non-loopback redirect URIs must use https", "invalid_redirect_scheme"},
+		{"invalid_redirect_uri", "redirect_uri does not exactly match a registered URI", "redirect_mismatch"},
+		{"invalid_request", "conflicting resource parameters in query and form", "conflicting_resource"},
+		{"invalid_request", "repeated resource parameter is not allowed", "repeated_resource"},
+		{"invalid_target", "requested resource is not valid for this server", "invalid_resource"},
+	}
+	for _, tc := range cases {
+		if got := classifyOAuthReason(tc.code, tc.msg); got != tc.want {
+			t.Errorf("classifyOAuthReason(%q, %q) = %q, want %q", tc.code, tc.msg, got, tc.want)
 		}
 	}
 }

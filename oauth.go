@@ -28,7 +28,6 @@ const (
 	OAuthClientSecretPrefix = "rec_ocs_"
 
 	maxActiveDynamicOAuthClients = 50
-	maxDynamicRedirectURIs       = 5
 	unusedDynamicClientMaxAge    = 24 * time.Hour
 )
 
@@ -435,8 +434,8 @@ func (s *Records) CreateOAuthClientByEmail(ctx context.Context, email string, in
 // Registration alone grants zero data access; every grant requires interactive login and consent.
 func (s *Records) RegisterDynamicOAuthClient(ctx context.Context, in DynamicOAuthClientInput) (*domain.OAuthClient, string, error) {
 	rawURIs := dedupeStrings(in.RedirectURIs)
-	if len(rawURIs) == 0 || len(rawURIs) > maxDynamicRedirectURIs {
-		return nil, "", domain.ValidationError("invalid_redirect_uri", fmt.Sprintf("provide between 1 and %d redirect_uris", maxDynamicRedirectURIs), nil)
+	if len(rawURIs) == 0 {
+		return nil, "", domain.ValidationError("invalid_redirect_uri", "at least one redirect_uri is required", nil)
 	}
 	cleanURIs := make([]string, 0, len(rawURIs))
 	for _, u := range rawURIs {
