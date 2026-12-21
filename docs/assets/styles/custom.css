@@ -1,0 +1,24 @@
+/* Contain wide reference tables without making the entire page wider. */
+.records-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-block: 1rem;
+  overscroll-behavior-inline: contain;
+}
+
+.markdown .records-table-scroll > table {
+  margin-block: 0;
+}
+
+.records-table-scroll:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+/* Let wider screens wrap long identifiers instead of needlessly scrolling. */
+@media screen and (min-width: 56rem) {
+  .records-table-scroll th,
+  .records-table-scroll td {
+    overflow-wrap: anywhere;
+  }
+}
