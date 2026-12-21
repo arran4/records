@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	stdhtml "html"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -17,7 +20,12 @@ import (
 	"time"
 
 	"github.com/arran4/records"
+	"github.com/arran4/records/internal/api"
+	"github.com/arran4/records/internal/db"
 	"github.com/arran4/records/internal/domain"
+	mcpserver "github.com/arran4/records/internal/mcp"
+	"github.com/arran4/records/internal/storage"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 var wwwAuthResourceMetadataRe = regexp.MustCompile(`resource_metadata="([^"]+)"`)
@@ -975,7 +983,7 @@ func TestMCPTransportContentTypeAcceptOriginAndSessionMatrix(t *testing.T) {
 		t.Fatalf("expected access and refresh tokens, got %v", tok)
 	}
 
-	// 1. Valid Content-Type and Accept combinations.
+	// 1. Valid Content-Type and Accept combinations (stateless default issues no Mcp-Session-Id).
 	for _, tc := range []struct {
 		name        string
 		contentType string
@@ -987,7 +995,7 @@ func TestMCPTransportContentTypeAcceptOriginAndSessionMatrix(t *testing.T) {
 	} {
 		t.Run("accept_"+tc.name, func(t *testing.T) {
 			st, sid, msg := postMCPJSONRPCWithHeaders(t, mcpURL, at, "", "", tc.contentType, tc.accept, initBody)
-			if st != http.StatusOK || msg.Error != nil || sid == "" {
+			if st != http.StatusOK || msg.Error != nil || sid != "" {
 				t.Fatalf("POST /mcp (%s) failed: status=%d sid=%q err=%+v", tc.name, st, sid, msg.Error)
 			}
 			// Complete handshake, tools/list, and scoped tool call using same parameterized headers.
@@ -1041,8 +1049,8 @@ func TestMCPTransportContentTypeAcceptOriginAndSessionMatrix(t *testing.T) {
 		})
 	}
 
-	// 4. Unauthenticated POST & GET -> 401 with WWW-Authenticate resource_metadata.
-	for _, method := range []string{http.MethodPost, http.MethodGet} {
+	// 4. Unauthenticated POST, GET & DELETE -> 401 with WWW-Authenticate resource_metadata.
+	for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
 		req, _ := http.NewRequest(method, mcpURL, strings.NewReader(initBody))
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 		req.Header.Set("Accept", "application/json, text/event-stream")
@@ -1083,71 +1091,30 @@ func TestMCPTransportContentTypeAcceptOriginAndSessionMatrix(t *testing.T) {
 		})
 	}
 
-	// 6. GET /mcp and session lifecycle.
-	st, sid, _ := postMCPJSONRPCWithHeaders(t, mcpURL, at, "", "", "application/json; charset=utf-8", "application/json, text/event-stream", initBody)
-	if st != http.StatusOK || sid == "" {
-		t.Fatalf("session init failed: status=%d sid=%q", st, sid)
-	}
-	getNoSid, _ := http.NewRequest(http.MethodGet, mcpURL, nil)
-	getNoSid.Header.Set("Authorization", "Bearer "+at)
-	getNoSid.Header.Set("Accept", "text/event-stream")
-	rNoSid, err := http.DefaultClient.Do(getNoSid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = rNoSid.Body.Close()
-	if rNoSid.StatusCode != http.StatusBadRequest {
-		t.Fatalf("GET /mcp without session ID status=%d, want 400", rNoSid.StatusCode)
-	}
-
-	getBadAccept, _ := http.NewRequest(http.MethodGet, mcpURL, nil)
-	getBadAccept.Header.Set("Authorization", "Bearer "+at)
-	getBadAccept.Header.Set("Mcp-Session-Id", sid)
-	getBadAccept.Header.Set("Accept", "application/json")
-	rBadAcc, err := http.DefaultClient.Do(getBadAccept)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = rBadAcc.Body.Close()
-	if rBadAcc.StatusCode != http.StatusBadRequest {
-		t.Fatalf("GET /mcp with non-SSE Accept status=%d, want 400", rBadAcc.StatusCode)
-	}
-
-	sseCtx, sseCancel := context.WithCancel(ctx)
-	getSSE, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, mcpURL, nil)
-	getSSE.Header.Set("Authorization", "Bearer "+at)
-	getSSE.Header.Set("Mcp-Session-Id", sid)
-	getSSE.Header.Set("MCP-Protocol-Version", "2025-11-25")
-	getSSE.Header.Set("Accept", "text/event-stream")
-	rSSE, err := http.DefaultClient.Do(getSSE)
-	if err != nil {
-		sseCancel()
-		t.Fatal(err)
-	}
-	if rSSE.StatusCode != http.StatusOK || !strings.HasPrefix(rSSE.Header.Get("Content-Type"), "text/event-stream") {
-		sseCancel()
-		_ = rSSE.Body.Close()
-		t.Fatalf("GET /mcp SSE stream failed: status=%d ct=%q", rSSE.StatusCode, rSSE.Header.Get("Content-Type"))
-	}
-	sseCancel()
-	_ = rSSE.Body.Close()
-
-	// DELETE /mcp terminates session -> subsequent POST returns 404.
-	delReq, _ := http.NewRequest(http.MethodDelete, mcpURL, nil)
-	delReq.Header.Set("Authorization", "Bearer "+at)
-	delReq.Header.Set("Mcp-Session-Id", sid)
-	delReq.Header.Set("MCP-Protocol-Version", "2025-11-25")
-	rDel, err := http.DefaultClient.Do(delReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = rDel.Body.Close()
-	if rDel.StatusCode != http.StatusNoContent && rDel.StatusCode != http.StatusOK {
-		t.Fatalf("DELETE /mcp status=%d, want 204 or 200", rDel.StatusCode)
-	}
-	afterDelSt, _, _ := postMCPJSONRPCWithHeaders(t, mcpURL, at, sid, "2025-11-25", "application/json; charset=utf-8", "application/json, text/event-stream", `{"jsonrpc":"2.0","id":4,"method":"tools/list"}`)
-	if afterDelSt != http.StatusNotFound {
-		t.Fatalf("POST /mcp after DELETE status=%d, want 404", afterDelSt)
+	// 6. Stateless HTTP MCP rejects GET and DELETE with 405 Method Not Allowed (Allow: POST).
+	for _, tc := range []struct {
+		method string
+		accept string
+	}{
+		{http.MethodGet, "text/event-stream"},
+		{http.MethodDelete, ""},
+	} {
+		req, _ := http.NewRequest(tc.method, mcpURL, nil)
+		req.Header.Set("Authorization", "Bearer "+at)
+		if tc.accept != "" {
+			req.Header.Set("Accept", tc.accept)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("stateless authenticated %s /mcp status=%d, want 405", tc.method, resp.StatusCode)
+		}
+		if allow := resp.Header.Get("Allow"); allow != http.MethodPost {
+			t.Fatalf("stateless %s /mcp Allow=%q, want POST", tc.method, allow)
+		}
 	}
 
 	// 7. Refresh token exchange and revocation.
@@ -1179,5 +1146,429 @@ func TestMCPTransportContentTypeAcceptOriginAndSessionMatrix(t *testing.T) {
 	revokedSt, _, _ := postMCPJSONRPCWithHeaders(t, mcpURL, at2, "", "", "application/json; charset=utf-8", "application/json, text/event-stream", initBody)
 	if revokedSt != http.StatusUnauthorized {
 		t.Fatalf("revoked access token status=%d, want 401", revokedSt)
+	}
+}
+
+// TestMCPTransportSessionRecoveryStatefulVsStateless compares stateful and stateless
+// Streamable HTTP MCP transport behaviour across the live hosted client failure sequence:
+//  1. Disconnect and reconnect with fresh OAuth credentials.
+//  2. Reuse of a stale MCP transport session ID.
+//  3. Authenticated requests after a server restart.
+//  4. Subsequent recovery requests without Authorization.
+func TestMCPTransportSessionRecoveryStatefulVsStateless(t *testing.T) {
+	newStatefulHandler := func(svc *records.Records) http.Handler {
+		srv := mcpserver.NewServer(svc)
+		h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+			return srv
+		}, nil)
+		return http.NewCrossOriginProtection().Handler(h)
+	}
+
+	const toolsListBody = `{"jsonrpc":"2.0","id":10,"method":"tools/list"}`
+	const initBody = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"recovery-test","version":"1.0.0"}}}`
+
+	for _, tc := range []struct {
+		name      string
+		stateless bool
+		handler   func(*records.Records) http.Handler
+	}{
+		{"stateful", false, newStatefulHandler},
+		{"stateless", true, mcpserver.NewHTTPHandler},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			tmp := t.TempDir()
+			sqlDB, err := db.Open(ctx, filepath.Join(tmp, "records.db"))
+			if err != nil {
+				t.Fatalf("open db: %v", err)
+			}
+			t.Cleanup(func() { _ = sqlDB.Close() })
+			blobs, err := storage.New(filepath.Join(tmp, "blobs"), 64<<20)
+			if err != nil {
+				t.Fatalf("open blobs: %v", err)
+			}
+			svc, err := records.New(ctx, sqlDB, blobs, records.Config{
+				OAuthAccessTTL:   time.Hour,
+				OAuthRefreshTTL:  24 * time.Hour,
+				OAuthAuthCodeTTL: 5 * time.Minute,
+			})
+			if err != nil {
+				t.Fatalf("new service: %v", err)
+			}
+			acc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+				Email:       "owner@example.test",
+				DisplayName: "Owner",
+				Password:    "correct-horse-battery",
+			})
+			if err != nil {
+				t.Fatalf("bootstrap: %v", err)
+			}
+			human := &domain.Actor{
+				Kind:               domain.ActorHuman,
+				AccountID:          acc.ID,
+				DisplayName:        acc.DisplayName,
+				Email:              acc.Email,
+				SelfContactID:      acc.SelfContactID,
+				AllowUncategorized: true,
+				IsAdmin:            true,
+			}
+			gName := "Household"
+			gA, err := svc.CreateGroup(ctx, human, records.CreateGroupInput{Name: &gName, DefaultCurrency: "AUD"})
+			if err != nil {
+				t.Fatalf("create group: %v", err)
+			}
+			if _, err := svc.CaptureCases(ctx, human, records.CaptureCaseInput{
+				Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: gA.ID},
+				ProcessingMode: domain.ModeNormal,
+				CaptureNote:    "Recovery test case",
+			}); err != nil {
+				t.Fatalf("capture case: %v", err)
+			}
+
+			var handlerMu sync.RWMutex
+			var activeHandler http.Handler
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handlerMu.RLock()
+				h := activeHandler
+				handlerMu.RUnlock()
+				h.ServeHTTP(w, r)
+			}))
+			t.Cleanup(srv.Close)
+
+			buildServer := func() http.Handler {
+				return api.NewServer(svc, api.ServerConfig{
+					MaxUploadBytes: 64 << 20,
+					CookieSecure:   false,
+					PublicURL:      srv.URL,
+					OAuthAllowDCR:  true,
+					MCPHandler:     tc.handler(svc),
+				})
+			}
+			activeHandler = buildServer()
+			mcpURL := srv.URL + "/mcp"
+
+			cb := "https://oauth-redirect.example.test/r/recovery"
+			regBody, _ := json.Marshal(map[string]any{
+				"client_name":                "RecoveryClient",
+				"redirect_uris":              []string{cb},
+				"token_endpoint_auth_method": "none",
+			})
+			regResp, err := http.Post(srv.URL+"/oauth/register", "application/json", bytes.NewReader(regBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reg struct {
+				ClientID string `json:"client_id"`
+			}
+			_ = json.NewDecoder(regResp.Body).Decode(&reg)
+			_ = regResp.Body.Close()
+			if regResp.StatusCode != http.StatusCreated {
+				t.Fatalf("DCR failed: %d", regResp.StatusCode)
+			}
+
+			issueTokens := func(state string) (accessTok, refreshTok string) {
+				t.Helper()
+				verifier := "recovery-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz-" + state
+				code, _, gErr := simDriveBrowserConsent(t, srv.URL+"/oauth/authorize", srv.URL, reg.ClientID, cb, verifier, state, mcpURL, simConsentOptions{
+					Stories:         []string{"find_records", "process_inbox"},
+					GroupAccessMode: "selected",
+					GroupIDs:        []string{gA.ID},
+					OfflineAccess:   true,
+					Approve:         true,
+				})
+				if gErr != "" || code == "" {
+					t.Fatalf("consent (%s) failed: %q", state, gErr)
+				}
+				tok := simExchangeTokenQueryResource(t, srv.URL+"/oauth/token", mcpURL, reg.ClientID, "", "none", cb, code, verifier)
+				at, _ := tok["access_token"].(string)
+				rt, _ := tok["refresh_token"].(string)
+				if at == "" || rt == "" {
+					t.Fatalf("expected fresh access and refresh tokens (%s), got %v", state, tok)
+				}
+				return at, rt
+			}
+
+			// 1. Initial connection + disconnect (revoke) + reconnect with fresh OAuth credentials.
+			at1, rt1 := issueTokens("conn1")
+			sid1 := mcpInitialize(t, mcpURL, at1)
+			if tc.stateless && sid1 != "" {
+				t.Fatalf("stateless mode unexpectedly issued Mcp-Session-Id %q", sid1)
+			}
+			if !tc.stateless && sid1 == "" {
+				t.Fatal("stateful mode did not issue Mcp-Session-Id")
+			}
+			if txt, failed := mcpCallTool(t, mcpURL, at1, sid1, "records_list_ai_tasks", map[string]any{}); failed || !strings.Contains(txt, "Recovery test case") {
+				t.Fatalf("initial tools/call failed: failed=%v txt=%s", failed, txt)
+			}
+
+			// Stateful lifecycle check: GET /mcp SSE stream succeeds before disconnect.
+			if !tc.stateless {
+				sseCtx, sseCancel := context.WithCancel(ctx)
+				getSSE, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, mcpURL, nil)
+				getSSE.Header.Set("Authorization", "Bearer "+at1)
+				getSSE.Header.Set("Mcp-Session-Id", sid1)
+				getSSE.Header.Set("MCP-Protocol-Version", "2025-11-25")
+				getSSE.Header.Set("Accept", "text/event-stream")
+				rSSE, err := http.DefaultClient.Do(getSSE)
+				if err != nil {
+					sseCancel()
+					t.Fatal(err)
+				}
+				if rSSE.StatusCode != http.StatusOK || !strings.HasPrefix(rSSE.Header.Get("Content-Type"), "text/event-stream") {
+					sseCancel()
+					_ = rSSE.Body.Close()
+					t.Fatalf("stateful GET /mcp SSE failed: status=%d ct=%q", rSSE.StatusCode, rSSE.Header.Get("Content-Type"))
+				}
+				sseCancel()
+				_ = rSSE.Body.Close()
+			}
+
+			// Revoke old grant/token (disconnect).
+			revReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/oauth/revoke", strings.NewReader(url.Values{
+				"token":     {rt1},
+				"client_id": {reg.ClientID},
+			}.Encode()))
+			revReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			revResp, err := http.DefaultClient.Do(revReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = revResp.Body.Close()
+			if revResp.StatusCode != http.StatusOK {
+				t.Fatalf("revoke status=%d, want 200", revResp.StatusCode)
+			}
+			if oldSt, _, _ := postMCPJSONRPC(t, mcpURL, at1, sid1, "2025-11-25", toolsListBody); oldSt != http.StatusUnauthorized {
+				t.Fatalf("revoked token status=%d, want 401", oldSt)
+			}
+
+			// Reconnect with fresh OAuth credentials.
+			at2, _ := issueTokens("conn2")
+
+			// 2. Reuse of a stale MCP transport session ID with fresh OAuth credentials.
+			staleSID := sid1
+			if staleSID == "" {
+				staleSID = "stale-session-id-from-previous-connection"
+			}
+			staleSt, _, staleMsg := postMCPJSONRPC(t, mcpURL, at2, staleSID, "2025-11-25", toolsListBody)
+			if tc.stateless {
+				if staleSt != http.StatusOK || staleMsg.Error != nil || !strings.Contains(string(staleMsg.Result), "records_list_ai_tasks") {
+					t.Fatalf("stateless POST with stale session ID failed: status=%d err=%+v", staleSt, staleMsg.Error)
+				}
+			} else {
+				// In stateful mode, sessions are stored only in memory: an unknown stale session ID
+				// returns 404, and after DELETE the prior session ID also returns 404.
+				unknownSt, _, _ := postMCPJSONRPC(t, mcpURL, at2, "stale-session-id-from-previous-connection", "2025-11-25", toolsListBody)
+				if unknownSt != http.StatusNotFound {
+					t.Fatalf("stateful POST with unknown stale session ID status=%d, want 404", unknownSt)
+				}
+				delReq, _ := http.NewRequest(http.MethodDelete, mcpURL, nil)
+				delReq.Header.Set("Authorization", "Bearer "+at2)
+				delReq.Header.Set("Mcp-Session-Id", staleSID)
+				delReq.Header.Set("MCP-Protocol-Version", "2025-11-25")
+				rDel, err := http.DefaultClient.Do(delReq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = rDel.Body.Close()
+				if rDel.StatusCode != http.StatusNoContent && rDel.StatusCode != http.StatusOK {
+					t.Fatalf("stateful DELETE /mcp status=%d, want 204 or 200", rDel.StatusCode)
+				}
+				afterDelSt, _, _ := postMCPJSONRPC(t, mcpURL, at2, staleSID, "2025-11-25", toolsListBody)
+				if afterDelSt != http.StatusNotFound {
+					t.Fatalf("stateful POST after DELETE status=%d, want 404", afterDelSt)
+				}
+			}
+
+			// Establish a pre-restart session on conn2.
+			preRestartSID := mcpInitialize(t, mcpURL, at2)
+
+			// 3. Authenticated requests after a server restart (new api.Server + new MCPHandler, same DB & blobs).
+			handlerMu.Lock()
+			activeHandler = buildServer()
+			handlerMu.Unlock()
+
+			if tc.stateless {
+				// Succeeds immediately both without and with a stale session ID.
+				for _, sid := range []string{"", "pre-restart-session-id"} {
+					st, _, msg := postMCPJSONRPC(t, mcpURL, at2, sid, "2025-11-25", toolsListBody)
+					if st != http.StatusOK || msg.Error != nil || !strings.Contains(string(msg.Result), "records_list_ai_tasks") {
+						t.Fatalf("stateless POST after restart (sid=%q) failed: status=%d err=%+v", sid, st, msg.Error)
+					}
+				}
+			} else {
+				// Stateful drops in-memory sessions on restart -> 404 until fresh initialize.
+				st, _, _ := postMCPJSONRPC(t, mcpURL, at2, preRestartSID, "2025-11-25", toolsListBody)
+				if st != http.StatusNotFound {
+					t.Fatalf("stateful POST with pre-restart session ID status=%d, want 404", st)
+				}
+				recoveredSID := mcpInitialize(t, mcpURL, at2)
+				if txt, failed := mcpCallTool(t, mcpURL, at2, recoveredSID, "records_list_ai_tasks", map[string]any{}); failed || !strings.Contains(txt, "Recovery test case") {
+					t.Fatalf("stateful recovery after restart failed: failed=%v txt=%s", failed, txt)
+				}
+			}
+
+			// 4. Subsequent recovery requests without Authorization -> 401 with resource_metadata in BOTH modes.
+			for _, reqSpec := range []struct {
+				method string
+				sid    string
+				body   string
+			}{
+				{http.MethodPost, "", initBody},
+				{http.MethodPost, "stale-session-id", toolsListBody},
+				{http.MethodDelete, "", ""},
+				{http.MethodDelete, "stale-session-id", ""},
+			} {
+				var bodyReader io.Reader
+				if reqSpec.body != "" {
+					bodyReader = strings.NewReader(reqSpec.body)
+				}
+				req, _ := http.NewRequest(reqSpec.method, mcpURL, bodyReader)
+				if reqSpec.method == http.MethodPost {
+					req.Header.Set("Content-Type", "application/json; charset=utf-8")
+					req.Header.Set("Accept", "application/json, text/event-stream")
+				}
+				if reqSpec.sid != "" {
+					req.Header.Set("Mcp-Session-Id", reqSpec.sid)
+				}
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusUnauthorized {
+					t.Fatalf("%s unauthenticated %s (sid=%q) status=%d, want 401", tc.name, reqSpec.method, reqSpec.sid, resp.StatusCode)
+				}
+				_ = parseWWWAuthenticateResourceMetadata(t, resp.Header.Get("WWW-Authenticate"))
+			}
+		})
+	}
+}
+
+func TestOAuthConsentDiagnosticsEffectiveScopeCount(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	sqlDB, err := db.Open(ctx, filepath.Join(tmp, "records.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	blobs, err := storage.New(filepath.Join(tmp, "blobs"), 16<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{
+		OAuthAccessTTL:   time.Hour,
+		OAuthRefreshTTL:  24 * time.Hour,
+		OAuthAuthCodeTTL: 5 * time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		Email:       "owner@example.test",
+		DisplayName: "Owner",
+		Password:    "correct-horse-battery",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	human := &domain.Actor{
+		Kind:               domain.ActorHuman,
+		AccountID:          acc.ID,
+		DisplayName:        acc.DisplayName,
+		Email:              acc.Email,
+		SelfContactID:      acc.SelfContactID,
+		AllowUncategorized: true,
+		IsAdmin:            true,
+	}
+	gName := "Household"
+	gA, err := svc.CreateGroup(ctx, human, records.CreateGroupInput{Name: &gName, DefaultCurrency: "AUD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	var handler http.Handler
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	handler = api.NewServer(svc, api.ServerConfig{
+		MaxUploadBytes:   16 << 20,
+		PublicURL:        srv.URL,
+		OAuthAllowDCR:    true,
+		OAuthDiagnostics: true,
+		Logger:           logger,
+		MCPHandler:       mcpserver.NewHTTPHandler(svc),
+	})
+
+	cb := "https://oauth-redirect.example.test/r/diag"
+	regBody, _ := json.Marshal(map[string]any{
+		"client_name":                "DiagClient",
+		"redirect_uris":              []string{cb},
+		"token_endpoint_auth_method": "none",
+	})
+	regResp, err := http.Post(srv.URL+"/oauth/register", "application/json", bytes.NewReader(regBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reg struct {
+		ClientID string `json:"client_id"`
+	}
+	_ = json.NewDecoder(regResp.Body).Decode(&reg)
+	_ = regResp.Body.Close()
+
+	verifier := "diag-scope-count-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
+	stories := []string{"find_records", "process_inbox"}
+	code, _, gErr := simDriveBrowserConsent(t, srv.URL+"/oauth/authorize", srv.URL, reg.ClientID, cb, verifier, "diag1", srv.URL+"/mcp", simConsentOptions{
+		Stories:         stories,
+		GroupAccessMode: "selected",
+		GroupIDs:        []string{gA.ID},
+		OfflineAccess:   true,
+		Approve:         true,
+	})
+	if gErr != "" || code == "" {
+		t.Fatalf("consent failed: err=%q", gErr)
+	}
+
+	wantEffective, err := domain.ExpandPermissionStories(stories, []string{domain.ScopeOfflineAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wantEffective) != 7 {
+		t.Fatalf("unexpected effective scope count fixture: %v", wantEffective)
+	}
+
+	var sawRendered, sawApproved bool
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			continue
+		}
+		if entry["stage"] == "oauth.authorize" && entry["result"] == "consent_rendered" {
+			sawRendered = true
+			if _, ok := entry["requested_scope_count"]; !ok {
+				t.Errorf("consent_rendered missing requested_scope_count: %v", entry)
+			}
+			if _, ok := entry["scope_count"]; ok {
+				t.Errorf("consent_rendered should use requested_scope_count, not scope_count: %v", entry)
+			}
+		}
+		if entry["stage"] == "oauth.consent" && entry["result"] == "approved" {
+			sawApproved = true
+			if got := int(entry["scope_count"].(float64)); got != len(wantEffective) {
+				t.Errorf("oauth.consent approved scope_count=%d, want %d (expanded effective scopes)", got, len(wantEffective))
+			}
+			if got := int(entry["story_count"].(float64)); got != len(stories) {
+				t.Errorf("oauth.consent approved story_count=%d, want %d", got, len(stories))
+			}
+		}
+	}
+	if !sawRendered || !sawApproved {
+		t.Fatalf("expected both consent_rendered (%v) and approved (%v) log entries; logs:\n%s", sawRendered, sawApproved, logs.String())
 	}
 }

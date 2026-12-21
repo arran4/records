@@ -3,12 +3,16 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -22,21 +26,41 @@ import (
 
 const skillResourceURI = "records://skill/SKILL.md"
 
+// serverInstructions is the baseline workflow guide; no separately installed skill is required.
+const serverInstructions = `Records stores receipt/invoice evidence and proposed facts for human review. You can never approve; every proposal stays pending_review. Never invent merchants, dates, prices, tax or payment details; put doubts in questions.
+
+Workflow A - user gives you receipt photos/documents and asks to add them:
+1. records_get_context (once) to reuse merchant ids/branches, groups and rules. Do not set a group or split unless the user, a note or a rule says so; group membership alone is not split intent.
+2. For each distinct receipt call records_capture_case once with files (original bytes: use path on a local server, else content_base64; never re-type or alter them) AND facts read from the image: document_kind, vendor, record_date, currency, total_minor, tax/discount, and ALL legible purchased lines (description, quantity, unit_price_minor, line_total_minor) in integer minor units, with itemisation=complete|partial|summary_only|unreadable. Line totals cannot be negative: record discounts in discount_minor (receipt or line). Use a fresh idempotency_key per receipt and reuse it to retry. Several images of one receipt go in one call; separate receipts need separate calls (facts are not copied across cases).
+3. Check each result: cases[].attachments[].sha256, approval_state=pending_review and validation.discrepancies; fix gaps with records_submit_proposal using the case's revision_id.
+If you cannot read the image bytes or cannot send them, do NOT claim the original was stored: ask the user to upload it in the Records web inbox, then use Workflow B.
+
+Workflow B - process queued work: records_list_ai_tasks, records_claim_ai_task (lease), records_read_attachment (use the preview or REST for >5 MiB), then records_submit_proposal with base_revision_id and lease_id.
+
+Workflow C - correct/enrich or verify: records_search_cases, records_get_case, then records_submit_proposal with the current revision_id (keep line ids and human edits; on revision_conflict re-read). Full guidance: ` + skillResourceURI
+
 // NewServer creates an MCP server exposing deliberate, scoped Records tools
 // backed by the shared application service layer.
-func NewServer(svc *records.Records) *mcp.Server {
+func NewServer(svc *records.Records) *mcp.Server { return newServer(svc, false) }
+
+// NewLocalServer is NewServer for the local stdio transport, where the agent
+// shares the user's machine: tools may also read original files by absolute
+// path so the model never has to re-type image bytes. Never use it for HTTP.
+func NewLocalServer(svc *records.Records) *mcp.Server { return newServer(svc, true) }
+
+func newServer(svc *records.Records, localFiles bool) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "records",
 		Title:   "Records",
 		Version: svc.AppVersion(),
 	}, &mcp.ServerOptions{
-		Instructions: "Records external-agent MCP server. Workflow: call records_get_context, discover tasks via records_list_ai_tasks, acquire a lease with records_claim_ai_task, inspect attachments (use derived preview or authenticated REST GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content for >5 MiB files), submit proposals with records_submit_proposal using base_revision_id + lease_id, and never fabricate missing data or expect automatic human approval. Full guidance: " + skillResourceURI,
+		Instructions: serverInstructions,
 		KeepAlive:    30 * time.Second,
 	})
 
 	srv.AddReceivingMiddleware(mcpLoggingMiddleware)
 	registerResources(srv)
-	registerTools(srv, svc)
+	registerTools(srv, svc, localFiles)
 	return srv
 }
 
@@ -93,14 +117,19 @@ func registerResources(srv *mcp.Server) {
 	})
 }
 
-// NewHTTPHandler returns a Streamable HTTP MCP handler wrapped with explicit
-// cross-origin protection. The caller must wrap it in authentication middleware
+// NewHTTPHandler returns a stateless Streamable HTTP MCP handler wrapped with
+// explicit cross-origin protection. Records /mcp exposes only tools and a
+// static resource (no server-initiated requests or standalone SSE push), so
+// stateless mode avoids in-memory session IDs that return 404 after reconnects
+// or server restarts. The caller must wrap it in authentication middleware
 // that populates api.WithActor(ctx, actor).
 func NewHTTPHandler(svc *records.Records) http.Handler {
 	srv := NewServer(svc)
 	h := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		return srv
-	}, nil)
+	}, &mcp.StreamableHTTPOptions{
+		Stateless: true,
+	})
 	return http.NewCrossOriginProtection().Handler(h)
 }
 
@@ -137,11 +166,12 @@ type SearchCasesInput struct {
 }
 
 type CaptureFilePayload struct {
-	Filename      string `json:"filename" jsonschema:"Original filename"`
+	Filename      string `json:"filename,omitempty" jsonschema:"Original filename (required unless path is given)"`
 	MimeType      string `json:"mime_type,omitempty" jsonschema:"Optional declared MIME type"`
 	Role          string `json:"role,omitempty" jsonschema:"original or preview (default original)"`
 	ContentBase64 string `json:"content_base64,omitempty" jsonschema:"Base64-encoded file bytes"`
 	Text          string `json:"text,omitempty" jsonschema:"UTF-8 text content when not using content_base64"`
+	Path          string `json:"path,omitempty" jsonschema:"Absolute local file path (local stdio server only); preferred for photos so bytes are stored verbatim without being re-typed"`
 }
 
 type CaptureCaseInput struct {
@@ -153,10 +183,12 @@ type CaptureCaseInput struct {
 	Files          []CaptureFilePayload `json:"files,omitempty" jsonschema:"Optional attached files"`
 	Facts          *domain.RecordFacts  `json:"facts,omitempty" jsonschema:"Optional initial extraction facts (leaves case in pending_review)"`
 	Model          string               `json:"model,omitempty" jsonschema:"Optional extracting model identifier"`
+	IdempotencyKey string               `json:"idempotency_key,omitempty" jsonschema:"Client-generated unique key per receipt; resending the same key and payload returns the original case(s) instead of creating duplicates"`
 }
 
 type CaptureCaseOutput struct {
-	Cases []domain.Case `json:"cases"`
+	Cases    []domain.Case `json:"cases"`
+	Replayed bool          `json:"replayed,omitempty"`
 }
 
 type UploadAttachmentInput struct {
@@ -164,10 +196,11 @@ type UploadAttachmentInput struct {
 	BaseRevisionID string `json:"base_revision_id,omitempty" jsonschema:"Optional optimistic base revision UUID"`
 	Role           string `json:"role,omitempty" jsonschema:"original or preview (default original)"`
 	DerivedFromID  string `json:"derived_from_id,omitempty" jsonschema:"Original attachment UUID when role=preview"`
-	Filename       string `json:"filename" jsonschema:"Display filename"`
+	Filename       string `json:"filename,omitempty" jsonschema:"Display filename (required unless path is given)"`
 	MimeType       string `json:"mime_type,omitempty" jsonschema:"Optional MIME type"`
 	ContentBase64  string `json:"content_base64,omitempty" jsonschema:"Base64-encoded file bytes"`
 	Text           string `json:"text,omitempty" jsonschema:"UTF-8 text content when not using content_base64"`
+	Path           string `json:"path,omitempty" jsonschema:"Absolute local file path (local stdio server only)"`
 }
 
 type ListAITasksInput struct {
@@ -244,7 +277,27 @@ func decodeFilePayload(b64, txt string) ([]byte, error) {
 	return []byte(txt), nil
 }
 
-func registerTools(srv *mcp.Server, svc *records.Records) {
+// openLocalFile opens an absolute path for streaming into storage. Only the
+// local stdio server enables it; hosted servers must never read server paths.
+func openLocalFile(enabled bool, path string) (*os.File, error) {
+	if !enabled {
+		return nil, domain.ValidationError("path_unsupported", "path is only available on the local stdio MCP server; send content_base64, or ask the user to upload the file in the Records web inbox", nil)
+	}
+	if !filepath.IsAbs(path) {
+		return nil, domain.ValidationError("invalid_path", "path must be absolute", nil)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, domain.ValidationError("invalid_path", "cannot open path: "+err.Error(), nil)
+	}
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, domain.ValidationError("invalid_path", "path must be a regular file", nil)
+	}
+	return f, nil
+}
+
+func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_get_context",
 		Description: "Fetch authorized groups, contacts, vendors, branches, context notes, and standing rules.",
@@ -279,11 +332,48 @@ func registerTools(srv *mcp.Server, svc *records.Records) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_capture_case",
-		Description: "Create one or more cases with attachments, capture note, processing mode, and optional initial extraction facts.",
+		Description: "Store original receipt/document files as evidence and, in the same call, record extracted facts (merchant, date, totals, all legible purchased lines) as a pending_review proposal. One call per distinct receipt; several images of one receipt go together. Attach files with content_base64, or with an absolute path when the server is local (stdio) so photo bytes are never re-typed. Without facts the case is only queued for processing. Facts are never copied across cases, so facts with separate_cases and several files is rejected. Pass idempotency_key to make retries safe.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in CaptureCaseInput) (*mcp.CallToolResult, *CaptureCaseOutput, error) {
 		actor, err := requireActor(ctx)
 		if err != nil {
 			return nil, nil, formatErr(err)
+		}
+		if in.Facts != nil && in.SeparateCases && len(in.Files) > 1 {
+			return nil, nil, domain.ValidationError("facts_need_one_case", "facts describe a single receipt: capture each receipt with its own call instead of separate_cases", nil)
+		}
+		hashIn := in
+		hashIn.Files = make([]CaptureFilePayload, len(in.Files))
+		for i, f := range in.Files {
+			h := sha256.New()
+			io.WriteString(h, f.ContentBase64+"\x00"+f.Text)
+			if f.Path != "" {
+				if lf, lErr := openLocalFile(localFiles, f.Path); lErr == nil {
+					_, _ = io.Copy(h, lf)
+					_ = lf.Close()
+				}
+			}
+			hashIn.Files[i] = CaptureFilePayload{Filename: f.Filename, MimeType: f.MimeType, Role: f.Role, Text: hex.EncodeToString(h.Sum(nil)), Path: filepath.Base(f.Path)}
+		}
+		reqHash := records.HashIdempotencyPayload(hashIn)
+		const idemOp = "mcp.captureCase"
+		hit, _, prior, err := svc.CheckIdempotency(ctx, actor.AccountID, idemOp, in.IdempotencyKey, reqHash)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		if hit {
+			var ids []string
+			if err := json.Unmarshal([]byte(prior), &ids); err != nil {
+				return nil, nil, err
+			}
+			out := &CaptureCaseOutput{Replayed: true}
+			for _, id := range ids {
+				c, err := svc.GetCase(ctx, actor, id)
+				if err != nil {
+					return nil, nil, formatErr(err)
+				}
+				out.Cases = append(out.Cases, *c)
+			}
+			return nil, out, nil
 		}
 		scope := domain.Scope{Kind: domain.ScopeKind(in.ScopeKind), GroupID: in.GroupID}
 		if scope.Kind == "" {
@@ -291,18 +381,36 @@ func registerTools(srv *mcp.Server, svc *records.Records) {
 		}
 		var files []records.CaptureFileInput
 		for _, f := range in.Files {
-			data, dErr := decodeFilePayload(f.ContentBase64, f.Text)
-			if dErr != nil {
-				return nil, nil, fmt.Errorf("invalid base64 for %q: %w", f.Filename, dErr)
+			var rd io.Reader
+			name := f.Filename
+			if f.Path != "" {
+				lf, lErr := openLocalFile(localFiles, f.Path)
+				if lErr != nil {
+					return nil, nil, formatErr(lErr)
+				}
+				defer lf.Close()
+				rd = lf
+				if name == "" {
+					name = filepath.Base(f.Path)
+				}
+			} else {
+				if name == "" {
+					return nil, nil, domain.ValidationError("filename_required", "filename is required unless path is given", nil)
+				}
+				data, dErr := decodeFilePayload(f.ContentBase64, f.Text)
+				if dErr != nil {
+					return nil, nil, fmt.Errorf("invalid base64 for %q: %w", f.Filename, dErr)
+				}
+				rd = bytes.NewReader(data)
 			}
 			role := storage.Role(f.Role)
 			if role == "" {
 				role = storage.RoleOriginal
 			}
 			files = append(files, records.CaptureFileInput{
-				Filename:     f.Filename,
+				Filename:     name,
 				DeclaredMime: f.MimeType,
-				Reader:       bytes.NewReader(data),
+				Reader:       rd,
 				Role:         role,
 				Source:       "mcp",
 			})
@@ -319,6 +427,13 @@ func registerTools(srv *mcp.Server, svc *records.Records) {
 		if err != nil {
 			return nil, nil, formatErr(err)
 		}
+		ids := make([]string, len(created))
+		for i, c := range created {
+			ids[i] = c.ID
+		}
+		if err := svc.SaveIdempotency(ctx, actor.AccountID, idemOp, in.IdempotencyKey, reqHash, 200, ids); err != nil {
+			slog.WarnContext(ctx, "records.event", "stage", "mcp.idempotency_save", "result", "error", "error", err.Error())
+		}
 		return nil, &CaptureCaseOutput{Cases: created}, nil
 	})
 
@@ -330,19 +445,37 @@ func registerTools(srv *mcp.Server, svc *records.Records) {
 		if err != nil {
 			return nil, nil, formatErr(err)
 		}
-		data, err := decodeFilePayload(in.ContentBase64, in.Text)
-		if err != nil {
-			return nil, nil, fmt.Errorf("invalid base64 payload: %w", err)
+		var rd io.Reader
+		name := in.Filename
+		if in.Path != "" {
+			lf, lErr := openLocalFile(localFiles, in.Path)
+			if lErr != nil {
+				return nil, nil, formatErr(lErr)
+			}
+			defer lf.Close()
+			rd = lf
+			if name == "" {
+				name = filepath.Base(in.Path)
+			}
+		} else {
+			if name == "" {
+				return nil, nil, domain.ValidationError("filename_required", "filename is required unless path is given", nil)
+			}
+			data, dErr := decodeFilePayload(in.ContentBase64, in.Text)
+			if dErr != nil {
+				return nil, nil, fmt.Errorf("invalid base64 payload: %w", dErr)
+			}
+			rd = bytes.NewReader(data)
 		}
 		att, err := svc.AttachFile(ctx, actor, records.AttachFileInput{
 			CaseID:         in.CaseID,
 			BaseRevisionID: in.BaseRevisionID,
 			Role:           storage.Role(in.Role),
 			DerivedFromID:  in.DerivedFromID,
-			Filename:       in.Filename,
+			Filename:       name,
 			DeclaredMime:   in.MimeType,
 			Source:         "mcp",
-			Reader:         bytes.NewReader(data),
+			Reader:         rd,
 		})
 		return nil, att, formatErr(err)
 	})
@@ -448,7 +581,7 @@ func registerTools(srv *mcp.Server, svc *records.Records) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_submit_proposal",
-		Description: "Submit a versioned extraction/classification/allocation/asset proposal with base_revision_id guard.",
+		Description: "Submit extracted or corrected facts (including all legible lines and itemisation completeness) as a pending_review proposal against the case's current revision_id. A lease is only needed for claimed queue tasks. It never approves; humans approve separately.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SubmitProposalInput) (*mcp.CallToolResult, *domain.Case, error) {
 		actor, err := requireActor(ctx)
 		if err != nil {

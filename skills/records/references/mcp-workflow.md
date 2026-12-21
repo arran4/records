@@ -77,7 +77,29 @@ curl -fsSL \
 
 Original evidence bytes on the server remain immutable regardless of how previews or extractions are submitted.
 
-## 5. Submitting a Proposal Example
+## 5. Receipt photos: capture and itemise in one call
+
+Local stdio servers (`records mcp`) accept `files[].path` (absolute) so the original bytes are stored verbatim without being re-typed by the model. Hosted HTTP servers do not read server paths; send `content_base64`, or, if the client cannot transmit the image, have the user upload it in the web inbox and process the queue (section 6).
+
+```json
+{
+  "idempotency_key": "receipt-2026-03-14-grocer",
+  "files": [{ "path": "/home/me/receipts/grocer.png", "mime_type": "image/png" }],
+  "facts": {
+    "document_kind": "receipt", "vendor_name": "Example Grocer", "record_date": "2026-03-14",
+    "currency": "AUD", "total_minor": 1258, "discount_minor": 100, "itemisation": "complete",
+    "lines": [
+      { "description": "Milk 2L", "quantity": "1", "line_total_minor": 320 },
+      { "description": "Bread loaf", "quantity": "1", "line_total_minor": 450 },
+      { "description": "Bananas", "quantity": "1.2", "unit": "kg", "unit_price_minor": 490, "line_total_minor": 588 }
+    ]
+  }
+}
+```
+
+The result lists each case with `attachments[].sha256`, `approval_state: "pending_review"` and `validation` (`discrepancies` need review; `warnings` are advisory completeness notes). Resending the same `idempotency_key` and payload returns the same case with `replayed: true`; this is not an exactly-once guarantee for concurrent duplicate calls.
+
+## 6. Submitting a Proposal Example
 
 ```json
 {
