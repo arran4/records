@@ -76,7 +76,7 @@
         <h2>Persistent access</h2>
         <div class="list">
           <label class="check">
-            <input type="checkbox" name="offline_access" value="true" >
+            <input type="checkbox" name="offline_access" value="true" checked>
             <span><code>offline_access</code> &mdash; Keep this assistant connected using rotating refresh tokens</span>
           </label>
         </div>
@@ -140,6 +140,13 @@
           el.addEventListener('change', syncGroups);
         });
         syncGroups();
+        try {
+          if (typeof BroadcastChannel === 'function') {
+            var ch = new BroadcastChannel('records_auth');
+            ch.postMessage({ type: 'session_changed' });
+            ch.close();
+          }
+        } catch (e) {}
       })();
     </script>
     <footer>Records {{.Version}}</footer>

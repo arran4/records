@@ -367,3 +367,32 @@ export function buildConnectionDiagnostics(oauthStatus, currentOrigin = '') {
     ],
   };
 }
+
+/**
+ * Reports whether an API error represents a rejected/stale CSRF token.
+ * @param {any} err
+ */
+export function isCSRFError(err) {
+  if (!err || err.status !== 403) return false;
+  if (err.code === 'csrf_invalid') return true;
+  return /invalid or missing csrf token/i.test(String(err.message || ''));
+}
+
+/**
+ * Classifies how browser authentication state changed across tabs.
+ * @param {object|null} prevAuth
+ * @param {object|null} nextAuth
+ * @returns {'same'|'logged_out'|'account_switched'|'logged_in'}
+ */
+export function classifySessionTransition(prevAuth, nextAuth) {
+  const wasAuth = Boolean(prevAuth?.authenticated);
+  const isAuth = Boolean(nextAuth?.authenticated);
+  if (!wasAuth && isAuth) return 'logged_in';
+  if (wasAuth && !isAuth) return 'logged_out';
+  if (wasAuth && isAuth) {
+    const prevID = prevAuth?.actor?.account_id || '';
+    const nextID = nextAuth?.actor?.account_id || '';
+    if (prevID && nextID && prevID !== nextID) return 'account_switched';
+  }
+  return 'same';
+}

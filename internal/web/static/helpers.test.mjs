@@ -17,6 +17,8 @@ import {
   authMethodLabel,
   credentialBoundaryText,
   buildConnectionDiagnostics,
+  isCSRFError,
+  classifySessionTransition,
 } from './helpers.js';
 
 test('currency formatting and parsing across exponents', () => {
@@ -299,4 +301,20 @@ test('buildConnectionDiagnostics distinguishes OAuth disabled, manual OAuth, and
   assert.equal(proxied.browserUrl, "http://127.0.0.1:8080");
   assert.equal(proxied.mcpUrl, "https://records.example.com/service's/mcp");
   assert.match(proxied.diagnosticCommands[0].command, /service'"'"'s/);
+});
+
+test('isCSRFError and classifySessionTransition handle multi-tab session refresh', () => {
+  assert.equal(isCSRFError({ status: 403, code: 'csrf_invalid', message: 'invalid or missing CSRF token' }), true);
+  assert.equal(isCSRFError({ status: 403, code: 'forbidden', message: 'invalid or missing CSRF token' }), true);
+  assert.equal(isCSRFError({ status: 403, code: 'forbidden', message: 'human access required' }), false);
+  assert.equal(isCSRFError({ status: 401, code: 'csrf_invalid', message: 'invalid or missing CSRF token' }), false);
+
+  const accA = { authenticated: true, actor: { account_id: 'a' } };
+  const accB = { authenticated: true, actor: { account_id: 'b' } };
+  const anon = { authenticated: false };
+  assert.equal(classifySessionTransition(accA, accA), 'same');
+  assert.equal(classifySessionTransition(accA, anon), 'logged_out');
+  assert.equal(classifySessionTransition(accA, accB), 'account_switched');
+  assert.equal(classifySessionTransition(anon, accA), 'logged_in');
+  assert.equal(classifySessionTransition(anon, anon), 'same');
 });
