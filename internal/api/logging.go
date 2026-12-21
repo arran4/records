@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arran4/records/internal/domain"
@@ -96,11 +97,39 @@ func safeRouteLabel(r *http.Request) string {
 	}
 }
 
+const healthCheckLogInterval = 5 * time.Minute
+
+// healthCheckLog counts successful probes in memory, per server. The next
+// successful probe after the interval reports the window; no timer is needed.
+type healthCheckLog struct {
+	mu      sync.Mutex
+	started time.Time
+	count   uint64
+}
+
+func (h *healthCheckLog) record() (uint64, time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	now := time.Now()
+	if h.started.IsZero() {
+		h.started = now
+	}
+	h.count++
+	elapsed := now.Sub(h.started)
+	if elapsed < healthCheckLogInterval {
+		return 0, 0
+	}
+	count := h.count
+	h.started, h.count = now, 0
+	return count, elapsed
+}
+
 func isQuietSuccess(route string, status int) bool {
 	if status < 200 || status >= 400 {
 		return false
 	}
-	return route == "/healthz" || route == "GET /healthz" || route == "/" || route == "static_or_spa"
+	return route == "/" || route == "static_or_spa"
 }
 
 func (s *Server) requestLoggingMiddleware(next http.Handler) http.Handler {
@@ -115,6 +144,17 @@ func (s *Server) requestLoggingMiddleware(next http.Handler) http.Handler {
 
 		durMs := time.Since(start).Milliseconds()
 		route := safeRouteLabel(req)
+		if route == "GET /healthz" && sr.status == http.StatusOK {
+			if count, elapsed := s.healthChecks.record(); count != 0 {
+				s.logger().DebugContext(req.Context(), "http.health_checks",
+					"route", route,
+					"status", http.StatusOK,
+					"count", count,
+					"window_ms", elapsed.Milliseconds(),
+				)
+			}
+			return
+		}
 		level := slog.LevelInfo
 		if isQuietSuccess(route, sr.status) {
 			level = slog.LevelDebug
