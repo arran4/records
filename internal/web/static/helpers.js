@@ -240,32 +240,79 @@ export function deriveReviewActions(c) {
   };
 }
 
-export function renderPermissionFields(policy, prefix, groups, oauth = false) {
+export function authMethodLabel(method) {
+  switch (method) {
+    case 'none':
+      return 'Public sign-in (PKCE, no secret)';
+    case 'client_secret_basic':
+      return 'Confidential app (HTTP Basic secret)';
+    case 'client_secret_post':
+      return 'Confidential app (POST secret)';
+    default:
+      return String(method || 'Unknown');
+  }
+}
+
+export function renderRedirectURIRows(prefix, uris = ['']) {
+  const list = Array.isArray(uris) && uris.length ? uris : [''];
+  return list.map((uri, idx) => `
+    <div class="redirect-uri-row" data-redirect-row="${esc(prefix)}">
+      <input type="url" class="${esc(prefix)}-redirect-uri" value="${esc(uri)}" placeholder="https://oauth-redirect.googleusercontent.com/r/..." aria-label="Redirect URI ${idx + 1}">
+      <button type="button" data-remove-redirect-row="${esc(prefix)}">Remove</button>
+    </div>`).join('');
+}
+
+export function renderPermissionFields(policy, prefix, groups, oauth = false, initial = null) {
   const scopes = (oauth ? policy.oauth_scopes : policy.agent_scopes).filter((scope) => scope !== 'human:approve' && scope !== 'offline_access');
+  const stories = policy.stories || [];
+  const initScopes = new Set(initial?.scopes || []);
+  const checkedStories = new Set();
+  const coveredByStories = new Set();
+  if (initial) {
+    for (const story of stories) {
+      if (story.implemented && story.scopes?.length && story.scopes.every((sc) => initScopes.has(sc))) {
+        checkedStories.add(story.id);
+        for (const sc of story.scopes) coveredByStories.add(sc);
+      }
+    }
+  } else {
+    for (const story of stories) {
+      if (story.implemented && story.default) checkedStories.add(story.id);
+    }
+  }
+  const groupMode = initial?.group_access_mode || 'none';
+  const selectedGroups = new Set(initial?.allowed_group_ids || []);
+  const allowUncat = Boolean(initial?.allow_uncategorized);
+  const offlineChecked = Boolean(initial?.offline_access || (initial && initScopes.has('offline_access')));
+
   return `
-    <div class="fields">
-      <label class="field">Private Uncategorized access<select id="${prefix}Uncat"><option value="false">Denied</option><option value="true">Allowed</option></select></label>
-      <label class="field">Group access<select id="${prefix}GroupMode"><option value="none">No groups</option><option value="selected">Only selected groups below</option><option value="all">All my accessible groups</option></select></label>
-    </div>
-    <div class="stack" style="gap:4px">
+    <div class="stack" style="gap:6px">
       <small><b>What this assistant can do</b></small>
-      ${policy.stories.map((story) => `
-        <label style="display:flex;align-items:flex-start;gap:6px;font-size:0.86rem">
-          <input type="checkbox" class="${prefix}-story" value="${esc(story.id)}" ${story.implemented ? (story.default ? 'checked' : '') : 'disabled'}>
-          <span><strong>${esc(story.label)}</strong>${story.implemented ? '' : ' (planned)'} — ${esc(story.description)}<br><small>${esc(story.restrictions)}</small><br><small>${esc(story.scopes.join(', '))}</small></span>
+      ${stories.map((story) => `
+        <label class="check-row" style="font-size:0.86rem">
+          <input type="checkbox" class="${prefix}-story" value="${esc(story.id)}" ${story.implemented ? (checkedStories.has(story.id) ? 'checked' : '') : 'disabled'}>
+          <span><strong>${esc(story.label)}</strong>${story.implemented ? '' : ' (planned)'} — ${esc(story.description)}<br><small>${esc(story.restrictions)}</small></span>
         </label>`).join('')}
     </div>
-    <div class="stack" style="gap:4px">
-      <small><b>Selected groups</b> (used only with selected group access)</small>
-      <div class="row wrap" style="gap:10px">
-        ${groups.map((group) => `<label><input type="checkbox" class="${prefix}-group" value="${esc(group.id)}"> ${esc(group.display_name)}</label>`).join('')}
+    <div class="stack" style="gap:6px">
+      <small><b>Group access</b></small>
+      <div class="row wrap" style="gap:12px">
+        <label class="check-row"><input type="radio" name="${prefix}GroupMode" value="none" ${groupMode === 'none' ? 'checked' : ''}> <span>No groups</span></label>
+        <label class="check-row"><input type="radio" name="${prefix}GroupMode" value="all" ${groupMode === 'all' ? 'checked' : ''}> <span>All accessible groups</span></label>
+        <label class="check-row"><input type="radio" name="${prefix}GroupMode" value="selected" ${groupMode === 'selected' ? 'checked' : ''}> <span>Selected groups</span></label>
+      </div>
+      <div class="row wrap" style="gap:10px" data-group-list="${prefix}">
+        ${groups.map((group) => `<label class="check-row"><input type="checkbox" class="${prefix}-group" value="${esc(group.id)}" ${selectedGroups.has(group.id) ? 'checked' : ''} ${groupMode === 'selected' ? '' : 'disabled'}> <span>${esc(group.display_name)}</span></label>`).join('') || '<small>No groups available.</small>'}
       </div>
     </div>
-    ${oauth ? `<label><input type="checkbox" id="${prefix}Offline"> Allow persistent OAuth access if consented (offline_access)</label>` : ''}
+    <div class="stack" style="gap:4px">
+      <label class="check-row"><input type="checkbox" id="${prefix}Uncat" ${allowUncat ? 'checked' : ''}> <span>Allow private Uncategorized records</span></label>
+      ${oauth ? `<label class="check-row"><input type="checkbox" id="${prefix}Offline" ${offlineChecked ? 'checked' : ''}> <span>Allow persistent OAuth access if consented (offline_access)</span></label>` : ''}
+    </div>
     <details>
       <summary>Advanced: extra or custom machine scopes</summary>
       <div class="row wrap" style="gap:10px;margin-top:6px">
-        ${scopes.map((scope) => `<label><input type="checkbox" class="${prefix}-scope" value="${esc(scope)}"> <code>${esc(scope)}</code></label>`).join('')}
+        ${scopes.map((scope) => `<label class="check-row"><input type="checkbox" class="${prefix}-scope" value="${esc(scope)}" ${initial && initScopes.has(scope) && !coveredByStories.has(scope) ? 'checked' : ''}> <code>${esc(scope)}</code></label>`).join('')}
       </div>
     </details>`;
 }

@@ -13,6 +13,8 @@ import {
   deriveReviewActions,
   buildAIQueueRequest,
   renderPermissionFields,
+  renderRedirectURIRows,
+  authMethodLabel,
   credentialBoundaryText,
   buildConnectionDiagnostics,
 } from './helpers.js';
@@ -218,19 +220,59 @@ test('buildAIQueueRequest preserves the existing initial task unless facts or fe
 });
 
 test('permission controls keep group, Uncategorized and persistent OAuth access independent', () => {
-  const policy = { stories: [{ id: 'process_inbox', label: 'Process receipts', description: 'Process evidence', restrictions: 'No approval', scopes: ['cases:read'], implemented: true, default: true }], agent_scopes: ['cases:read', 'human:approve'], oauth_scopes: ['cases:read', 'offline_access'] };
+  const policy = {
+    stories: [{ id: 'process_inbox', label: 'Process receipts', description: 'Process evidence', restrictions: 'No approval', scopes: ['cases:read'], implemented: true, default: true }],
+    agent_scopes: ['cases:read', 'human:approve'],
+    oauth_scopes: ['cases:read', 'attachments:read', 'offline_access'],
+  };
   const groups = [{ id: 'g1', display_name: 'Household' }];
   const manual = renderPermissionFields(policy, 't', groups);
-  assert.match(manual, /id="tUncat"><option value="false">Denied/);
-  assert.match(manual, /id="tGroupMode"><option value="none">No groups/);
+  assert.match(manual, /type="radio" name="tGroupMode" value="none" checked/);
+  assert.match(manual, /type="radio" name="tGroupMode" value="all"/);
+  assert.match(manual, /type="radio" name="tGroupMode" value="selected"/);
+  assert.match(manual, /class="t-group" value="g1"\s+disabled/);
+  assert.match(manual, /id="tUncat"/);
   assert.match(manual, /class="t-story" value="process_inbox" checked/);
   assert.doesNotMatch(manual, /human:approve|tOffline/);
+  // Raw machine scopes appear only inside the Advanced <details> disclosure.
+  const beforeAdvanced = manual.split('<details>')[0];
+  assert.doesNotMatch(beforeAdvanced, /<code>cases:read<\/code>/);
+
   const oauth = renderPermissionFields(policy, 'oc', groups, true);
-  assert.match(oauth, /id="ocOffline">/);
+  assert.match(oauth, /id="ocOffline"/);
   assert.doesNotMatch(oauth, /class="oc-scope" value="offline_access"/);
+
+  // Edit mode pre-populates existing values and enables group checkboxes only for selected mode.
+  const edit = renderPermissionFields(policy, 'eoc', groups, true, {
+    scopes: ['cases:read', 'attachments:read', 'offline_access'],
+    group_access_mode: 'selected',
+    allowed_group_ids: ['g1'],
+    allow_uncategorized: true,
+    offline_access: true,
+  });
+  assert.match(edit, /type="radio" name="eocGroupMode" value="selected" checked/);
+  assert.match(edit, /class="eoc-group" value="g1" checked/);
+  assert.doesNotMatch(edit, /class="eoc-group" value="g1" checked disabled/);
+  assert.match(edit, /id="eocUncat" checked/);
+  assert.match(edit, /id="eocOffline" checked/);
+  assert.match(edit, /class="eoc-scope" value="attachments:read" checked/);
+  assert.doesNotMatch(edit, /class="eoc-scope" value="cases:read" checked/);
+
   assert.equal(credentialBoundaryText({ group_access_mode: 'none', allowed_group_ids: [], allow_uncategorized: true }, groups), 'No groups / Uncategorized allowed');
   assert.equal(credentialBoundaryText({ group_access_mode: 'selected', allowed_group_ids: ['g1'], allow_uncategorized: false }, groups), 'Household / No Uncategorized');
   assert.equal(credentialBoundaryText({ allowed_group_ids: [], allow_uncategorized: false }, groups), 'All accessible groups / No Uncategorized');
+});
+
+test('authMethodLabel and renderRedirectURIRows produce friendly labels and separate inputs', () => {
+  assert.equal(authMethodLabel('none'), 'Public sign-in (PKCE, no secret)');
+  assert.equal(authMethodLabel('client_secret_basic'), 'Confidential app (HTTP Basic secret)');
+  assert.equal(authMethodLabel('client_secret_post'), 'Confidential app (POST secret)');
+
+  const rows = renderRedirectURIRows('oc', ['https://a.example/cb1', 'https://b.example/cb2']);
+  assert.equal((rows.match(/class="oc-redirect-uri"/g) || []).length, 2);
+  assert.equal((rows.match(/data-remove-redirect-row="oc"/g) || []).length, 2);
+  assert.match(rows, /https:\/\/a\.example\/cb1/);
+  assert.match(rows, /https:\/\/b\.example\/cb2/);
 });
 
 test('buildConnectionDiagnostics distinguishes OAuth disabled, manual OAuth, and DCR URL-only onboarding', () => {

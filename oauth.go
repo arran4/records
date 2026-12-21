@@ -655,6 +655,243 @@ func (s *Records) ListAllOAuthClients(ctx context.Context) ([]domain.OAuthClient
 	return out, nil
 }
 
+type UpdateOAuthClientInput struct {
+	Name               *string  `json:"name,omitempty"`
+	RedirectURIs       []string `json:"redirect_uris,omitempty"`
+	GrantTypes         []string `json:"grant_types,omitempty"`
+	PermissionStories  []string `json:"permission_stories,omitempty"`
+	Scopes             []string `json:"scopes,omitempty"`
+	GroupAccessMode    *string  `json:"group_access_mode,omitempty"`
+	AllowedGroupIDs    []string `json:"allowed_group_ids,omitempty"`
+	AllowUncategorized *bool    `json:"allow_uncategorized,omitempty"`
+	RevokeGrants       bool     `json:"revoke_grants,omitempty"`
+}
+
+type UpdateOAuthClientResult struct {
+	Client                  *domain.OAuthClient `json:"client"`
+	PendingCodesInvalidated bool                `json:"pending_codes_invalidated"`
+	GrantsRevoked           bool                `json:"grants_revoked"`
+}
+
+func sortedStringsCopy(in []string) []string {
+	out := append([]string(nil), in...)
+	slices.Sort(out)
+	return out
+}
+
+func groupAccessNarrowed(oldGA, newGA domain.GroupAccess) bool {
+	switch oldGA.Mode {
+	case domain.GroupAccessAll:
+		return newGA.Mode != domain.GroupAccessAll
+	case domain.GroupAccessSelected:
+		if newGA.Mode == domain.GroupAccessNone {
+			return true
+		}
+		if newGA.Mode == domain.GroupAccessAll {
+			return false
+		}
+		for _, id := range oldGA.IDs {
+			if !slices.Contains(newGA.IDs, id) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+// UpdateOAuthClient safely edits an active manual OAuth client owned by actor (or any client for admins).
+// Display-name-only edits preserve secrets, pending codes, and active grants.
+// Callback or ceiling changes invalidate pending authorization codes.
+// Narrowing permission ceilings (or RevokeGrants=true) atomically revokes existing grants and tokens.
+// Widening ceilings never silently expands existing grants.
+func (s *Records) UpdateOAuthClient(ctx context.Context, actor *domain.Actor, clientID string, in UpdateOAuthClientInput) (*UpdateOAuthClientResult, error) {
+	if err := requireHuman(actor); err != nil {
+		return nil, err
+	}
+	var isAdmin int64
+	if actor.IsAdmin {
+		isAdmin = 1
+	}
+	now := s.now().Format(time.RFC3339Nano)
+	var result *UpdateOAuthClientResult
+
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		row, err := q.GetOAuthClientByID(ctx, strings.TrimSpace(clientID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.NotFoundError("OAuth client not found")
+		}
+		if err != nil {
+			return fmt.Errorf("lookup oauth client: %w", err)
+		}
+		if !actor.IsAdmin && (!row.OwnerAccountID.Valid || row.OwnerAccountID.String != actor.AccountID) {
+			return domain.NotFoundError("OAuth client not found")
+		}
+		if row.RevokedAt.Valid && row.RevokedAt.String != "" {
+			return domain.ConflictError("client_revoked", "cannot edit a revoked OAuth client", nil)
+		}
+		if row.RegistrationSource != "manual" {
+			return domain.ValidationError("dynamic_client_read_only", "dynamically registered OAuth clients cannot be edited; revoke them instead", nil)
+		}
+
+		oldName := row.Name
+		oldURIs := parseJSONSlice(row.RedirectUrisJson)
+		oldGrantTypes := parseJSONSlice(row.GrantTypesJson)
+		oldScopes := parseJSONSlice(row.ScopesJson)
+		oldGA := domain.GroupAccessFromStored(parseJSONSlice(row.AllowedGroupIdsJson))
+		oldAllowUncat := row.AllowUncategorized != 0
+
+		newName := oldName
+		if in.Name != nil {
+			newName = strings.TrimSpace(*in.Name)
+			if newName == "" {
+				return domain.ValidationError("invalid_client_metadata", "client name is required", nil)
+			}
+		}
+
+		newURIs := oldURIs
+		if in.RedirectURIs != nil {
+			deduped := dedupeStrings(in.RedirectURIs)
+			if len(deduped) == 0 {
+				return domain.ValidationError("invalid_redirect_uri", "at least one redirect_uri is required", nil)
+			}
+			newURIs = make([]string, 0, len(deduped))
+			for _, u := range deduped {
+				valid, vErr := ValidateRedirectURI(u, false)
+				if vErr != nil {
+					return vErr
+				}
+				newURIs = append(newURIs, valid)
+			}
+		}
+
+		newScopes := oldScopes
+		if in.PermissionStories != nil || in.Scopes != nil {
+			resolved, rErr := domain.ResolvePermissionScopes(in.PermissionStories, in.Scopes, nil)
+			if rErr != nil {
+				return rErr
+			}
+			validated, vErr := validateOAuthScopes(resolved, nil)
+			if vErr != nil {
+				return vErr
+			}
+			newScopes = validated
+		}
+
+		newGrantTypes := oldGrantTypes
+		if in.GrantTypes != nil {
+			validated, vErr := validateGrantTypes(in.GrantTypes, newScopes)
+			if vErr != nil {
+				return vErr
+			}
+			newGrantTypes = validated
+		} else if !slices.Contains(newScopes, domain.ScopeOfflineAccess) {
+			newGrantTypes = slices.DeleteFunc(append([]string(nil), oldGrantTypes...), func(gt string) bool {
+				return gt == "refresh_token"
+			})
+			if !slices.Contains(newGrantTypes, "authorization_code") {
+				newGrantTypes = []string{"authorization_code"}
+			}
+		} else if !slices.Contains(oldGrantTypes, "refresh_token") {
+			newGrantTypes = append(append([]string(nil), oldGrantTypes...), "refresh_token")
+		}
+
+		newGA := oldGA
+		if in.GroupAccessMode != nil || in.AllowedGroupIDs != nil {
+			mode := ""
+			if in.GroupAccessMode != nil {
+				mode = *in.GroupAccessMode
+			}
+			ga, gaErr := domain.ResolveGroupAccess(mode, in.AllowedGroupIDs)
+			if gaErr != nil {
+				return gaErr
+			}
+			for _, gid := range ga.IDs {
+				if err := requireGroupAccess(ctx, q, actor, gid); err != nil {
+					return domain.ForbiddenError(fmt.Sprintf("cannot bind OAuth client to inaccessible group %q", gid))
+				}
+			}
+			newGA = ga
+		}
+
+		newAllowUncat := oldAllowUncat
+		if in.AllowUncategorized != nil {
+			newAllowUncat = *in.AllowUncategorized
+		}
+		var newAllowUncatInt int64
+		if newAllowUncat {
+			newAllowUncatInt = 1
+		}
+
+		callbacksChanged := !slices.Equal(sortedStringsCopy(oldURIs), sortedStringsCopy(newURIs))
+		scopesNarrowed := false
+		for _, sc := range oldScopes {
+			if !slices.Contains(newScopes, sc) {
+				scopesNarrowed = true
+				break
+			}
+		}
+		ceilingChanged := !slices.Equal(sortedStringsCopy(oldScopes), sortedStringsCopy(newScopes)) ||
+			oldAllowUncat != newAllowUncat ||
+			oldGA.Mode != newGA.Mode ||
+			!slices.Equal(sortedStringsCopy(oldGA.IDs), sortedStringsCopy(newGA.IDs)) ||
+			!slices.Equal(sortedStringsCopy(oldGrantTypes), sortedStringsCopy(newGrantTypes))
+		narrowed := scopesNarrowed || (oldAllowUncat && !newAllowUncat) || groupAccessNarrowed(oldGA, newGA)
+
+		n, err := q.UpdateOAuthClient(ctx, sqlc.UpdateOAuthClientParams{
+			Name:                newName,
+			RedirectUrisJson:    encodeJSON(newURIs),
+			GrantTypesJson:      encodeJSON(newGrantTypes),
+			ScopesJson:          encodeJSON(newScopes),
+			AllowedGroupIdsJson: encodeJSON(newGA.StoredIDs()),
+			AllowUncategorized:  newAllowUncatInt,
+			UpdatedAt:           now,
+			ID:                  row.ID,
+			OwnerAccountID:      nullStr(actor.AccountID),
+			Column10:            isAdmin,
+		})
+		if err != nil {
+			return fmt.Errorf("update oauth client: %w", err)
+		}
+		if n == 0 {
+			return domain.ConflictError("client_update_failed", "OAuth client cannot be updated in its current state", nil)
+		}
+
+		var pendingInvalidated, grantsRevoked bool
+		if narrowed || in.RevokeGrants {
+			if err := revokeClientDependentsTx(ctx, q, row.ID, now); err != nil {
+				return err
+			}
+			pendingInvalidated = true
+			grantsRevoked = true
+		} else if callbacksChanged || ceilingChanged {
+			if err := q.InvalidatePendingOAuthCodes(ctx, sqlc.InvalidatePendingOAuthCodesParams{UsedAt: nullStr(now), ClientID: row.ID}); err != nil {
+				return err
+			}
+			pendingInvalidated = true
+		}
+
+		row.Name = newName
+		row.RedirectUrisJson = encodeJSON(newURIs)
+		row.GrantTypesJson = encodeJSON(newGrantTypes)
+		row.ScopesJson = encodeJSON(newScopes)
+		row.AllowedGroupIdsJson = encodeJSON(newGA.StoredIDs())
+		row.AllowUncategorized = newAllowUncatInt
+		row.UpdatedAt = now
+		result = &UpdateOAuthClientResult{
+			Client:                  mapOAuthClientRow(row),
+			PendingCodesInvalidated: pendingInvalidated,
+			GrantsRevoked:           grantsRevoked,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 // RevokeOAuthClient revokes a client and cascades revocation to all its grants and tokens.
 func (s *Records) RevokeOAuthClient(ctx context.Context, actor *domain.Actor, clientID string) error {
 	if err := requireHuman(actor); err != nil {

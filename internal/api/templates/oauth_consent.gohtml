@@ -65,8 +65,8 @@
         <div class="list">
           {{range .Stories}}
             <label class="check">
-              <input type="checkbox" name="story" value="{{.ID}}" >
-              <span><strong>{{.Label}}</strong><br><small>{{.Description}} <em>{{.Restrictions}}</em></small><br><small>Scopes: {{range .Scopes}}<code>{{.}}</code> {{end}}</small></span>
+              <input type="checkbox" name="story" value="{{.ID}}" {{if .Default}}checked{{end}}>
+              <span><strong>{{.Label}}</strong><br><small>{{.Description}} <em>{{.Restrictions}}</em></small></span>
             </label>
           {{end}}
         </div>
@@ -114,7 +114,7 @@
       <div class="list">
         {{range .Groups}}
           <label class="check">
-            <input type="checkbox" name="group_id" value="{{.ID}}">
+            <input type="checkbox" name="group_id" value="{{.ID}}" disabled>
             <span>{{.DisplayName}}</span>
           </label>
         {{end}}
@@ -126,6 +126,22 @@
         <button type="submit" name="action" value="approve" class="primary">Approve access</button>
       </div>
     </form>
+    <script>
+      (function () {
+        function syncGroups() {
+          var selected = document.querySelector('input[name="group_access_mode"]:checked');
+          var enable = selected && selected.value === 'selected';
+          document.querySelectorAll('input[name="group_id"]').forEach(function (el) {
+            el.disabled = !enable;
+            if (!enable) el.checked = false;
+          });
+        }
+        document.querySelectorAll('input[name="group_access_mode"]').forEach(function (el) {
+          el.addEventListener('change', syncGroups);
+        });
+        syncGroups();
+      })();
+    </script>
     <footer>Records {{.Version}}</footer>
   </main>
 </body>

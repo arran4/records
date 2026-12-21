@@ -133,6 +133,7 @@ func (s *Server) registerOAuthRoutes() {
 	// Human REST API for OAuth client & grant management (always available to authenticated humans).
 	s.mux.HandleFunc("GET /api/v1/oauth/clients", s.withAuth(s.handleListOAuthClients))
 	s.mux.HandleFunc("POST /api/v1/oauth/clients", s.withAuth(s.handleCreateOAuthClient))
+	s.mux.HandleFunc("PATCH /api/v1/oauth/clients/{client_id}", s.withAuth(s.handleUpdateOAuthClient))
 	s.mux.HandleFunc("DELETE /api/v1/oauth/clients/{client_id}", s.withAuth(s.handleRevokeOAuthClient))
 	s.mux.HandleFunc("POST /api/v1/oauth/clients/{client_id}/rotate-secret", s.withAuth(s.handleRotateOAuthClientSecret))
 	s.mux.HandleFunc("GET /api/v1/oauth/grants", s.withAuth(s.handleListOAuthGrants))
@@ -877,6 +878,20 @@ func (s *Server) handleCreateOAuthClient(w http.ResponseWriter, r *http.Request,
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, resp)
+}
+
+func (s *Server) handleUpdateOAuthClient(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var in records.UpdateOAuthClientInput
+	if err := decodeJSONBody(r, &in, 128<<10); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	res, err := s.svc.UpdateOAuthClient(r.Context(), actor, r.PathValue("client_id"), in)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleRevokeOAuthClient(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {

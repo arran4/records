@@ -903,3 +903,42 @@ func (q *Queries) TouchOAuthGrantLastUsed(ctx context.Context, arg TouchOAuthGra
 	_, err := q.db.ExecContext(ctx, touchOAuthGrantLastUsed, arg.LastUsedAt, arg.ID)
 	return err
 }
+
+const updateOAuthClient = `-- name: UpdateOAuthClient :execrows
+UPDATE oauth_clients
+SET name = ?, redirect_uris_json = ?, grant_types_json = ?, scopes_json = ?,
+    allowed_group_ids_json = ?, allow_uncategorized = ?, updated_at = ?
+WHERE id = ? AND (owner_account_id = ? OR ? = 1) AND revoked_at IS NULL AND registration_source = 'manual'
+`
+
+type UpdateOAuthClientParams struct {
+	Name                string
+	RedirectUrisJson    string
+	GrantTypesJson      string
+	ScopesJson          string
+	AllowedGroupIdsJson string
+	AllowUncategorized  int64
+	UpdatedAt           string
+	ID                  string
+	OwnerAccountID      sql.NullString
+	Column10            interface{}
+}
+
+func (q *Queries) UpdateOAuthClient(ctx context.Context, arg UpdateOAuthClientParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateOAuthClient,
+		arg.Name,
+		arg.RedirectUrisJson,
+		arg.GrantTypesJson,
+		arg.ScopesJson,
+		arg.AllowedGroupIdsJson,
+		arg.AllowUncategorized,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.OwnerAccountID,
+		arg.Column10,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}

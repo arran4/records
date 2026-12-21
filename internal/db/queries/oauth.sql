@@ -53,6 +53,12 @@ UPDATE oauth_clients
 SET client_secret_prefix = ?, client_secret_hash = ?, updated_at = ?
 WHERE id = ? AND (owner_account_id = ? OR ? = 1) AND revoked_at IS NULL AND token_endpoint_auth_method != 'none';
 
+-- name: UpdateOAuthClient :execrows
+UPDATE oauth_clients
+SET name = ?, redirect_uris_json = ?, grant_types_json = ?, scopes_json = ?,
+    allowed_group_ids_json = ?, allow_uncategorized = ?, updated_at = ?
+WHERE id = ? AND (owner_account_id = ? OR ? = 1) AND revoked_at IS NULL AND registration_source = 'manual';
+
 -- name: InsertOAuthGrant :exec
 INSERT INTO oauth_grants (
     id, client_id, account_id, resource, scopes_json, allowed_group_ids_json,

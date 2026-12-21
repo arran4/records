@@ -1311,4 +1311,203 @@ func TestOAuthTokenAndRefreshResourceParameterHandling(t *testing.T) {
 	}
 }
 
+func TestUpdateOAuthClientSafeEditing(t *testing.T) {
+	env := newOAuthTestEnv(t, "SELF", true)
+	ctx := context.Background()
+
+	// Create a second non-admin user for cross-user authorization check.
+	otherAcc, err := env.svc.CreateUser(ctx, env.human, records.BootstrapInput{
+		Email:       "other@example.test",
+		DisplayName: "Other",
+		Password:    "other-pass-12345",
+	}, false)
+	if err != nil {
+		t.Fatalf("create other user: %v", err)
+	}
+	otherHuman := &domain.Actor{
+		Kind:               domain.ActorHuman,
+		AccountID:          otherAcc.ID,
+		DisplayName:        otherAcc.DisplayName,
+		Email:              otherAcc.Email,
+		SelfContactID:      otherAcc.SelfContactID,
+		AllowUncategorized: true,
+	}
+
+	// Login as admin human in cookie jar for REST PATCH tests.
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectClient(jar)
+	loginResp, _ := doJSON(t, hc, http.MethodPost, env.srv.URL+"/api/v1/auth/login", "", "", "", map[string]string{
+		"email":    "owner@example.test",
+		"password": "correct-horse-battery",
+	})
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: %d", loginResp.StatusCode)
+	}
+
+	// Obtain CSRF token from /api/v1/auth/status.
+	_, stBody := doJSON(t, hc, http.MethodGet, env.srv.URL+"/api/v1/auth/status", "", "", "", nil)
+	csrfTok, _ := stBody["csrf_token"].(string)
+
+	// Create a manual confidential client scoped to GroupA with find_records + offline_access.
+	cb1 := "https://oauth-redirect.example.test/r/edit-cb1"
+	cb2 := "https://oauth-redirect.example.test/r/edit-cb2"
+	client, secret, err := env.svc.CreateOAuthClient(ctx, env.human, records.CreateOAuthClientInput{
+		Name:                    "Initial Name",
+		RedirectURIs:            []string{cb1},
+		TokenEndpointAuthMethod: "client_secret_basic",
+		PermissionStories:       []string{"find_records"},
+		Scopes:                  []string{domain.ScopeOfflineAccess},
+		GroupAccessMode:         "selected",
+		AllowedGroupIDs:         []string{env.groupA.ID},
+		AllowUncategorized:      boolPtr(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Issue a valid grant + access token.
+	verifier := "edit-client-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
+	scope := strings.Join([]string{domain.ScopeContextRead, domain.ScopeCasesRead, domain.ScopeAttachmentsRead, domain.ScopeAssetsRead, domain.ScopeOfflineAccess}, " ")
+	code, _, rErr, _ := env.runLoginAndAuthorize(t, client.ID, cb1, verifier, "e1", scope, env.publicURL+"/mcp", true, []string{env.groupA.ID}, true)
+	if rErr != "" || code == "" {
+		t.Fatalf("authorize failed: %q", rErr)
+	}
+	tokStatus, tokBody, _ := postTokenForm(t, env.srv.URL, url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {cb1},
+		"code_verifier": {verifier},
+	}, client.ID, secret)
+	if tokStatus != http.StatusOK {
+		t.Fatalf("exchange failed: %d %v", tokStatus, tokBody)
+	}
+	at1 := tokBody["access_token"].(string)
+
+	// 1. Harmless display-name-only edit keeps active grant, secret, and pending codes intact.
+	pendingCode, _, rErr, _ := env.runLoginAndAuthorize(t, client.ID, cb1, verifier, "e-pend", scope, env.publicURL+"/mcp", true, []string{env.groupA.ID}, true)
+	if rErr != "" || pendingCode == "" {
+		t.Fatalf("pending authorize failed: %q", rErr)
+	}
+	patchResp, patchRes := doJSON(t, hc, http.MethodPatch, env.srv.URL+"/api/v1/oauth/clients/"+client.ID, csrfTok, "", "", map[string]any{
+		"name": "Renamed App",
+	})
+	if patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("name-only patch failed: %d %v", patchResp.StatusCode, patchRes)
+	}
+	clientMap, _ := patchRes["client"].(map[string]any)
+	if clientMap["name"] != "Renamed App" || patchRes["pending_codes_invalidated"] != false || patchRes["grants_revoked"] != false {
+		t.Fatalf("unexpected name-only patch result: %+v", patchRes)
+	}
+	if _, err := env.svc.AuthenticateOAuthAccessToken(ctx, at1, env.publicURL); err != nil {
+		t.Fatalf("name-only edit must not invalidate active access token: %v", err)
+	}
+
+	// 2. Redirect URI change invalidates pending code, rejects old callback, accepts new callback.
+	updRes, err := env.svc.UpdateOAuthClient(ctx, env.human, client.ID, records.UpdateOAuthClientInput{
+		RedirectURIs: []string{cb2},
+	})
+	if err != nil {
+		t.Fatalf("redirect update failed: %v", err)
+	}
+	if !updRes.PendingCodesInvalidated || updRes.GrantsRevoked {
+		t.Fatalf("expected pending codes invalidated only on callback change, got %+v", updRes)
+	}
+	// Pending code issued before callback edit must fail.
+	st, b, _ := postTokenForm(t, env.srv.URL, url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {pendingCode},
+		"redirect_uri":  {cb1},
+		"code_verifier": {verifier},
+	}, client.ID, secret)
+	if st != http.StatusBadRequest || b["error"] != "invalid_grant" {
+		t.Fatalf("expected invalidated pending code after redirect edit, got %d %v", st, b)
+	}
+	// Old callback rejected on /oauth/authorize.
+	noRedir := noRedirectClient(nil)
+	badCBResp, err := noRedir.Get(env.srv.URL + "/oauth/authorize?response_type=code&client_id=" + url.QueryEscape(client.ID) + "&redirect_uri=" + url.QueryEscape(cb1) + "&code_challenge=" + makePKCE(verifier) + "&code_challenge_method=S256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badCBResp.Body.Close()
+	if badCBResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected old callback rejected 400, got %d", badCBResp.StatusCode)
+	}
+	// New callback works.
+	cb2Code, _, cb2Err, _ := env.runLoginAndAuthorize(t, client.ID, cb2, verifier, "e2", scope, env.publicURL+"/mcp", true, []string{env.groupA.ID}, true)
+	if cb2Err != "" || cb2Code == "" {
+		t.Fatalf("new callback authorize failed: %q", cb2Err)
+	}
+
+	// 3. Widening ceiling NEVER silently expands existing grant.
+	widenMode := "all"
+	widenRes, err := env.svc.UpdateOAuthClient(ctx, env.human, client.ID, records.UpdateOAuthClientInput{
+		PermissionStories: []string{"find_records", "upload_receipts"},
+		Scopes:            []string{domain.ScopeOfflineAccess},
+		GroupAccessMode:   &widenMode,
+	})
+	if err != nil {
+		t.Fatalf("widen update failed: %v", err)
+	}
+	if widenRes.GrantsRevoked {
+		t.Fatalf("widening should not revoke grants: %+v", widenRes)
+	}
+	actorAfterWiden, err := env.svc.AuthenticateOAuthAccessToken(ctx, at1, env.publicURL)
+	if err != nil {
+		t.Fatalf("existing token should remain valid on widen: %v", err)
+	}
+	if actorAfterWiden.HasScope(domain.ScopeCasesCapture) || actorAfterWiden.CanAccessGroup(env.groupB.ID) {
+		t.Fatalf("widening client ceiling silently expanded existing grant! scopes=%v groupB=%v", actorAfterWiden.Scopes, actorAfterWiden.CanAccessGroup(env.groupB.ID))
+	}
+
+	// 4. Narrowing ceiling (e.g. allow_uncategorized true->false) revokes existing grants & tokens atomically.
+	narrowRes, err := env.svc.UpdateOAuthClient(ctx, env.human, client.ID, records.UpdateOAuthClientInput{
+		AllowUncategorized: boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("narrow update failed: %v", err)
+	}
+	if !narrowRes.GrantsRevoked || !narrowRes.PendingCodesInvalidated {
+		t.Fatalf("expected grants revoked on narrowing, got %+v", narrowRes)
+	}
+	if _, err := env.svc.AuthenticateOAuthAccessToken(ctx, at1, env.publicURL); err == nil {
+		t.Fatal("expected old access token revoked after ceiling narrowing")
+	}
+
+	// 5. Cross-user edit denied (404), agent edit denied (403), DCR client edit denied (400).
+	newName := "Hijack"
+	if _, err := env.svc.UpdateOAuthClient(ctx, otherHuman, client.ID, records.UpdateOAuthClientInput{Name: &newName}); err == nil {
+		t.Fatal("cross-user client edit must be denied")
+	} else {
+		otherJar, _ := cookiejar.New(nil)
+		otherHC := noRedirectClient(otherJar)
+		doJSON(t, otherHC, http.MethodPost, env.srv.URL+"/api/v1/auth/login", "", "", "", map[string]string{"email": "other@example.test", "password": "other-pass-12345"})
+		_, ostBody := doJSON(t, otherHC, http.MethodGet, env.srv.URL+"/api/v1/auth/status", "", "", "", nil)
+		otherCSRF, _ := ostBody["csrf_token"].(string)
+		xr, _ := doJSON(t, otherHC, http.MethodPatch, env.srv.URL+"/api/v1/oauth/clients/"+client.ID, otherCSRF, "", "", map[string]any{"name": "Hijack"})
+		if xr.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected 404 for cross-user PATCH, got %d", xr.StatusCode)
+		}
+	}
+
+	// Agent PATCH denied (403).
+	ar, _ := doJSON(t, hc, http.MethodPatch, env.srv.URL+"/api/v1/oauth/clients/"+client.ID, "", env.manualTok, "", map[string]any{"name": "AgentEdit"})
+	if ar.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for agent PATCH, got %d", ar.StatusCode)
+	}
+
+	// Dynamic client edit denied (400).
+	dynClient, _, err := env.svc.RegisterDynamicOAuthClient(ctx, records.DynamicOAuthClientInput{
+		ClientName:              "Dynamic",
+		RedirectURIs:            []string{cb1},
+		TokenEndpointAuthMethod: "none",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr, _ := doJSON(t, hc, http.MethodPatch, env.srv.URL+"/api/v1/oauth/clients/"+dynClient.ID, csrfTok, "", "", map[string]any{"name": "Mutated"})
+	if dr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for dynamic client PATCH, got %d", dr.StatusCode)
+	}
+}
+
 func boolPtr(v bool) *bool { return &v }

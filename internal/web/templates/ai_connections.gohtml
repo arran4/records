@@ -1,18 +1,54 @@
 {{define "aiConnections"}}
 <template id="ai-connections-start">
   <div class="heading"><div><h1>AI Connections</h1><p>Choose how your assistant signs in and which records it may use.</p></div></div>
+  <div class="callout warn hidden" data-connection-config-warning role="alert">
+    <strong>Remote OAuth discovery is disabled.</strong> Set <code>RECORDS_PUBLIC_URL</code> to your public HTTPS address (and <code>RECORDS_COOKIE_SECURE=true</code> behind HTTPS), then restart Records. Issuer URLs are never inferred from proxy headers.
+  </div>
   <section class="card pad stack" aria-labelledby="connect-browser-title">
     <h2 id="connect-browser-title">Connect with browser sign-in</h2>
     <p>Copy the MCP URL into an assistant that supports browser sign-in. Open the sign-in link it gives you and review the access it requests.</p>
     <code data-connection-url></code>
     <div class="row wrap"><button class="primary" type="button" data-copy-mcp>Copy MCP URL</button> <button type="button" data-check-mcp>Check this address</button></div>
     <small data-connection-result role="status">Not checked.</small>
-    <small>Need an App ID or callback URL? Open <button type="button" data-connection-open="oauth-connection-options">OAuth setup and grants</button>.</small>
+    <small>Need an App ID or callback URL? Open <button type="button" data-connection-open="oauth-connection-options">Manual OAuth &amp; existing connections</button>.</small>
   </section>
   <section class="card pad stack" aria-labelledby="connect-key-title">
     <h2 id="connect-key-title">Create a scoped API key</h2>
-    <p>For the CLI or a custom client. Choose the groups and whether it can use uncategorized records. The key is shown once.</p>
-    <div><button type="button" data-connection-open="key-connection-options">Set up an API key</button></div>
+    <p>For the CLI or a custom client supporting Bearer tokens. Choose the groups and whether it can use uncategorized records. The key is shown once.</p>
+    <div><button type="button" class="primary" data-connection-open="key-connection-options">Create</button></div>
   </section>
 </template>
+
+<dialog id="credential-secret-dialog" class="modal-dialog" aria-labelledby="credential-secret-title">
+  <form method="dialog" class="stack">
+    <h2 id="credential-secret-title">Copy credential now (shown once)</h2>
+    <p class="muted" id="credential-secret-note">Save this value somewhere safe. For your security it cannot be viewed again after closing this dialog.</p>
+    <div id="credential-secret-fields" class="stack"></div>
+    <div class="row wrap" style="justify-content:flex-end">
+      <button type="submit" value="done" class="primary" id="credential-secret-done">Done</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="edit-oauth-client-dialog" class="modal-dialog" aria-labelledby="edit-oauth-client-title">
+  <form id="editOAuthClientForm" class="stack">
+    <h2 id="edit-oauth-client-title">Edit manual OAuth client</h2>
+    <p class="muted">Changing only the display name keeps existing connections working. Changing callbacks or permissions cancels pending sign-ins. Narrowing permissions revokes existing grants; widening never expands existing grants automatically.</p>
+    <input type="hidden" id="eocId">
+    <div class="stack">
+      <label class="field">Client name<input id="eocName" required maxlength="120"></label>
+      <div class="stack" style="gap:6px">
+        <small><strong>Exact redirect URIs</strong></small>
+        <div id="eocRedirectList" class="stack" style="gap:6px"></div>
+        <div><button type="button" data-add-redirect-row="eoc">Add redirect URI</button></div>
+      </div>
+      <div id="eocPermissionFields" class="stack"></div>
+      <label class="check-row"><input type="checkbox" id="eocRevokeGrants"> <span>Revoke existing grants and tokens for this client</span></label>
+    </div>
+    <div class="row wrap" style="justify-content:flex-end">
+      <button type="button" id="editOAuthClientCancel">Cancel</button>
+      <button type="submit" class="primary" id="editOAuthClientSave">Save changes</button>
+    </div>
+  </form>
+</dialog>
 {{end}}
