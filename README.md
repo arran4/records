@@ -6,6 +6,72 @@ Records helps you organise receipts, invoices, purchases and the things you own.
 
 Connect an AI assistant to help with the data entry, so you can spend less time typing and more time making decisions. Use Records on your phone or computer, whether for yourself, a household, a group of friends or a small business.
 
+## Get started
+
+### Try it without real data
+
+Download and extract a binary from [GitHub Releases](https://github.com/arran4/records/releases) for Linux, macOS or Windows (amd64 or arm64). Put the binary on your path or run it from its extracted directory.
+
+```sh
+records scenario serve
+```
+
+Open the loopback address printed by Records and sign in using the disposable credentials it prints. This demonstration uses temporary sample data, not your real records.
+
+### Run a persistent local instance
+
+```sh
+records serve --listen 127.0.0.1:8080
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and create your first account. Records stores your SQLite database and original documents in `./data` by default. Use `--data-dir /path/to/records-data` to choose a different directory.
+
+If you already have Go and a source checkout, use `go run ./cmd/records serve --listen 127.0.0.1:8080` instead.
+
+### Docker Compose
+
+For a container installation, create a new project directory and save this as `compose.yaml`. The example uses the published v0.1.0 release; choose another published tag if appropriate.
+
+```yaml
+services:
+  records:
+    image: ghcr.io/arran4/records:v0.1.0
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - records_data:/data
+    restart: unless-stopped
+
+volumes:
+  records_data:
+```
+
+```sh
+docker compose config --quiet &&
+docker compose pull &&
+docker compose up -d
+docker compose logs -f records
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080) on the Docker host. The named volume preserves your data between container recreations. Keep the same project and volume on upgrades.
+
+### Hosted instance and AI connections
+
+For remote access, use an HTTPS reverse proxy that forwards the entire site without rewriting paths or stripping authorization headers. If your proxy is on a shared Docker network, route to the Records service on port 8080 instead of publishing it directly. Add these settings to the Records service for an external OAuth connection:
+
+```yaml
+environment:
+  RECORDS_PUBLIC_URL: "https://records.example.com"
+  RECORDS_COOKIE_SECURE: "true"
+  RECORDS_OAUTH_ALLOW_DCR: "true"
+```
+
+Replace the URL with your actual public HTTPS address, not the `/mcp` URL. Enable dynamic client registration only for clients that need it. Recreate the container with `docker compose up -d` after changing settings. In Records, open **AI Connections & MCP**, copy the MCP URL and grant the access your assistant needs.
+
+For troubleshooting, temporarily set `RECORDS_LOG_LEVEL=debug` and `RECORDS_OAUTH_DIAGNOSTICS=true` in the container environment, recreate the container, and inspect `docker compose logs -f records`. Return the settings to normal after troubleshooting.
+
+See the [setup and integration guide](docs/setup.md) and [configuration reference](docs/configuration.md) for additional installation options, backups, upgrades and diagnostics.
+
 ## What can I use it for?
 
 | Situation | How Records helps |
@@ -31,20 +97,6 @@ You can also process records yourself, or require human review before making a r
 - Keep sensitive records in human-only mode, where they are not available to the agent.
 - Retain original documents and review the history of changes rather than relying on an AI-generated summary alone.
 - Host your own instance so you can decide where your records are stored. A connected external AI provider may receive the documents you authorise it to process.
-
-## Get started
-
-Download Records from [GitHub Releases](https://github.com/arran4/records/releases).
-
-If you have the `records` command installed, you can explore a populated demonstration without using your real records:
-
-```sh
-records scenario serve
-```
-
-Open the address it prints in your browser. For a persistent local installation, start the server with `records serve --listen 127.0.0.1:8080` and create your account through the web interface.
-
-For a hosted installation, Docker deployment, or connecting your AI assistant, follow the [setup and integration guide](docs/setup.md). If someone manages your Records installation for you, ask them for its web address and the details needed to connect your assistant.
 
 ## Connecting an AI assistant
 
