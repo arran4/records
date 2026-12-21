@@ -34,7 +34,6 @@ type StoredBlob struct {
 	SizeBytes   int64
 	MimeType    string
 	DisplayName string
-	Existed     bool
 }
 
 // Store persists immutable content-addressed blobs under <root>/originals and <root>/previews.
@@ -124,19 +123,15 @@ func (s *Store) Save(role Role, filename, declaredMime string, r io.Reader) (*St
 		return nil, fmt.Errorf("mkdir blob prefix: %w", err)
 	}
 
-	existed := false
 	if _, err := os.Stat(destPath); os.IsNotExist(err) {
 		if err := os.Rename(tmpPath, destPath); err != nil {
 			// Handle race if another writer placed the same hash concurrently.
 			if _, statErr := os.Stat(destPath); statErr != nil {
 				return nil, fmt.Errorf("persist immutable blob: %w", err)
 			}
-			existed = true
 		}
 		_ = os.Chmod(destPath, 0o440)
-	} else if err == nil {
-		existed = true
-	} else {
+	} else if err != nil {
 		return nil, fmt.Errorf("stat immutable blob: %w", err)
 	}
 
@@ -148,24 +143,7 @@ func (s *Store) Save(role Role, filename, declaredMime string, r io.Reader) (*St
 		SizeBytes:   total,
 		MimeType:    mimeType,
 		DisplayName: safeName,
-		Existed:     existed,
 	}, nil
-}
-
-// Delete removes the blob for (role, sha256) if it exists. Callers must verify
-// no database attachment rows still reference (role, sha256) before deleting.
-func (s *Store) Delete(role Role, sha string) error {
-	if role != RoleOriginal && role != RolePreview {
-		return fmt.Errorf("%w %q", ErrInvalidRole, role)
-	}
-	if !isValidSHA256(sha) {
-		return fmt.Errorf("invalid sha256 %q", sha)
-	}
-	err := os.Remove(s.blobPath(role, sha))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
 }
 
 // Open returns a read-only handle to the immutable blob for (role, sha256).

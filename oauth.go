@@ -766,8 +766,9 @@ func (s *Records) UpdateOAuthClient(ctx context.Context, actor *domain.Actor, cl
 			}
 		}
 
+		scopesSpecified := in.PermissionStories != nil || in.Scopes != nil
 		newScopes := oldScopes
-		if in.PermissionStories != nil || in.Scopes != nil {
+		if scopesSpecified {
 			resolved, rErr := domain.ResolvePermissionScopes(in.PermissionStories, in.Scopes, nil)
 			if rErr != nil {
 				return rErr
@@ -779,22 +780,24 @@ func (s *Records) UpdateOAuthClient(ctx context.Context, actor *domain.Actor, cl
 			newScopes = validated
 		}
 
-		newGrantTypes := oldGrantTypes
+		newGrantTypes := append([]string(nil), oldGrantTypes...)
 		if in.GrantTypes != nil {
 			validated, vErr := validateGrantTypes(in.GrantTypes, newScopes)
 			if vErr != nil {
 				return vErr
 			}
 			newGrantTypes = validated
-		} else if !slices.Contains(newScopes, domain.ScopeOfflineAccess) {
-			newGrantTypes = slices.DeleteFunc(append([]string(nil), oldGrantTypes...), func(gt string) bool {
-				return gt == "refresh_token"
-			})
-			if !slices.Contains(newGrantTypes, "authorization_code") {
-				newGrantTypes = []string{"authorization_code"}
+		} else if scopesSpecified {
+			if !slices.Contains(newScopes, domain.ScopeOfflineAccess) {
+				newGrantTypes = slices.DeleteFunc(newGrantTypes, func(gt string) bool {
+					return gt == "refresh_token"
+				})
+				if !slices.Contains(newGrantTypes, "authorization_code") {
+					newGrantTypes = []string{"authorization_code"}
+				}
+			} else if !slices.Contains(oldScopes, domain.ScopeOfflineAccess) && !slices.Contains(oldGrantTypes, "refresh_token") {
+				newGrantTypes = append(newGrantTypes, "refresh_token")
 			}
-		} else if !slices.Contains(oldGrantTypes, "refresh_token") {
-			newGrantTypes = append(append([]string(nil), oldGrantTypes...), "refresh_token")
 		}
 
 		newGA := oldGA
@@ -832,12 +835,13 @@ func (s *Records) UpdateOAuthClient(ctx context.Context, actor *domain.Actor, cl
 				break
 			}
 		}
+		grantTypesNarrowed := slices.Contains(oldGrantTypes, "refresh_token") && !slices.Contains(newGrantTypes, "refresh_token")
 		ceilingChanged := !slices.Equal(sortedStringsCopy(oldScopes), sortedStringsCopy(newScopes)) ||
 			oldAllowUncat != newAllowUncat ||
 			oldGA.Mode != newGA.Mode ||
 			!slices.Equal(sortedStringsCopy(oldGA.IDs), sortedStringsCopy(newGA.IDs)) ||
 			!slices.Equal(sortedStringsCopy(oldGrantTypes), sortedStringsCopy(newGrantTypes))
-		narrowed := scopesNarrowed || (oldAllowUncat && !newAllowUncat) || groupAccessNarrowed(oldGA, newGA)
+		narrowed := scopesNarrowed || grantTypesNarrowed || (oldAllowUncat && !newAllowUncat) || groupAccessNarrowed(oldGA, newGA)
 
 		n, err := q.UpdateOAuthClient(ctx, sqlc.UpdateOAuthClientParams{
 			Name:                newName,
@@ -1097,21 +1101,32 @@ type IssueOAuthAuthCodeInput struct {
 	AllowUncategorized  bool
 }
 
+func oauthCeilingAllows(scopes, clientScopes []string, ga, clientGA domain.GroupAccess, allowUncat, clientAllowUncat bool) (string, bool) {
+	for _, sc := range scopes {
+		if sc == domain.ScopeHumanApprove || !isOAuthAllowedScope(sc) || !slices.Contains(clientScopes, sc) {
+			return fmt.Sprintf("scope %q is not permitted for this client", sc), false
+		}
+	}
+	if ga.Mode == domain.GroupAccessAll && clientGA.Mode != domain.GroupAccessAll {
+		return "all groups exceeds client ceiling", false
+	}
+	for _, gid := range ga.IDs {
+		if !clientGA.Allows(gid) {
+			return fmt.Sprintf("group %q exceeds client ceiling", gid), false
+		}
+	}
+	if allowUncat && !clientAllowUncat {
+		return "uncategorized access exceeds client ceiling", false
+	}
+	return "", true
+}
+
 // IssueOAuthAuthorizationCode persists a short-lived one-time PKCE S256 authorization code.
+// Client lookup, ceiling validation, and code insertion are serialized in a single transaction
+// so concurrent client edits cannot leave an authorization code issued under stale permissions.
 func (s *Records) IssueOAuthAuthorizationCode(ctx context.Context, actor *domain.Actor, in IssueOAuthAuthCodeInput) (string, error) {
 	if err := requireHuman(actor); err != nil {
 		return "", err
-	}
-	client, err := s.q.GetOAuthClientByID(ctx, strings.TrimSpace(in.ClientID))
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && client.RevokedAt.Valid && client.RevokedAt.String != "") {
-		return "", domain.ValidationError("invalid_client", "OAuth client not found or revoked", nil)
-	}
-	if err != nil {
-		return "", fmt.Errorf("lookup oauth client: %w", err)
-	}
-	uris := parseJSONSlice(client.RedirectUrisJson)
-	if !slices.Contains(uris, in.RedirectURI) {
-		return "", domain.ValidationError("invalid_redirect_uri", "redirect_uri does not match registered URI", nil)
 	}
 	if in.CodeChallengeMethod != "S256" || !isValidPKCEToken(in.CodeChallenge) {
 		return "", domain.ValidationError("invalid_request", "PKCE S256 code_challenge is required", nil)
@@ -1120,8 +1135,6 @@ func (s *Records) IssueOAuthAuthorizationCode(ctx context.Context, actor *domain
 	if err != nil {
 		return "", err
 	}
-
-	clientScopes := parseJSONSlice(client.ScopesJson)
 	chosenScopes, err := domain.ExpandPermissionStories(in.PermissionStories, in.Scopes)
 	if err != nil {
 		return "", err
@@ -1129,61 +1142,82 @@ func (s *Records) IssueOAuthAuthorizationCode(ctx context.Context, actor *domain
 	if len(chosenScopes) == 0 || !slices.ContainsFunc(chosenScopes, func(scope string) bool { return scope != domain.ScopeOfflineAccess }) {
 		return "", domain.ValidationError("invalid_scope", "at least one scope must be approved", nil)
 	}
-	for _, sc := range chosenScopes {
-		if sc == domain.ScopeHumanApprove || !isOAuthAllowedScope(sc) || !slices.Contains(clientScopes, sc) || (in.RequestedScopes != nil && !slices.Contains(in.RequestedScopes, sc)) {
-			return "", domain.ValidationError("invalid_scope", fmt.Sprintf("scope %q is not permitted for this client", sc), nil)
-		}
-	}
-
-	// Enforce client ceiling for groups & uncategorized access.
-	clientGroups := domain.GroupAccessFromStored(parseJSONSlice(client.AllowedGroupIdsJson))
-	// Old callers that omit the entire group choice inherit the client ceiling.
-	groupAccess, err := domain.ResolveGroupAccess(in.GroupAccessMode, in.AllowedGroupIDs)
+	resolvedGA, err := domain.ResolveGroupAccess(in.GroupAccessMode, in.AllowedGroupIDs)
 	if err != nil {
 		return "", err
 	}
-	if in.GroupAccessMode == "" && len(in.AllowedGroupIDs) == 0 {
-		groupAccess = clientGroups
-	}
-	if groupAccess.Mode == domain.GroupAccessAll && clientGroups.Mode != domain.GroupAccessAll {
-		return "", domain.ForbiddenError("all groups exceeds client ceiling")
-	}
-	for _, gid := range groupAccess.IDs {
-		if !clientGroups.Allows(gid) {
-			return "", domain.ForbiddenError(fmt.Sprintf("group %q exceeds client ceiling", gid))
-		}
-		if err := requireGroupAccess(ctx, s.q, actor, gid); err != nil {
-			return "", domain.ForbiddenError(fmt.Sprintf("inaccessible group %q", gid))
-		}
-	}
-	allowUncat := in.AllowUncategorized && client.AllowUncategorized != 0
-	var allowUncatInt int64
-	if allowUncat {
-		allowUncatInt = 1
-	}
-
 	rawCode, err := randomToken(OAuthAuthCodePrefix, 32)
 	if err != nil {
 		return "", err
 	}
-	now := s.now()
-	exp := now.Add(s.cfg.OAuthAuthCodeTTL)
-	if err := s.q.InsertOAuthAuthCode(ctx, sqlc.InsertOAuthAuthCodeParams{
-		ID:                  id.New(),
-		CodeHash:            hashSecret(rawCode),
-		ClientID:            client.ID,
-		AccountID:           actor.AccountID,
-		RedirectUri:         in.RedirectURI,
-		CodeChallenge:       in.CodeChallenge,
-		CodeChallengeMethod: "S256",
-		Resource:            resource,
-		ScopesJson:          encodeJSON(chosenScopes),
-		AllowedGroupIdsJson: encodeJSON(groupAccess.StoredIDs()),
-		AllowUncategorized:  allowUncatInt,
-		ExpiresAt:           exp.Format(time.RFC3339Nano),
-		CreatedAt:           now.Format(time.RFC3339Nano),
-	}); err != nil {
-		return "", fmt.Errorf("insert oauth auth code: %w", err)
+
+	err = s.withTx(ctx, func(q *sqlc.Queries) error {
+		client, err := q.GetOAuthClientByID(ctx, strings.TrimSpace(in.ClientID))
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && client.RevokedAt.Valid && client.RevokedAt.String != "") {
+			return domain.ValidationError("invalid_client", "OAuth client not found or revoked", nil)
+		}
+		if err != nil {
+			return fmt.Errorf("lookup oauth client: %w", err)
+		}
+		uris := parseJSONSlice(client.RedirectUrisJson)
+		if !slices.Contains(uris, in.RedirectURI) {
+			return domain.ValidationError("invalid_redirect_uri", "redirect_uri does not match registered URI", nil)
+		}
+
+		clientScopes := parseJSONSlice(client.ScopesJson)
+		for _, sc := range chosenScopes {
+			if sc == domain.ScopeHumanApprove || !isOAuthAllowedScope(sc) || !slices.Contains(clientScopes, sc) || (in.RequestedScopes != nil && !slices.Contains(in.RequestedScopes, sc)) {
+				return domain.ValidationError("invalid_scope", fmt.Sprintf("scope %q is not permitted for this client", sc), nil)
+			}
+		}
+
+		// Enforce client ceiling for groups & uncategorized access.
+		clientGroups := domain.GroupAccessFromStored(parseJSONSlice(client.AllowedGroupIdsJson))
+		// Old callers that omit the entire group choice inherit the client ceiling.
+		groupAccess := resolvedGA
+		if in.GroupAccessMode == "" && len(in.AllowedGroupIDs) == 0 {
+			groupAccess = clientGroups
+		}
+		if groupAccess.Mode == domain.GroupAccessAll && clientGroups.Mode != domain.GroupAccessAll {
+			return domain.ForbiddenError("all groups exceeds client ceiling")
+		}
+		for _, gid := range groupAccess.IDs {
+			if !clientGroups.Allows(gid) {
+				return domain.ForbiddenError(fmt.Sprintf("group %q exceeds client ceiling", gid))
+			}
+			if err := requireGroupAccess(ctx, q, actor, gid); err != nil {
+				return domain.ForbiddenError(fmt.Sprintf("inaccessible group %q", gid))
+			}
+		}
+		allowUncat := in.AllowUncategorized && client.AllowUncategorized != 0
+		var allowUncatInt int64
+		if allowUncat {
+			allowUncatInt = 1
+		}
+
+		now := s.now()
+		exp := now.Add(s.cfg.OAuthAuthCodeTTL)
+		if err := q.InsertOAuthAuthCode(ctx, sqlc.InsertOAuthAuthCodeParams{
+			ID:                  id.New(),
+			CodeHash:            hashSecret(rawCode),
+			ClientID:            client.ID,
+			AccountID:           actor.AccountID,
+			RedirectUri:         in.RedirectURI,
+			CodeChallenge:       in.CodeChallenge,
+			CodeChallengeMethod: "S256",
+			Resource:            resource,
+			ScopesJson:          encodeJSON(chosenScopes),
+			AllowedGroupIdsJson: encodeJSON(groupAccess.StoredIDs()),
+			AllowUncategorized:  allowUncatInt,
+			ExpiresAt:           exp.Format(time.RFC3339Nano),
+			CreatedAt:           now.Format(time.RFC3339Nano),
+		}); err != nil {
+			return fmt.Errorf("insert oauth auth code: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
 	return rawCode, nil
 }
@@ -1256,6 +1290,16 @@ func (s *Records) ExchangeOAuthAuthorizationCode(ctx context.Context, in Exchang
 		}
 
 		scopes := parseJSONSlice(codeRow.ScopesJson)
+		clientURIs := parseJSONSlice(client.RedirectUrisJson)
+		if !slices.Contains(clientURIs, codeRow.RedirectUri) {
+			return domain.ValidationError("invalid_grant", "authorization code redirect_uri is no longer permitted for this client", nil)
+		}
+		clientScopes := parseJSONSlice(client.ScopesJson)
+		clientGroups := domain.GroupAccessFromStored(parseJSONSlice(client.AllowedGroupIdsJson))
+		codeGroups := domain.GroupAccessFromStored(parseJSONSlice(codeRow.AllowedGroupIdsJson))
+		if reason, ok := oauthCeilingAllows(scopes, clientScopes, codeGroups, clientGroups, codeRow.AllowUncategorized != 0, client.AllowUncategorized != 0); !ok {
+			return domain.ValidationError("invalid_grant", "authorization code exceeds current client permissions: "+reason, nil)
+		}
 		grantTypes := parseJSONSlice(client.GrantTypesJson)
 		grantID := id.New()
 
@@ -1336,6 +1380,10 @@ func (s *Records) RefreshOAuthToken(ctx context.Context, in RefreshOAuthTokenInp
 		if err != nil {
 			return err
 		}
+		clientGrantTypes := parseJSONSlice(client.GrantTypesJson)
+		if !slices.Contains(clientGrantTypes, "refresh_token") {
+			return domain.ValidationError("unauthorized_client", "client is not authorized to use refresh_token grant", nil)
+		}
 		rtRow, err := q.GetOAuthRefreshTokenByHash(ctx, hashSecret(in.RefreshToken))
 		if errors.Is(err, sql.ErrNoRows) {
 			return domain.ValidationError("invalid_grant", "refresh token is invalid", nil)
@@ -1379,6 +1427,16 @@ func (s *Records) RefreshOAuthToken(ctx context.Context, in RefreshOAuthTokenInp
 			activeScopes = reqScopes
 		}
 		activeScopesJSON := encodeJSON(activeScopes)
+
+		clientScopes := parseJSONSlice(client.ScopesJson)
+		if !slices.Contains(clientScopes, domain.ScopeOfflineAccess) {
+			return domain.ValidationError("invalid_grant", "client is no longer permitted offline_access", nil)
+		}
+		clientGroups := domain.GroupAccessFromStored(parseJSONSlice(client.AllowedGroupIdsJson))
+		rtGroups := domain.GroupAccessFromStored(parseJSONSlice(rtRow.AllowedGroupIdsJson))
+		if reason, ok := oauthCeilingAllows(activeScopes, clientScopes, rtGroups, clientGroups, rtRow.AllowUncategorized != 0, client.AllowUncategorized != 0); !ok {
+			return domain.ValidationError("invalid_grant", "refresh grant exceeds current client permissions: "+reason, nil)
+		}
 
 		newRefreshTok, newRefreshID, err := s.issueRefreshTokenTx(ctx, q, rtRow.GrantID, client.ID, rtRow.AccountID, nowTime)
 		if err != nil {

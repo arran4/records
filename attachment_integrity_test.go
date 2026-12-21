@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"mime/multipart"
 	"net/http"
@@ -158,8 +159,8 @@ func TestAttachmentPreflightCleanupAndErrorClassification(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("valid attach failed: %v", err)
 	}
-	// CaptureCases with invalid facts (blocking validation error: split_enabled on uncategorized) fails AFTER saving blobs.
-	uniqueBytes := []byte("unique-orphan-must-be-cleaned")
+	// CaptureCases with invalid facts (blocking validation error: split_enabled on uncategorized) fails in preflight writing ZERO new blobs.
+	uniqueBytes := []byte("unique-must-not-be-written")
 	_, err = svc.CaptureCases(ctx, owner, records.CaptureCaseInput{
 		Scope: domain.Scope{Kind: domain.ScopeUncategorized},
 		Files: []records.CaptureFileInput{
@@ -168,14 +169,14 @@ func TestAttachmentPreflightCleanupAndErrorClassification(t *testing.T) {
 		},
 		Facts: &domain.RecordFacts{Currency: "AUD", SplitEnabled: true},
 	})
-	if err == nil {
-		t.Fatal("expected CaptureCases to fail on invalid facts")
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("expected ErrValidation on invalid facts preflight, got %v", err)
 	}
-	// Shared blob must STILL exist; unique orphan blob must have been cleaned up!
+	// Shared blob must STILL exist; unique bytes must never have been written.
 	files := listBlobFiles(t, blobDir)
 	wantRel := filepath.Join("originals", sharedSHA[:2], sharedSHA)
 	if len(files) != 1 || files[0] != wantRel {
-		t.Fatalf("expected only shared blob %q after failed capture, got %v", wantRel, files)
+		t.Fatalf("expected only shared blob %q after failed capture preflight, got %v", wantRel, files)
 	}
 
 	// 5. Oversized upload returns HTTP 400 validation error; operational I/O failure returns HTTP 500 without leaking paths.
@@ -241,5 +242,255 @@ func TestAttachmentPreflightCleanupAndErrorClassification(t *testing.T) {
 	msg, _ := body["message"].(string)
 	if strings.Contains(msg, blobDir) || strings.Contains(msg, tmp) {
 		t.Fatalf("operational storage error leaked filesystem path: %q", msg)
+	}
+}
+
+type syncReader struct {
+	onFirstRead func()
+	data        []byte
+	sent        bool
+}
+
+func (r *syncReader) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		if r.onFirstRead != nil {
+			r.onFirstRead()
+		}
+	}
+	if len(r.data) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+func TestConcurrentAttachmentUploadDoesNotDeleteReferencedBlob(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	blobDir := filepath.Join(tmp, "blobs")
+	const maxBytes = 1024
+
+	sqlDB, err := db.Open(ctx, filepath.Join(tmp, "records.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	blobs, err := storage.New(blobDir, maxBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		Email:       "owner-race@example.test",
+		DisplayName: "Owner",
+		Password:    "owner-pass-123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := &domain.Actor{
+		Kind:               domain.ActorHuman,
+		AccountID:          ownerAcc.ID,
+		DisplayName:        ownerAcc.DisplayName,
+		Email:              ownerAcc.Email,
+		SelfContactID:      ownerAcc.SelfContactID,
+		AllowUncategorized: true,
+		IsAdmin:            true,
+	}
+
+	sharedBytes := []byte("concurrent-shared-evidence-bytes-must-survive")
+	aFile1Saved := make(chan struct{})
+	bFile1Saved := make(chan struct{})
+	aDone := make(chan struct{})
+
+	errChA := make(chan error, 1)
+	go func() {
+		defer close(aDone)
+		_, err := svc.CaptureCases(ctx, owner, records.CaptureCaseInput{
+			Scope:       domain.Scope{Kind: domain.ScopeUncategorized},
+			CaptureNote: "writer-A-will-fail",
+			Files: []records.CaptureFileInput{
+				{Filename: "shared.txt", DeclaredMime: "text/plain", Reader: bytes.NewReader(sharedBytes)},
+				{
+					Filename:     "too-big.bin",
+					DeclaredMime: "application/octet-stream",
+					Reader: &syncReader{
+						onFirstRead: func() {
+							close(aFile1Saved)
+							<-bFile1Saved
+						},
+						data: bytes.Repeat([]byte("z"), maxBytes+16),
+					},
+				},
+			},
+		})
+		errChA <- err
+	}()
+
+	<-aFile1Saved
+	casesB, errB := svc.CaptureCases(ctx, owner, records.CaptureCaseInput{
+		Scope:       domain.Scope{Kind: domain.ScopeUncategorized},
+		CaptureNote: "writer-B-will-commit",
+		Files: []records.CaptureFileInput{
+			{Filename: "shared.txt", DeclaredMime: "text/plain", Reader: bytes.NewReader(sharedBytes)},
+			{
+				Filename:     "second.txt",
+				DeclaredMime: "text/plain",
+				Reader: &syncReader{
+					onFirstRead: func() {
+						close(bFile1Saved)
+						<-aDone
+					},
+					data: []byte("second-file"),
+				},
+			},
+		},
+	})
+	if errA := <-errChA; !errors.Is(errA, domain.ErrValidation) {
+		t.Fatalf("expected goroutine A to fail with ErrValidation (too large), got %v", errA)
+	}
+	if errB != nil {
+		t.Fatalf("expected goroutine B to commit, got %v", errB)
+	}
+	if len(casesB) != 1 || len(casesB[0].Attachments) != 2 {
+		t.Fatalf("unexpected committed case B: %+v", casesB)
+	}
+	var sharedAttID string
+	for _, a := range casesB[0].Attachments {
+		if a.Name == "shared.txt" {
+			sharedAttID = a.ID
+			break
+		}
+	}
+	if sharedAttID == "" {
+		t.Fatalf("missing shared.txt attachment on case B: %+v", casesB[0].Attachments)
+	}
+
+	_, f, err := svc.OpenAttachment(ctx, owner, casesB[0].ID, sharedAttID)
+	if err != nil {
+		t.Fatalf("committed attachment blob missing after concurrent failure: %v", err)
+	}
+	defer f.Close()
+	got, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatalf("read attachment: %v", err)
+	}
+	if !bytes.Equal(got, sharedBytes) {
+		t.Fatalf("attachment content mismatch: got %q want %q", got, sharedBytes)
+	}
+}
+
+func TestConcurrentAttachFileRevisionConflictDoesNotDeleteDeduplicatedBlob(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	blobDir := filepath.Join(tmp, "blobs")
+
+	sqlDB, err := db.Open(ctx, filepath.Join(tmp, "records.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	blobs, err := storage.New(blobDir, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		Email:       "owner-attach-race@example.test",
+		DisplayName: "Owner",
+		Password:    "owner-pass-123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := &domain.Actor{
+		Kind:               domain.ActorHuman,
+		AccountID:          ownerAcc.ID,
+		DisplayName:        ownerAcc.DisplayName,
+		Email:              ownerAcc.Email,
+		SelfContactID:      ownerAcc.SelfContactID,
+		AllowUncategorized: true,
+		IsAdmin:            true,
+	}
+
+	created, err := svc.CaptureCases(ctx, owner, records.CaptureCaseInput{
+		Scope:       domain.Scope{Kind: domain.ScopeUncategorized},
+		CaptureNote: "target-for-attach",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caseID := created[0].ID
+	initialRev := created[0].RevisionID
+
+	sharedBytes := []byte("attach-vs-capture-shared-evidence")
+	attachStarted := make(chan struct{})
+	releaseAttach := make(chan struct{})
+	attachDone := make(chan struct{})
+	errCh := make(chan error, 1)
+
+	go func() {
+		defer close(attachDone)
+		_, err := svc.AttachFile(ctx, owner, records.AttachFileInput{
+			CaseID:         caseID,
+			BaseRevisionID: initialRev,
+			Filename:       "shared.txt",
+			DeclaredMime:   "text/plain",
+			Reader: &syncReader{
+				onFirstRead: func() {
+					close(attachStarted)
+					<-releaseAttach
+				},
+				data: sharedBytes,
+			},
+		})
+		errCh <- err
+	}()
+
+	<-attachStarted
+	// Advance case revision while AttachFile is mid-upload so AttachFile fails with ErrConflict inside withTx.
+	if _, err := svc.SaveDraft(ctx, owner, caseID, records.RevisionActionInput{
+		BaseRevisionID: initialRev,
+		Facts:          &domain.RecordFacts{Currency: "AUD", DocumentKind: domain.KindDocument},
+	}); err != nil {
+		t.Fatalf("advance revision: %v", err)
+	}
+	// Let AttachFile finish saving the blob and fail its transaction with revision_conflict.
+	close(releaseAttach)
+	<-attachDone
+	if err := <-errCh; !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected AttachFile to fail with ErrConflict, got %v", err)
+	}
+
+	// Now CaptureCases deduplicates the exact same blob and commits.
+	casesB, err := svc.CaptureCases(ctx, owner, records.CaptureCaseInput{
+		Scope:       domain.Scope{Kind: domain.ScopeUncategorized},
+		CaptureNote: "capture-dedup-after-conflict",
+		Files: []records.CaptureFileInput{
+			{Filename: "shared.txt", DeclaredMime: "text/plain", Reader: bytes.NewReader(sharedBytes)},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CaptureCases failed: %v", err)
+	}
+	_, f, err := svc.OpenAttachment(ctx, owner, casesB[0].ID, casesB[0].Attachments[0].ID)
+	if err != nil {
+		t.Fatalf("open deduplicated attachment failed: %v", err)
+	}
+	defer f.Close()
+	got, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, sharedBytes) {
+		t.Fatalf("attachment content mismatch: got %q want %q", got, sharedBytes)
 	}
 }

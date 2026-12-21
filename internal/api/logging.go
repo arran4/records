@@ -179,6 +179,8 @@ func classifyOAuthReason(code, msg string) string {
 		return "expired_or_revoked"
 	case strings.Contains(lower, "malformed") || strings.Contains(lower, "invalid_json") || strings.Contains(lower, "empty_body"):
 		return "malformed_request"
+	case code == "unauthorized_client" || strings.Contains(lower, "not authorized to use refresh_token"):
+		return "unauthorized_client"
 	case code == "invalid_client":
 		return "invalid_client"
 	case code == "invalid_redirect_uri":
