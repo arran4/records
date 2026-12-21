@@ -17,6 +17,7 @@ import {
   credentialBoundaryText,
   isCSRFError,
   classifySessionTransition,
+  shouldReloadOnSessionTransition,
 } from './helpers.js';
 
 const $ = (s) => document.querySelector(s);
@@ -79,18 +80,16 @@ async function syncSessionState(silent = true) {
     const prevAuth = state.auth;
     const st = await api.authStatus();
     const transition = classifySessionTransition(prevAuth, st);
+    if (shouldReloadOnSessionTransition(transition)) {
+      // Reload to discard all prior account-specific state, dialogs, and pending operations.
+      setCSRF('');
+      clearOpenDialogs();
+      window.location.reload();
+      return transition;
+    }
     state.auth = st;
     setCSRF(st.csrf_token || '');
-    if (transition === 'logged_out') {
-      state.context = { groups: [], contacts: [], vendors: [], notes: [], rules: [] };
-      render();
-      if (!silent) toast('Your session ended in another tab. Please sign in again.');
-    } else if (transition === 'account_switched') {
-      state.context = await api.getContext();
-      await loadCurrentViewData();
-      render();
-      toast(`Signed in as ${st.actor?.display_name || st.actor?.email || 'another account'} in another tab.`);
-    } else if (transition === 'logged_in') {
+    if (transition === 'logged_in') {
       state.context = await api.getContext();
       await loadCurrentViewData();
       render();
@@ -105,8 +104,11 @@ async function syncSessionState(silent = true) {
 function handleErr(err) {
   if (err instanceof APIError) {
     if (err.status === 401) {
-      if (state.auth?.authenticated) window.location.reload();
-      else toast(err.message);
+      if (state.auth?.authenticated) {
+        setCSRF('');
+        clearOpenDialogs();
+        window.location.reload();
+      } else toast(err.message);
       return;
     }
     if (isCSRFError(err)) {
@@ -1030,6 +1032,28 @@ function showSecretDialog(title, note, items) {
 function clearSecretDialog() {
   const fields = document.getElementById('credential-secret-fields');
   if (fields) fields.innerHTML = '';
+}
+
+function clearOpenDialogs() {
+  clearSecretDialog();
+  const secretDialog = document.getElementById('credential-secret-dialog');
+  if (secretDialog?.open && typeof secretDialog.close === 'function') secretDialog.close();
+  else secretDialog?.removeAttribute('open');
+
+  state.editingOAuthClient = null;
+  const editDialog = document.getElementById('edit-oauth-client-dialog');
+  if (editDialog?.open && typeof editDialog.close === 'function') editDialog.close();
+  else editDialog?.removeAttribute('open');
+  const eocId = document.getElementById('eocId');
+  if (eocId) eocId.value = '';
+  const eocName = document.getElementById('eocName');
+  if (eocName) eocName.value = '';
+  const eocRedirects = document.getElementById('eocRedirectList');
+  if (eocRedirects) eocRedirects.innerHTML = '';
+  const eocPerms = document.getElementById('eocPermissionFields');
+  if (eocPerms) eocPerms.innerHTML = '';
+  const eocRevoke = document.getElementById('eocRevokeGrants');
+  if (eocRevoke) eocRevoke.checked = false;
 }
 
 function openEditOAuthClientDialog(clientId) {

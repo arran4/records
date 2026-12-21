@@ -19,6 +19,7 @@ import {
   buildConnectionDiagnostics,
   isCSRFError,
   classifySessionTransition,
+  shouldReloadOnSessionTransition,
 } from './helpers.js';
 
 test('currency formatting and parsing across exponents', () => {
@@ -317,4 +318,9 @@ test('isCSRFError and classifySessionTransition handle multi-tab session refresh
   assert.equal(classifySessionTransition(accA, accB), 'account_switched');
   assert.equal(classifySessionTransition(anon, accA), 'logged_in');
   assert.equal(classifySessionTransition(anon, anon), 'same');
+
+  assert.equal(shouldReloadOnSessionTransition('logged_out'), true);
+  assert.equal(shouldReloadOnSessionTransition('account_switched'), true);
+  assert.equal(shouldReloadOnSessionTransition('same'), false);
+  assert.equal(shouldReloadOnSessionTransition('logged_in'), false);
 });

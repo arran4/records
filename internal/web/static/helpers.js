@@ -396,3 +396,12 @@ export function classifySessionTransition(prevAuth, nextAuth) {
   }
   return 'same';
 }
+
+/**
+ * Reports whether a session transition must reload the document so all prior
+ * account-specific state, cached records, dialogs, and pending operations are discarded.
+ * @param {'same'|'logged_out'|'account_switched'|'logged_in'} transition
+ */
+export function shouldReloadOnSessionTransition(transition) {
+  return transition === 'logged_out' || transition === 'account_switched';
+}
