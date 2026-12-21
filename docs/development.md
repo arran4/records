@@ -1,6 +1,11 @@
+---
+title: "Development and contribution"
+weight: 70
+---
+
 # Development and code generation
 
-[Back to Records](../README.md) · [Operator setup guide](setup.md)
+[Back to Records](https://github.com/arran4/records) · [Operator setup guide](setup.md)
 
 Requires **Go 1.25+** and **Node.js 20+** (for `node --test` JS helper checks). Generation tools: `github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0` (invoked via `go generate`) and `gosubc` (`arran4/go-subcommand`).
 

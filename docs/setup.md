@@ -1,6 +1,11 @@
+---
+title: "Installation and operation"
+weight: 40
+---
+
 # Records: setup, operation and integration
 
-[Back to Records](../README.md) · [Published releases](https://github.com/arran4/records/releases)
+[Back to Records](https://github.com/arran4/records) · [Published releases](https://github.com/arran4/records/releases)
 
 This guide is for people installing or administering Records or connecting an AI assistant. See the [configuration reference](configuration.md) for all runtime settings and [development guide](development.md) for building from source.
 
@@ -24,7 +29,7 @@ A native installation does not require Docker or Docker Compose. Download a bina
 records serve --listen 127.0.0.1:8080
 ```
 
-This command keep persistent data in `./data` by default. Open `http://127.0.0.1:8080` to set up the first account. Use `records scenario serve` instead when you want disposable sample data.
+This command keeps persistent data in `./data` by default. Open `http://127.0.0.1:8080` to set up the first account. Use `records scenario serve` instead when you want disposable sample data.
 
 ### Optional Docker Compose deployment example
 
@@ -52,7 +57,7 @@ volumes:
 Create a `.env` in the same directory with your deployment details (choose an existing release tag):
 
 ```dotenv
-RECORDS_IMAGE_TAG=REPLACE_WITH_PUBLISHED_TAG
+RECORDS_IMAGE_TAG=v0.1.0
 RECORDS_PUBLIC_URL=https://records.example.com
 ```
 
@@ -118,7 +123,7 @@ See [Troubleshooting OAuth and MCP](configuration.md#troubleshooting-oauth-and-m
 
 ### Canonical Agent Skill (`skills/records/SKILL.md`)
 
-Records ships a canonical [Agent Skill (`skills/records/SKILL.md`)](../skills/records/SKILL.md) and detailed workflow reference ([`skills/records/references/mcp-workflow.md`](../skills/records/references/mcp-workflow.md)). External agents can also read `records://skill/SKILL.md` directly over MCP.
+Records ships a canonical [Agent Skill (`skills/records/SKILL.md`)](https://github.com/arran4/records/blob/main/skills/records/SKILL.md) and detailed workflow reference ([`skills/records/references/mcp-workflow.md`](https://github.com/arran4/records/blob/main/skills/records/references/mcp-workflow.md)). External agents can also read `records://skill/SKILL.md` directly over MCP.
 
 Discover, export, or install the bundled skill from the `records` binary without silently modifying existing agent folders:
 
@@ -302,5 +307,5 @@ See the [development guide](development.md).
 
 ## API Contract & Current Limitations
 
-- **Authoritative OpenAPI 3.1.0 contract**: [`docs/openapi.yaml`](openapi.yaml) (also served live at `/openapi.yaml`).
+- **Authoritative OpenAPI 3.1.0 contract**: [`docs/openapi.yaml`](https://github.com/arran4/records/blob/main/docs/openapi.yaml) (also served live at `/openapi.yaml`).
 - **Deferred / out of scope**: Native/Flutter client, server-side LLM calls, automated email inbox polling, bank statement import/reconciliation, Splitwise history migration, portable `.tar` case exchange/federation, and native OS/pull-packager distribution.

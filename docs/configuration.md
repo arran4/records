@@ -1,6 +1,11 @@
+---
+title: "Configuration and troubleshooting"
+weight: 50
+---
+
 # Configuration and troubleshooting
 
-[Back to Records](../README.md) · [Installation and integration](setup.md)
+[Back to Records](https://github.com/arran4/records) · [Installation and integration](setup.md)
 
 ## Server configuration
 

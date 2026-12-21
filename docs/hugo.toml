@@ -1,0 +1,30 @@
+baseURL = "https://arran4.github.io/records/"
+languageCode = "en-au"
+title = "Records"
+theme = "book"
+disableKinds = ["taxonomy", "term"]
+
+[params]
+  BookTheme = "auto"
+  BookSection = "docs"
+  BookToC = true
+  BookPortableLinks = "error"
+  BookRepo = "https://github.com/arran4/records"
+  BookCommitPath = "commit"
+
+[module]
+  [[module.mounts]]
+    source = "content"
+    target = "content"
+  [[module.mounts]]
+    source = "setup.md"
+    target = "content/docs/setup.md"
+  [[module.mounts]]
+    source = "configuration.md"
+    target = "content/docs/configuration.md"
+  [[module.mounts]]
+    source = "development.md"
+    target = "content/docs/development.md"
+  [[module.mounts]]
+    source = "openapi.yaml"
+    target = "static/openapi.yaml"

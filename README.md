@@ -60,6 +60,8 @@ Records is in early development. The focus is currently on capturing purchases, 
 
 ## Documentation
 
+[Read the documentation portal](https://arran4.github.io/records/). The source guides are also available below.
+
 - [Installation, backups and upgrades](docs/setup.md)
 - [Configuration and troubleshooting](docs/configuration.md)
 - [AI assistant connection and workflow](docs/setup.md#agent-skill--connecting-an-external-mcp-agent)
