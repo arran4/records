@@ -1,4 +1,4 @@
-package service
+package records
 
 import (
 	"context"
@@ -27,7 +27,7 @@ type UpsertRuleInput struct {
 	Enabled *bool   `json:"enabled,omitempty"`
 }
 
-func (s *Service) ListNotes(ctx context.Context, actor *domain.Actor, groupID string) ([]domain.ContextNote, error) {
+func (s *Records) ListNotes(ctx context.Context, actor *domain.Actor, groupID string) ([]domain.ContextNote, error) {
 	if err := requireScope(actor, domain.ScopeContextRead); err != nil {
 		return nil, err
 	}
@@ -72,7 +72,7 @@ func (s *Service) ListNotes(ctx context.Context, actor *domain.Actor, groupID st
 	return out, nil
 }
 
-func (s *Service) UpsertNote(ctx context.Context, actor *domain.Actor, in UpsertNoteInput) (*domain.ContextNote, error) {
+func (s *Records) UpsertNote(ctx context.Context, actor *domain.Actor, in UpsertNoteInput) (*domain.ContextNote, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
@@ -160,7 +160,7 @@ func (s *Service) UpsertNote(ctx context.Context, actor *domain.Actor, in Upsert
 	}, nil
 }
 
-func (s *Service) ListRules(ctx context.Context, actor *domain.Actor, groupID string) ([]domain.StandingRule, error) {
+func (s *Records) ListRules(ctx context.Context, actor *domain.Actor, groupID string) ([]domain.StandingRule, error) {
 	if err := requireScope(actor, domain.ScopeContextRead); err != nil {
 		return nil, err
 	}
@@ -206,7 +206,7 @@ func (s *Service) ListRules(ctx context.Context, actor *domain.Actor, groupID st
 	return out, nil
 }
 
-func (s *Service) UpsertRule(ctx context.Context, actor *domain.Actor, in UpsertRuleInput) (*domain.StandingRule, error) {
+func (s *Records) UpsertRule(ctx context.Context, actor *domain.Actor, in UpsertRuleInput) (*domain.StandingRule, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}

@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/service"
 )
 
 func TestCredentialRotationStableIdentityAndRevocationSemantics(t *testing.T) {
@@ -21,7 +21,7 @@ func TestCredentialRotationStableIdentityAndRevocationSemantics(t *testing.T) {
 	ctx := context.Background()
 
 	// Create second user to verify cross-account isolation.
-	otherAcc, err := env.svc.CreateUser(ctx, env.human, service.BootstrapInput{
+	otherAcc, err := env.svc.CreateUser(ctx, env.human, records.BootstrapInput{
 		Email:       "other@example.test",
 		DisplayName: "Other",
 		Password:    "other-pass-123",
@@ -40,7 +40,7 @@ func TestCredentialRotationStableIdentityAndRevocationSemantics(t *testing.T) {
 	}
 
 	// 1. Agent token rotation preserves ID/name/scopes/groups/uncat and immediately invalidates old token.
-	origRaw, origTok, err := env.svc.CreateAgentToken(ctx, env.human, service.CreateAgentTokenInput{
+	origRaw, origTok, err := env.svc.CreateAgentToken(ctx, env.human, records.CreateAgentTokenInput{
 		Name:               "rotatable-cli",
 		Scopes:             []string{domain.ScopeContextRead, domain.ScopeCasesRead},
 		AllowedGroupIDs:    []string{env.groupA.ID},
@@ -87,7 +87,7 @@ func TestCredentialRotationStableIdentityAndRevocationSemantics(t *testing.T) {
 
 	// 2. OAuth confidential client secret rotation (default revoke_grants=true).
 	cb := "https://oauth-redirect.googleusercontent.com/r/rotate-synth"
-	client, secret1, err := env.svc.CreateOAuthClient(ctx, env.human, service.CreateOAuthClientInput{
+	client, secret1, err := env.svc.CreateOAuthClient(ctx, env.human, records.CreateOAuthClientInput{
 		Name:                    "Gemini App",
 		RedirectURIs:            []string{cb},
 		TokenEndpointAuthMethod: "client_secret_basic",
@@ -185,7 +185,7 @@ func TestCredentialRotationStableIdentityAndRevocationSemantics(t *testing.T) {
 		t.Fatalf("expected two safe rotation events, got %d: %v", count, err)
 	}
 	// Public client rotation must be rejected clearly.
-	pub, _, err := env.svc.CreateOAuthClient(ctx, env.human, service.CreateOAuthClientInput{
+	pub, _, err := env.svc.CreateOAuthClient(ctx, env.human, records.CreateOAuthClientInput{
 		Name:                    "Public PKCE",
 		RedirectURIs:            []string{"http://127.0.0.1:43219/cb"},
 		TokenEndpointAuthMethod: "none",
@@ -218,7 +218,7 @@ func TestRotateCredentialsHTTPAndConcurrentRevocation(t *testing.T) {
 		t.Fatalf("login: %d", resp.StatusCode)
 	}
 	csrf := login["csrf_token"].(string)
-	raw, tok, err := env.svc.CreateAgentToken(ctx, env.human, service.CreateAgentTokenInput{Name: "HTTP rotation"})
+	raw, tok, err := env.svc.CreateAgentToken(ctx, env.human, records.CreateAgentTokenInput{Name: "HTTP rotation"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func TestRotateCredentialsHTTPAndConcurrentRevocation(t *testing.T) {
 	if strings.Contains(string(encoded), secret) || strings.Contains(string(encoded), raw) {
 		t.Fatal("credential list leaked a token")
 	}
-	client, priorSecret, err := env.svc.CreateOAuthClient(ctx, env.human, service.CreateOAuthClientInput{Name: "HTTP OAuth", RedirectURIs: []string{"https://client.example.test/cb"}})
+	client, priorSecret, err := env.svc.CreateOAuthClient(ctx, env.human, records.CreateOAuthClientInput{Name: "HTTP OAuth", RedirectURIs: []string{"https://client.example.test/cb"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestRotateCredentialsHTTPAndConcurrentRevocation(t *testing.T) {
 		t.Fatal(revokeErr)
 	}
 	for _, candidate := range []string{priorSecret, newSecret, concurrentClientSecret} {
-		_, err := env.svc.ExchangeOAuthAuthorizationCode(ctx, service.ExchangeOAuthCodeInput{Code: "synthetic-invalid-code", ClientID: client.ID, ClientSecret: candidate, UsedBasic: true, CodeVerifier: strings.Repeat("X", 43)})
+		_, err := env.svc.ExchangeOAuthAuthorizationCode(ctx, records.ExchangeOAuthCodeInput{Code: "synthetic-invalid-code", ClientID: client.ID, ClientSecret: candidate, UsedBasic: true, CodeVerifier: strings.Repeat("X", 43)})
 		if !errors.Is(err, domain.ErrUnauthorized) {
 			t.Fatalf("revoked client did not reject authentication: %v", err)
 		}

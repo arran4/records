@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/service"
 )
 
 type contextKey string
@@ -31,25 +31,26 @@ func WithActor(ctx context.Context, actor *domain.Actor) context.Context {
 }
 
 type ServerConfig struct {
-	MaxUploadBytes int64
-	CookieSecure   bool
-	PublicURL      string
-	OAuthAllowDCR  bool
-	Logger         *slog.Logger
-	OpenAPISpec    []byte
-	MCPHandler     http.Handler
-	WebHandler     http.Handler
+	MaxUploadBytes   int64
+	CookieSecure     bool
+	PublicURL        string
+	OAuthAllowDCR    bool
+	OAuthDiagnostics bool
+	Logger           *slog.Logger
+	OpenAPISpec      []byte
+	MCPHandler       http.Handler
+	WebHandler       http.Handler
 }
 
 type Server struct {
-	svc        *service.Service
+	svc        *records.Records
 	cfg        ServerConfig
 	dcrLimiter *dcrRateLimiter
 	mux        *http.ServeMux
 	handler    http.Handler
 }
 
-func NewServer(svc *service.Service, cfg ServerConfig) *Server {
+func NewServer(svc *records.Records, cfg ServerConfig) *Server {
 	if cfg.MaxUploadBytes <= 0 {
 		cfg.MaxUploadBytes = 50 << 20
 	}
@@ -160,7 +161,7 @@ func (s *Server) authenticateRequest(r *http.Request) (*domain.Actor, *domain.Se
 	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
 	if strings.HasPrefix(strings.ToLower(authHdr), "bearer ") {
 		raw := strings.TrimSpace(authHdr[7:])
-		if strings.HasPrefix(raw, service.OAuthAccessTokenPrefix) {
+		if strings.HasPrefix(raw, records.OAuthAccessTokenPrefix) {
 			actor, err := s.svc.AuthenticateOAuthAccessToken(r.Context(), raw, s.cfg.PublicURL)
 			return actor, nil, err
 		}
@@ -211,6 +212,7 @@ func (s *Server) withAuthChallenge(next authedHandler) http.HandlerFunc {
 
 func (s *Server) mcpAuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Accel-Buffering", "no")
 		actor, _, err := s.authenticateRequest(r)
 		if err != nil {
 			if errors.Is(err, domain.ErrUnauthorized) {
@@ -308,10 +310,10 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	})
 }
 
-func runIdempotent(w http.ResponseWriter, r *http.Request, svc *service.Service, actor *domain.Actor, operation string, reqPayload any, statusCode int, fn func() (any, error)) {
+func runIdempotent(w http.ResponseWriter, r *http.Request, svc *records.Records, actor *domain.Actor, operation string, reqPayload any, statusCode int, fn func() (any, error)) {
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if key != "" && actor != nil {
-		reqHash := service.HashIdempotencyPayload(reqPayload)
+		reqHash := records.HashIdempotencyPayload(reqPayload)
 		hit, code, respJSON, err := svc.CheckIdempotency(r.Context(), actor.AccountID, operation, key, reqHash)
 		if err != nil {
 			writeServiceError(w, err)

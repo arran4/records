@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/service"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
@@ -133,6 +133,7 @@ func (s *Server) registerOAuthRoutes() {
 	// Human REST API for OAuth client & grant management (always available to authenticated humans).
 	s.mux.HandleFunc("GET /api/v1/oauth/clients", s.withAuth(s.handleListOAuthClients))
 	s.mux.HandleFunc("POST /api/v1/oauth/clients", s.withAuth(s.handleCreateOAuthClient))
+	s.mux.HandleFunc("PATCH /api/v1/oauth/clients/{client_id}", s.withAuth(s.handleUpdateOAuthClient))
 	s.mux.HandleFunc("DELETE /api/v1/oauth/clients/{client_id}", s.withAuth(s.handleRevokeOAuthClient))
 	s.mux.HandleFunc("POST /api/v1/oauth/clients/{client_id}/rotate-secret", s.withAuth(s.handleRotateOAuthClientSecret))
 	s.mux.HandleFunc("GET /api/v1/oauth/grants", s.withAuth(s.handleListOAuthGrants))
@@ -145,7 +146,7 @@ func (s *Server) registerOAuthRoutes() {
 	prmHandler := auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
 		Resource:               s.oauthResourceURL(),
 		AuthorizationServers:   []string{s.cfg.PublicURL},
-		ScopesSupported:        service.OAuthAllowedScopes(),
+		ScopesSupported:        records.OAuthAllowedScopes(),
 		BearerMethodsSupported: []string{"header"},
 		ResourceName:           "Records MCP",
 	})
@@ -194,7 +195,7 @@ func (s *Server) handleOAuthASMetadata(w http.ResponseWriter, r *http.Request) {
 		"token_endpoint_auth_methods_supported":      []string{"client_secret_basic", "client_secret_post", "none"},
 		"revocation_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
 		"code_challenge_methods_supported":           []string{"S256"},
-		"scopes_supported":                           service.OAuthAllowedScopes(),
+		"scopes_supported":                           records.OAuthAllowedScopes(),
 		"client_id_metadata_document_supported":      oauthCIMDSupported,
 	}
 	if s.cfg.OAuthAllowDCR {
@@ -407,7 +408,7 @@ func (s *Server) validateAuthorizeParams(r *http.Request, clientID, redirectURI,
 	if codeChallengeMethod != "S256" || len(codeChallenge) < 43 || len(codeChallenge) > 128 {
 		return client, "", nil, "invalid_request", "PKCE S256 code_challenge is required"
 	}
-	resource, err := service.ValidateResourceIndicator(resourceParam, s.cfg.PublicURL)
+	resource, err := records.ValidateResourceIndicator(resourceParam, s.cfg.PublicURL)
 	if err != nil {
 		return client, "", nil, "invalid_target", "requested resource indicator is not valid for this server"
 	}
@@ -458,6 +459,24 @@ func (s *Server) handleOAuthAuthorizeGet(w http.ResponseWriter, r *http.Request)
 			"has_resource", resourceParam != "",
 		)
 		writeOAuthRedirectError(w, r, redirectURI, errCode, errDesc, state)
+		return
+	}
+	if len(q["resource"]) > 1 {
+		s.logStage(r, slog.LevelWarn, "oauth.authorize",
+			"result", "redirect_error",
+			"reason", "repeated_resource",
+			"has_resource", true,
+		)
+		writeOAuthRedirectError(w, r, redirectURI, "invalid_request", "repeated resource parameter is not allowed", state)
+		return
+	}
+	if q.Has("resource") && strings.TrimSpace(q.Get("resource")) == "" {
+		s.logStage(r, slog.LevelWarn, "oauth.authorize",
+			"result", "redirect_error",
+			"reason", "invalid_resource",
+			"has_resource", true,
+		)
+		writeOAuthRedirectError(w, r, redirectURI, "invalid_target", "resource parameter must not be empty", state)
 		return
 	}
 
@@ -528,7 +547,7 @@ func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 	groupAccessMode := r.FormValue("group_access_mode")
 	groupIDs := r.Form["group_id"]
 
-	code, err := s.svc.IssueOAuthAuthorizationCode(r.Context(), actor, service.IssueOAuthAuthCodeInput{
+	code, err := s.svc.IssueOAuthAuthorizationCode(r.Context(), actor, records.IssueOAuthAuthCodeInput{
 		ClientID:            clientID,
 		RedirectURI:         redirectURI,
 		CodeChallenge:       codeChallenge,
@@ -636,6 +655,35 @@ func mapServiceOAuthError(w http.ResponseWriter, err error) {
 	writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 }
 
+func extractOAuthResourceParam(r *http.Request) (string, error) {
+	qVals := r.URL.Query()["resource"]
+	fVals := r.PostForm["resource"]
+	if len(qVals) > 1 || len(fVals) > 1 {
+		return "", domain.ValidationError("invalid_request", "repeated resource parameter is not allowed", nil)
+	}
+	if len(qVals) == 1 && strings.TrimSpace(qVals[0]) == "" {
+		return "", domain.ValidationError("invalid_target", "resource parameter must not be empty", nil)
+	}
+	if len(fVals) == 1 && strings.TrimSpace(fVals[0]) == "" {
+		return "", domain.ValidationError("invalid_target", "resource parameter must not be empty", nil)
+	}
+	if len(qVals) == 1 && len(fVals) == 1 {
+		qNorm := strings.TrimRight(strings.TrimSpace(qVals[0]), "/")
+		fNorm := strings.TrimRight(strings.TrimSpace(fVals[0]), "/")
+		if qNorm != fNorm {
+			return "", domain.ValidationError("invalid_request", "conflicting resource parameters in query and form", nil)
+		}
+		return strings.TrimSpace(fVals[0]), nil
+	}
+	if len(qVals) == 1 {
+		return strings.TrimSpace(qVals[0]), nil
+	}
+	if len(fVals) == 1 {
+		return strings.TrimSpace(fVals[0]), nil
+	}
+	return "", nil
+}
+
 func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 	setOAuthNoStoreHeaders(w)
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
@@ -650,15 +698,21 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		mapServiceOAuthError(w, err)
 		return
 	}
+	resourceParam, err := extractOAuthResourceParam(r)
+	if err != nil {
+		s.logStage(r, slog.LevelWarn, "oauth.token", "result", "rejected", "reason", classifyOAuthReason("", err.Error()))
+		mapServiceOAuthError(w, err)
+		return
+	}
 
 	grantType := r.PostFormValue("grant_type")
 	switch grantType {
 	case "authorization_code":
-		tok, err := s.svc.ExchangeOAuthAuthorizationCode(r.Context(), service.ExchangeOAuthCodeInput{
+		tok, err := s.svc.ExchangeOAuthAuthorizationCode(r.Context(), records.ExchangeOAuthCodeInput{
 			Code:         r.PostFormValue("code"),
 			RedirectURI:  r.PostFormValue("redirect_uri"),
 			CodeVerifier: r.PostFormValue("code_verifier"),
-			Resource:     r.PostFormValue("resource"),
+			Resource:     resourceParam,
 			PublicURL:    s.cfg.PublicURL,
 			ClientID:     clientID,
 			ClientSecret: clientSecret,
@@ -673,10 +727,10 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		s.logStage(r, slog.LevelInfo, "oauth.token", "grant_type", "authorization_code", "result", "issued", "has_refresh_token", tok.RefreshToken != "")
 		writeJSON(w, http.StatusOK, tok)
 	case "refresh_token":
-		tok, err := s.svc.RefreshOAuthToken(r.Context(), service.RefreshOAuthTokenInput{
+		tok, err := s.svc.RefreshOAuthToken(r.Context(), records.RefreshOAuthTokenInput{
 			RefreshToken: r.PostFormValue("refresh_token"),
 			Scope:        r.PostFormValue("scope"),
-			Resource:     r.PostFormValue("resource"),
+			Resource:     resourceParam,
 			PublicURL:    s.cfg.PublicURL,
 			ClientID:     clientID,
 			ClientSecret: clientSecret,
@@ -708,7 +762,7 @@ func (s *Server) handleOAuthRevoke(w http.ResponseWriter, r *http.Request) {
 		mapServiceOAuthError(w, err)
 		return
 	}
-	if err := s.svc.RevokeOAuthToken(r.Context(), service.RevokeOAuthTokenInput{
+	if err := s.svc.RevokeOAuthToken(r.Context(), records.RevokeOAuthTokenInput{
 		Token:        r.PostFormValue("token"),
 		ClientID:     clientID,
 		ClientSecret: clientSecret,
@@ -736,7 +790,7 @@ func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusTooManyRequests, "invalid_request", "dynamic client registration rate limit exceeded")
 		return
 	}
-	var in service.DynamicOAuthClientInput
+	var in records.DynamicOAuthClientInput
 	if err := decodeJSONBody(r, &in, 64<<10); err != nil {
 		s.logStage(r, slog.LevelWarn, "oauth.dcr", "result", "rejected", "reason", "malformed_request")
 		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", err.Error())
@@ -808,7 +862,7 @@ func (s *Server) handleListOAuthClients(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) handleCreateOAuthClient(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	var in service.CreateOAuthClientInput
+	var in records.CreateOAuthClientInput
 	if err := decodeJSONBody(r, &in, 128<<10); err != nil {
 		writeServiceError(w, err)
 		return
@@ -824,6 +878,20 @@ func (s *Server) handleCreateOAuthClient(w http.ResponseWriter, r *http.Request,
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, resp)
+}
+
+func (s *Server) handleUpdateOAuthClient(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var in records.UpdateOAuthClientInput
+	if err := decodeJSONBody(r, &in, 128<<10); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	res, err := s.svc.UpdateOAuthClient(r.Context(), actor, r.PathValue("client_id"), in)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleRevokeOAuthClient(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {

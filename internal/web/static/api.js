@@ -61,6 +61,7 @@ export const api = {
 
   listOAuthClients: () => req('GET', '/api/v1/oauth/clients'),
   createOAuthClient: (b) => req('POST', '/api/v1/oauth/clients', b),
+  updateOAuthClient: (id, b) => req('PATCH', `/api/v1/oauth/clients/${encodeURIComponent(id)}`, b),
   revokeOAuthClient: (id) => req('DELETE', `/api/v1/oauth/clients/${encodeURIComponent(id)}`),
   rotateOAuthClientSecret: (id, revokeGrants = true) => req('POST', `/api/v1/oauth/clients/${encodeURIComponent(id)}/rotate-secret`, { revoke_grants: revokeGrants }),
   listOAuthGrants: () => req('GET', '/api/v1/oauth/grants'),

@@ -14,7 +14,7 @@ import (
 //go:embed static/* templates/*.gohtml
 var embeddedFS embed.FS
 
-var indexTmpl = template.Must(template.ParseFS(embeddedFS, "templates/index.gohtml"))
+var indexTmpl = template.Must(template.ParseFS(embeddedFS, "templates/*.gohtml"))
 
 type indexViewData struct {
 	Title string
@@ -25,7 +25,7 @@ func RenderIndex(w io.Writer, title string) error {
 	if strings.TrimSpace(title) == "" {
 		title = "Records"
 	}
-	return indexTmpl.Execute(w, indexViewData{Title: title})
+	return indexTmpl.ExecuteTemplate(w, "index.gohtml", indexViewData{Title: title})
 }
 
 // NewHandler serves the embedded GoHTML shell and ES module web UI assets.

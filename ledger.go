@@ -1,4 +1,4 @@
-package service
+package records
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 	"github.com/arran4/records/internal/money"
 )
 
-func (s *Service) GetGroupLedger(ctx context.Context, actor *domain.Actor, groupID string) (*domain.Ledger, error) {
+func (s *Records) GetGroupLedger(ctx context.Context, actor *domain.Actor, groupID string) (*domain.Ledger, error) {
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
@@ -225,7 +225,7 @@ type RecordRepaymentInput struct {
 	Note         string          `json:"note,omitempty"`
 }
 
-func (s *Service) RecordRepayment(ctx context.Context, actor *domain.Actor, groupID string, in RecordRepaymentInput) (*domain.Repayment, error) {
+func (s *Records) RecordRepayment(ctx context.Context, actor *domain.Actor, groupID string, in RecordRepaymentInput) (*domain.Repayment, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}

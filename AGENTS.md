@@ -11,7 +11,7 @@ Follow Arran's published engineering guidance (`arran4/blog`, including `go-subc
 
 - **Go + SQLite + Goose + SQLC**: `internal/db/migrations/` is the single authoritative SQL schema. Define routine queries in `internal/db/queries/*.sql` and regenerate `internal/db/sqlc/` with `go generate ./...` (`sqlc@v1.30.0`). Never hand-edit generated files or duplicate schemas.
 - **CLI generation via `gosubc`**: Define commands and flag doc-comments in `internal/cli/` and regenerate `cmd/` with `gosubc validate --dir . && gosubc generate --dir . --config gosubc.mdc`. Never hand-edit generated `cmd/` files.
-- **Single shared service layer**: UI, REST (`internal/api`), and MCP (`internal/mcp`) must call `internal/service` rather than duplicating business policy, validation, authorization, or money arithmetic.
+- **Application rules in package records**: UI, REST (`internal/api`), and MCP (`internal/mcp`) must call the root `records` package rather than duplicating business policy, validation, authorization, or money arithmetic.
 - **Exact money & privacy boundaries**: Use integer minor units and `internal/money` (`math/big.Rat` Hamilton rounding). Preserve original attachment evidence bytes verbatim, immutable revisions/events, separate funding vs. allocation vs. repayments, independent asset ownership, and strict server-side scope/privacy isolation (`human_only` / unreleased `human_first`).
 - **Executable `txtar` scenarios & real persistence tests**: Use real temporary SQLite databases, Goose migrations, and file blob storage — never mock out persistence or permission checks. Keep `README.md` strictly user-facing and use GitHub issues for planning/decisions.
 - **Canonical Agent Skill & Releases**: User/agent usage instructions live canonically in `skills/records/SKILL.md` (embedded via `skills/embed.go`, distinct from contributor instructions). CI/CD and GoReleaser v2 live in `.github/workflows/ci.yml` and `.goreleaser.yaml` sharing `Dockerfile`'s `runtime-base` stage.
@@ -19,6 +19,6 @@ Follow Arran's published engineering guidance (`arran4/blog`, including `go-subc
 ## Recorded Architectural Exceptions
 
 Documented and tracked in GitHub Issue #10:
-- `Service.ListCases` keeps a dynamic multi-facet filter/search/cursor SQL query on `s.db` because SQLC does not cleanly express optional dynamic filter/search facets.
+- `Records.ListCases` keeps a dynamic multi-facet filter/search/cursor SQL query on `s.db` because SQLC does not cleanly express optional dynamic filter/search facets.
 - HTTP transport uses Go 1.22+ stdlib `net/http.ServeMux` (`internal/api/server.go`) instead of `gorilla/mux`, avoiding extra dependencies while preserving explicit route patterns.
 - The web UI (`internal/web`) renders an embedded GoHTML shell (`templates/index.gohtml`) loading ES modules (`static/app.js`, testable pure logic in `static/helpers.js`) without a heavy JS build pipeline.

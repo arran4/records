@@ -28,6 +28,7 @@ func PermissionStories() []PermissionStory {
 			Restrictions: "Cannot read existing records, approve filings, or manage merchants.",
 			Scopes:       []string{ScopeContextRead, ScopeCasesCapture},
 			Implemented:  true,
+			Default:      true,
 		},
 		{
 			ID:           "process_inbox",

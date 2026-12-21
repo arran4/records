@@ -1,4 +1,4 @@
-package service_test
+package records_test
 
 import (
 	"bytes"
@@ -8,15 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/db"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
 )
 
-func mustRegisterHuman(t *testing.T, svc *service.Service, email, name, password string) *domain.Actor {
+func mustRegisterHuman(t *testing.T, svc *records.Records, email, name, password string) *domain.Actor {
 	t.Helper()
-	acc, err := svc.Bootstrap(context.Background(), service.BootstrapInput{
+	acc, err := svc.Bootstrap(context.Background(), records.BootstrapInput{
 		Email:       email,
 		DisplayName: name,
 		Password:    password,
@@ -40,7 +40,7 @@ func TestPersistence_TransactionRollbackLeavesNoPartialRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open blobs: %v", err)
 	}
-	svc, err := service.New(ctx, sqlDB, blobs, service.Config{LeaseDuration: 2 * time.Minute})
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{LeaseDuration: 2 * time.Minute})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
@@ -57,11 +57,11 @@ func TestPersistence_TransactionRollbackLeavesNoPartialRows(t *testing.T) {
 		t.Fatalf("create trigger: %v", err)
 	}
 
-	_, err = svc.CaptureCases(ctx, you, service.CaptureCaseInput{
+	_, err = svc.CaptureCases(ctx, you, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
 		ProcessingMode: domain.ModeNormal,
 		CaptureNote:    "Should roll back completely",
-		Files: []service.CaptureFileInput{
+		Files: []records.CaptureFileInput{
 			{Filename: "receipt.txt", DeclaredMime: "text/plain", Reader: bytes.NewReader([]byte("receipt data"))},
 		},
 	})
@@ -86,7 +86,7 @@ func TestPersistence_ExactAttachmentBytesSurviveCaptureAndRestart(t *testing.T) 
 	dbPath := filepath.Join(tmp, "records.db")
 	blobsDir := filepath.Join(tmp, "blobs")
 
-	openStack := func() (*service.Service, func()) {
+	openStack := func() (*records.Records, func()) {
 		sqlDB, err := db.Open(ctx, dbPath)
 		if err != nil {
 			t.Fatalf("open db: %v", err)
@@ -96,7 +96,7 @@ func TestPersistence_ExactAttachmentBytesSurviveCaptureAndRestart(t *testing.T) 
 			_ = sqlDB.Close()
 			t.Fatalf("open blobs: %v", err)
 		}
-		svc, err := service.New(ctx, sqlDB, blobs, service.Config{LeaseDuration: 2 * time.Minute})
+		svc, err := records.New(ctx, sqlDB, blobs, records.Config{LeaseDuration: 2 * time.Minute})
 		if err != nil {
 			_ = sqlDB.Close()
 			t.Fatalf("new service: %v", err)
@@ -108,11 +108,11 @@ func TestPersistence_ExactAttachmentBytesSurviveCaptureAndRestart(t *testing.T) 
 	you := mustRegisterHuman(t, svc1, "bytes@example.test", "Byte Keeper", "secret-pass-123")
 
 	rawPayload := []byte("  \t  leading whitespace\r\nmiddle\x00\xffbinary\r\ntrailing whitespace   \n\n")
-	captured, err := svc1.CaptureCases(ctx, you, service.CaptureCaseInput{
+	captured, err := svc1.CaptureCases(ctx, you, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
 		ProcessingMode: domain.ModeHumanOnly,
 		CaptureNote:    "Exact byte preservation check",
-		Files: []service.CaptureFileInput{
+		Files: []records.CaptureFileInput{
 			{
 				Filename:     "raw_evidence.bin",
 				DeclaredMime: "application/octet-stream",
@@ -126,7 +126,7 @@ func TestPersistence_ExactAttachmentBytesSurviveCaptureAndRestart(t *testing.T) 
 	caseID := captured[0].ID
 	attID := captured[0].Attachments[0].ID
 
-	readBytes := func(svc *service.Service) []byte {
+	readBytes := func(svc *records.Records) []byte {
 		t.Helper()
 		_, f, err := svc.OpenAttachment(ctx, you, caseID, attID)
 		if err != nil {

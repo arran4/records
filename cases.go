@@ -1,4 +1,4 @@
-package service
+package records
 
 import (
 	"context"
@@ -37,7 +37,7 @@ type CaptureCaseInput struct {
 	RawExtraction  map[string]any        `json:"raw_extraction,omitempty"`
 }
 
-func (s *Service) CaptureCases(ctx context.Context, actor *domain.Actor, in CaptureCaseInput) ([]domain.Case, error) {
+func (s *Records) CaptureCases(ctx context.Context, actor *domain.Actor, in CaptureCaseInput) ([]domain.Case, error) {
 	if err := requireScope(actor, domain.ScopeCasesCapture); err != nil {
 		return nil, err
 	}
@@ -56,17 +56,40 @@ func (s *Service) CaptureCases(ctx context.Context, actor *domain.Actor, in Capt
 		return nil, domain.ValidationError("invalid_processing_mode", fmt.Sprintf("invalid processing_mode %q", in.ProcessingMode), nil)
 	}
 
+	// Preflight file roles and facts validation BEFORE persisting any blob files.
+	for _, f := range in.Files {
+		role := nonEmptyRole(f.Role)
+		if role != storage.RoleOriginal && role != storage.RolePreview {
+			return nil, domain.ValidationError("invalid_role", "attachment role must be original or preview", nil)
+		}
+	}
+	if in.Facts != nil {
+		raw, err := json.Marshal(in.Facts)
+		if err != nil {
+			return nil, fmt.Errorf("marshal facts for preflight: %w", err)
+		}
+		var factsCopy domain.RecordFacts
+		if err := json.Unmarshal(raw, &factsCopy); err != nil {
+			return nil, fmt.Errorf("unmarshal facts for preflight: %w", err)
+		}
+		validation := ValidateAndNormalizeFacts(&factsCopy, in.Scope)
+		if len(validation.BlockingErrors) > 0 {
+			return nil, domain.ValidationError("invalid_facts", strings.Join(validation.BlockingErrors, "; "), map[string]any{
+				"blocking_errors": validation.BlockingErrors,
+			})
+		}
+	}
+
 	// Store uploaded blobs first outside the DB transaction so we don't hold SQLite lock during IO,
-	// and validate size/MIME before committing metadata.
+	// and validate size/MIME before committing metadata. Unreferenced immutable blobs are intentionally
+	// retained on failure rather than immediately deleted, because concurrent requests may deduplicate
+	// onto the same content-addressed path before committing their attachment rows.
 	storedFiles := make([]*storage.StoredBlob, 0, len(in.Files))
 	for _, f := range in.Files {
-		role := f.Role
-		if role == "" {
-			role = storage.RoleOriginal
-		}
+		role := nonEmptyRole(f.Role)
 		sb, err := s.blobs.Save(role, f.Filename, f.DeclaredMime, f.Reader)
 		if err != nil {
-			return nil, domain.ValidationError("invalid_attachment", err.Error(), nil)
+			return nil, classifyBlobSaveError(err)
 		}
 		storedFiles = append(storedFiles, sb)
 	}
@@ -125,7 +148,7 @@ func nonEmptyStr(s, fallback string) string {
 	return strings.TrimSpace(s)
 }
 
-func (s *Service) createSingleCase(ctx context.Context, actor *domain.Actor, in CaptureCaseInput, files []storedFileMeta) (*domain.Case, error) {
+func (s *Records) createSingleCase(ctx context.Context, actor *domain.Actor, in CaptureCaseInput, files []storedFileMeta) (*domain.Case, error) {
 	var created *domain.Case
 	err := s.withTx(ctx, func(q *sqlc.Queries) error {
 		now := nowUTC()
@@ -299,7 +322,14 @@ type AttachFileInput struct {
 	Reader         io.Reader
 }
 
-func (s *Service) AttachFile(ctx context.Context, actor *domain.Actor, in AttachFileInput) (*domain.Attachment, error) {
+func classifyBlobSaveError(err error) error {
+	if errors.Is(err, storage.ErrTooLarge) || errors.Is(err, storage.ErrInvalidRole) {
+		return domain.ValidationError("invalid_attachment", err.Error(), nil)
+	}
+	return fmt.Errorf("store attachment blob: %w", err)
+}
+
+func (s *Records) AttachFile(ctx context.Context, actor *domain.Actor, in AttachFileInput) (*domain.Attachment, error) {
 	if err := requireScope(actor, domain.ScopeCasesCapture); err != nil {
 		return nil, err
 	}
@@ -309,9 +339,37 @@ func (s *Service) AttachFile(ctx context.Context, actor *domain.Actor, in Attach
 	if in.Role != storage.RoleOriginal && in.Role != storage.RolePreview {
 		return nil, domain.ValidationError("invalid_role", "attachment role must be original or preview", nil)
 	}
+	// Preflight authorization, optimistic revision, and derivation BEFORE any persistent blob write.
+	if _, _, err := requireCaseVisible(ctx, s.q, actor, in.CaseID); err != nil {
+		return nil, err
+	}
+	if in.BaseRevisionID != "" {
+		currentRev, err := s.q.GetCaseCurrentRevisionID(ctx, in.CaseID)
+		if err != nil {
+			return nil, err
+		}
+		if in.BaseRevisionID != currentRev {
+			return nil, domain.ConflictError("revision_conflict", "case revision has changed; refresh before attaching", map[string]any{
+				"current_revision_id": currentRev,
+			})
+		}
+	}
+	if in.DerivedFromID != "" {
+		cnt, err := s.q.CountAttachmentInCase(ctx, sqlc.CountAttachmentInCaseParams{
+			ID:     in.DerivedFromID,
+			CaseID: in.CaseID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if cnt == 0 {
+			return nil, domain.ValidationError("invalid_derived_from", "derived_from_id does not belong to this case", nil)
+		}
+	}
+
 	sb, err := s.blobs.Save(in.Role, in.Filename, in.DeclaredMime, in.Reader)
 	if err != nil {
-		return nil, domain.ValidationError("invalid_attachment", err.Error(), nil)
+		return nil, classifyBlobSaveError(err)
 	}
 
 	var att *domain.Attachment
@@ -388,10 +446,15 @@ func (s *Service) AttachFile(ctx context.Context, actor *domain.Actor, in Attach
 		}
 		return nil
 	})
-	return att, err
+	if err != nil {
+		// Unreferenced immutable blobs are intentionally retained rather than immediately
+		// deleted so concurrent deduplicating uploads cannot lose committed evidence.
+		return nil, err
+	}
+	return att, nil
 }
 
-func (s *Service) OpenAttachment(ctx context.Context, actor *domain.Actor, caseID, attachmentID string) (*domain.Attachment, *os.File, error) {
+func (s *Records) OpenAttachment(ctx context.Context, actor *domain.Actor, caseID, attachmentID string) (*domain.Attachment, *os.File, error) {
 	if actor == nil {
 		return nil, nil, domain.UnauthorizedError("authentication required")
 	}
@@ -457,7 +520,7 @@ type ListCasesFilter struct {
 	Limit            int
 }
 
-func (s *Service) actorScopePredicate(ctx context.Context, actor *domain.Actor, view, groupID string) (string, []any, bool, error) {
+func (s *Records) actorScopePredicate(ctx context.Context, actor *domain.Actor, view, groupID string) (string, []any, bool, error) {
 	switch view {
 	case "uncategorized":
 		if !actor.CanAccessUncategorized() {
@@ -515,7 +578,7 @@ func (s *Service) actorScopePredicate(ctx context.Context, actor *domain.Actor, 
 	}
 }
 
-func (s *Service) ListCases(ctx context.Context, actor *domain.Actor, f ListCasesFilter) (*domain.CaseListResult, error) {
+func (s *Records) ListCases(ctx context.Context, actor *domain.Actor, f ListCasesFilter) (*domain.CaseListResult, error) {
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
@@ -682,7 +745,7 @@ func (s *Service) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 	}, nil
 }
 
-func (s *Service) computeQueueCounts(ctx context.Context, actor *domain.Actor, view, groupID string) (domain.QueueCounts, error) {
+func (s *Records) computeQueueCounts(ctx context.Context, actor *domain.Actor, view, groupID string) (domain.QueueCounts, error) {
 	var counts domain.QueueCounts
 	var agentOnly, allowUncat, hasGroupFilter int64
 	if actor.Kind == domain.ActorAgent {
@@ -743,7 +806,7 @@ func (s *Service) computeQueueCounts(ctx context.Context, actor *domain.Actor, v
 	return counts, nil
 }
 
-func (s *Service) GetCase(ctx context.Context, actor *domain.Actor, caseID string) (*domain.Case, error) {
+func (s *Records) GetCase(ctx context.Context, actor *domain.Actor, caseID string) (*domain.Case, error) {
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
@@ -753,7 +816,7 @@ func (s *Service) GetCase(ctx context.Context, actor *domain.Actor, caseID strin
 	return s.loadCaseTx(ctx, s.q, actor, caseID)
 }
 
-func (s *Service) GetCaseHistory(ctx context.Context, actor *domain.Actor, caseID string) ([]domain.CaseEvent, error) {
+func (s *Records) GetCaseHistory(ctx context.Context, actor *domain.Actor, caseID string) ([]domain.CaseEvent, error) {
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
@@ -786,7 +849,7 @@ func (s *Service) GetCaseHistory(ctx context.Context, actor *domain.Actor, caseI
 	return out, nil
 }
 
-func (s *Service) ListCaseRevisions(ctx context.Context, actor *domain.Actor, caseID string) ([]domain.CaseRevision, error) {
+func (s *Records) ListCaseRevisions(ctx context.Context, actor *domain.Actor, caseID string) ([]domain.CaseRevision, error) {
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
@@ -830,7 +893,7 @@ func (s *Service) ListCaseRevisions(ctx context.Context, actor *domain.Actor, ca
 	return out, nil
 }
 
-func (s *Service) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, caseID string) (*domain.Case, error) {
+func (s *Records) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, caseID string) (*domain.Case, error) {
 	row, err := q.GetCaseByID(ctx, caseID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.NotFoundError("case not found")
@@ -1050,7 +1113,7 @@ func computeCaseAIStatus(c *domain.Case) string {
 	return "not_queued"
 }
 
-func (s *Service) appendEventTx(ctx context.Context, q *sqlc.Queries, caseID, revID, baseRevID string, actor *domain.Actor, evType, comment string, payload map[string]any, now string) error {
+func (s *Records) appendEventTx(ctx context.Context, q *sqlc.Queries, caseID, revID, baseRevID string, actor *domain.Actor, evType, comment string, payload map[string]any, now string) error {
 	payloadStr := "{}"
 	if payload != nil {
 		payloadStr = encodeJSON(payload)

@@ -375,3 +375,13 @@ node --test internal/web/static/helpers.test.mjs
 
 - **Authoritative OpenAPI 3.1.0 contract**: [`docs/openapi.yaml`](openapi.yaml) (also served live at `/openapi.yaml`).
 - **Deferred / out of scope**: Native/Flutter client, server-side LLM calls, automated email inbox polling, bank statement import/reconciliation, Splitwise history migration, portable `.tar` case exchange/federation, and native OS/pull-packager distribution.
+
+### Optional OAuth diagnostics
+
+To collect additional protocol diagnostics, temporarily add
+`RECORDS_OAUTH_DIAGNOSTICS: "true"` to the Records service's Compose
+`environment` and recreate the container. The setting defaults to off.
+Diagnostics report the server's own request ID, known endpoint, response status
+and whether protocol inputs were present. They do not include request/response
+bodies, credentials, callback URLs, or query/form values. This does not change
+OAuth configuration or access. Remove the setting again after troubleshooting.

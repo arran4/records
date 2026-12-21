@@ -11,16 +11,17 @@ import (
 
 // AppConfig holds resolved runtime settings across CLI invocations.
 type AppConfig struct {
-	Listen        string
-	DataDir       string
-	DBPath        string
-	BlobsDir      string
-	MaxUploadMB   int64
-	CookieSecure  bool
-	LeaseMinutes  int
-	PublicURL     string
-	OAuthAllowDCR bool
-	LogLevel      string
+	Listen           string
+	DataDir          string
+	DBPath           string
+	BlobsDir         string
+	MaxUploadMB      int64
+	CookieSecure     bool
+	LeaseMinutes     int
+	PublicURL        string
+	OAuthAllowDCR    bool
+	OAuthDiagnostics bool
+	LogLevel         string
 }
 
 // LoadConfig resolves runtime configuration using explicit flag overrides before environment defaults.
@@ -63,16 +64,17 @@ func LoadConfig(dataDirOverride string, getenv func(string) string) AppConfig {
 		logLevel = "info"
 	}
 	return AppConfig{
-		Listen:        listen,
-		DataDir:       dataDir,
-		DBPath:        dbPath,
-		BlobsDir:      blobsDir,
-		MaxUploadMB:   maxMB,
-		CookieSecure:  cookieSecure,
-		LeaseMinutes:  leaseMins,
-		PublicURL:     publicURL,
-		OAuthAllowDCR: oauthAllowDCR,
-		LogLevel:      logLevel,
+		Listen:           listen,
+		DataDir:          dataDir,
+		DBPath:           dbPath,
+		BlobsDir:         blobsDir,
+		MaxUploadMB:      maxMB,
+		CookieSecure:     cookieSecure,
+		LeaseMinutes:     leaseMins,
+		PublicURL:        publicURL,
+		OAuthAllowDCR:    oauthAllowDCR,
+		OAuthDiagnostics: strings.EqualFold(strings.TrimSpace(getenv("RECORDS_OAUTH_DIAGNOSTICS")), "true") || getenv("RECORDS_OAUTH_DIAGNOSTICS") == "1",
+		LogLevel:         logLevel,
 	}
 }
 

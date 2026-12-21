@@ -86,9 +86,9 @@ func safeRouteLabel(r *http.Request) string {
 	case p == "/healthz", p == "/openapi.yaml", p == "/mcp", p == "/":
 		return p
 	case strings.HasPrefix(p, "/.well-known/"):
-		return p
+		return "/.well-known/*"
 	case strings.HasPrefix(p, "/oauth/"):
-		return p
+		return "/oauth/*"
 	case strings.HasPrefix(p, "/api/"):
 		return "/api/*"
 	default:
@@ -130,6 +130,7 @@ func (s *Server) requestLoggingMiddleware(next http.Handler) http.Handler {
 			"status", sr.status,
 			"duration_ms", durMs,
 		)
+		s.logOAuthDiagnostics(req, sr.Header(), sr.status)
 	})
 }
 
@@ -140,7 +141,11 @@ func classifyOAuthReason(code, msg string) string {
 	switch {
 	case strings.Contains(lower, "client_name"):
 		return "missing_optional_metadata"
-	case strings.Contains(lower, "scheme"):
+	case strings.Contains(lower, "at least one redirect_uri") || strings.Contains(lower, "redirect uri must not be empty"):
+		return "missing_redirect_uri"
+	case strings.Contains(lower, "absolute url") || strings.Contains(lower, "valid host"):
+		return "invalid_redirect_syntax"
+	case strings.Contains(lower, "scheme") || strings.Contains(lower, "must use https"):
 		return "invalid_redirect_scheme"
 	case strings.Contains(lower, "wildcard"):
 		return "invalid_redirect_wildcard"
@@ -164,12 +169,18 @@ func classifyOAuthReason(code, msg string) string {
 		return "unsupported_scope"
 	case strings.Contains(lower, "pkce"):
 		return "invalid_pkce"
+	case strings.Contains(lower, "conflicting resource"):
+		return "conflicting_resource"
+	case strings.Contains(lower, "repeated resource"):
+		return "repeated_resource"
 	case strings.Contains(lower, "resource"):
 		return "invalid_resource"
 	case strings.Contains(lower, "expired") || strings.Contains(lower, "revoked") || strings.Contains(lower, "already been used") || strings.Contains(lower, "reuse"):
 		return "expired_or_revoked"
 	case strings.Contains(lower, "malformed") || strings.Contains(lower, "invalid_json") || strings.Contains(lower, "empty_body"):
 		return "malformed_request"
+	case code == "unauthorized_client" || strings.Contains(lower, "not authorized to use refresh_token"):
+		return "unauthorized_client"
 	case code == "invalid_client":
 		return "invalid_client"
 	case code == "invalid_redirect_uri":

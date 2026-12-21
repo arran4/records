@@ -9,18 +9,19 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/service"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
 
-func driveBrowserConsent(t *testing.T, serverURL, authURL string) *auth.AuthorizationResult {
+func driveBrowserConsent(t *testing.T, serverURL, authURL, callbackURL string) {
 	t.Helper()
 	jar, _ := cookiejar.New(nil)
 	hc := noRedirectClient(jar)
@@ -110,9 +111,16 @@ func driveBrowserConsent(t *testing.T, serverURL, authURL string) *auth.Authoriz
 	if errParam := cbURL.Query().Get("error"); errParam != "" {
 		t.Fatalf("unexpected OAuth callback error: %s (%s)", errParam, cbURL.Query().Get("error_description"))
 	}
-	return &auth.AuthorizationResult{
-		Code:  cbURL.Query().Get("code"),
-		State: cbURL.Query().Get("state"),
+	if cbURL.Scheme+"://"+cbURL.Host+cbURL.Path != callbackURL {
+		t.Fatal("authorization did not redirect to the exact registered callback")
+	}
+	response, err := hc.Get(cbURL.String())
+	if err != nil {
+		t.Fatal("registered callback request failed")
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("callback status = %d", response.StatusCode)
 	}
 }
 
@@ -121,7 +129,7 @@ func TestOfficialMCPSDKOAuthClientMinimalDCREndToEnd(t *testing.T) {
 	ctx := context.Background()
 
 	// Seed one visible case so the independent client executes a real tool against real SQLite data.
-	captured, err := env.svc.CaptureCases(ctx, env.human, service.CaptureCaseInput{
+	captured, err := env.svc.CaptureCases(ctx, env.human, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
 		ProcessingMode: domain.ModeNormal,
 		CaptureNote:    "SDK OAuth E2E synthetic receipt",
@@ -130,16 +138,39 @@ func TestOfficialMCPSDKOAuthClientMinimalDCREndToEnd(t *testing.T) {
 		t.Fatalf("capture case: %v", err)
 	}
 
+	callbacks := make(chan *auth.AuthorizationResult, 1)
+	callback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		q := req.URL.Query()
+		if req.Method != http.MethodGet || req.URL.Path != "/oauth/callback" || q.Get("code") == "" || q.Get("state") == "" {
+			http.Error(w, "invalid authorization callback", http.StatusBadRequest)
+			return
+		}
+		select {
+		case callbacks <- &auth.AuthorizationResult{Code: q.Get("code"), State: q.Get("state")}:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.Error(w, "unexpected authorization callback", http.StatusConflict)
+		}
+	}))
+	defer callback.Close()
+	callbackURL := callback.URL + "/oauth/callback"
+
 	// Independent official MCP Go SDK OAuthHandler using minimal RFC 7591 DCR metadata
 	// (client_name and token_endpoint_auth_method both intentionally omitted).
 	oauthHandler, err := auth.NewAuthorizationCodeHandler(&auth.AuthorizationCodeHandlerConfig{
 		DynamicClientRegistrationConfig: &auth.DynamicClientRegistrationConfig{
 			Metadata: &oauthex.ClientRegistrationMetadata{
-				RedirectURIs: []string{"http://127.0.0.1:49152/oauth/callback"},
+				RedirectURIs: []string{callbackURL},
 			},
 		},
-		AuthorizationCodeFetcher: func(_ context.Context, args *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
-			return driveBrowserConsent(t, env.srv.URL, args.URL), nil
+		AuthorizationCodeFetcher: func(ctx context.Context, args *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
+			driveBrowserConsent(t, env.srv.URL, args.URL, callbackURL)
+			select {
+			case result := <-callbacks:
+				return result, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		},
 	})
 	if err != nil {
@@ -155,6 +186,7 @@ func TestOfficialMCPSDKOAuthClientMinimalDCREndToEnd(t *testing.T) {
 		t.Fatalf("SDK MCP connect via automatic OAuth DCR failed: %v", err)
 	}
 	defer sess.Close()
+	t.Logf("Go SDK default negotiated MCP protocol %s", sess.InitializeResult().ProtocolVersion)
 
 	tools, err := sess.ListTools(ctx, nil)
 	if err != nil || len(tools.Tools) == 0 {

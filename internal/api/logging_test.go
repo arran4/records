@@ -12,11 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/api"
 	"github.com/arran4/records/internal/db"
 	"github.com/arran4/records/internal/domain"
 	mcpserver "github.com/arran4/records/internal/mcp"
-	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -33,7 +33,7 @@ func TestStructuredLoggingFullOAuthAndMCPNoSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open blobs: %v", err)
 	}
-	svc, err := service.New(ctx, sqlDB, blobs, service.Config{})
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestStructuredLoggingFullOAuthAndMCPNoSecrets(t *testing.T) {
 	const sentinelReceipt = "CONFIDENTIAL-MEDICAL-RECEIPT-8842"
 	const sentinelCallback = "https://oauth-redirect.googleusercontent.com/r/sentinel-cb-7731"
 
-	acc, err := svc.Bootstrap(ctx, service.BootstrapInput{
+	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{
 		Email:       "logtest@example.test",
 		DisplayName: "Log Owner",
 		Password:    sentinelPassword,
@@ -59,7 +59,7 @@ func TestStructuredLoggingFullOAuthAndMCPNoSecrets(t *testing.T) {
 		AllowUncategorized: true,
 		IsAdmin:            true,
 	}
-	if _, err := svc.CaptureCases(ctx, human, service.CaptureCaseInput{
+	if _, err := svc.CaptureCases(ctx, human, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
 		ProcessingMode: domain.ModeNormal,
 		CaptureNote:    sentinelReceipt,
@@ -128,7 +128,7 @@ func TestStructuredLoggingFullOAuthAndMCPNoSecrets(t *testing.T) {
 
 	verifier := "log-test-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
 	scope := strings.Join([]string{domain.ScopeContextRead, domain.ScopeCasesRead, domain.ScopeTasksClaim, domain.ScopeOfflineAccess}, " ")
-	code, err := svc.IssueOAuthAuthorizationCode(ctx, human, service.IssueOAuthAuthCodeInput{
+	code, err := svc.IssueOAuthAuthorizationCode(ctx, human, records.IssueOAuthAuthCodeInput{
 		ClientID:            clientID,
 		RedirectURI:         sentinelCallback,
 		CodeChallenge:       makePKCE(verifier),

@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/api"
 	"github.com/arran4/records/internal/db"
 	mcpserver "github.com/arran4/records/internal/mcp"
-	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
 	"github.com/arran4/records/internal/web"
 )
@@ -29,7 +29,7 @@ func TestWellKnownNeverFallsBackToHTML(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open blobs: %v", err)
 	}
-	svc, err := service.New(ctx, sqlDB, blobs, service.Config{})
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestConnectionStatusMatchesDiscoveryConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := service.New(ctx, sqlDB, blobs, service.Config{})
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

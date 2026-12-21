@@ -1,4 +1,4 @@
-package service
+package records
 
 import (
 	"context"
@@ -23,7 +23,7 @@ func HashIdempotencyPayload(v any) string {
 // CheckIdempotency looks up an existing idempotency record for (actorID, operation, key).
 // If found with the same requestHash, it returns (true, statusCode, responseJSON, nil).
 // If found with a different requestHash, it returns ErrIdempotencyConflict.
-func (s *Service) CheckIdempotency(ctx context.Context, actorID, operation, key, requestHash string) (hit bool, statusCode int, responseJSON string, err error) {
+func (s *Records) CheckIdempotency(ctx context.Context, actorID, operation, key, requestHash string) (hit bool, statusCode int, responseJSON string, err error) {
 	if key == "" {
 		return false, 0, "", nil
 	}
@@ -45,7 +45,7 @@ func (s *Service) CheckIdempotency(ctx context.Context, actorID, operation, key,
 }
 
 // SaveIdempotency records the serialized response for (actorID, operation, key, requestHash).
-func (s *Service) SaveIdempotency(ctx context.Context, actorID, operation, key, requestHash string, statusCode int, response any) error {
+func (s *Records) SaveIdempotency(ctx context.Context, actorID, operation, key, requestHash string, statusCode int, response any) error {
 	if key == "" {
 		return nil
 	}

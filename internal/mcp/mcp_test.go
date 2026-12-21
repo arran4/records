@@ -12,12 +12,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/api"
 	"github.com/arran4/records/internal/db"
 	"github.com/arran4/records/internal/domain"
 	mcpserver "github.com/arran4/records/internal/mcp"
 	"github.com/arran4/records/internal/scenario"
-	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -33,7 +33,7 @@ func (b *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return b.base.RoundTrip(clone)
 }
 
-func setupMCPFixture(t *testing.T) (*service.Service, *domain.Actor, string, *httptest.Server) {
+func setupMCPFixture(t *testing.T) (*records.Records, *domain.Actor, string, *httptest.Server) {
 	t.Helper()
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -47,11 +47,11 @@ func setupMCPFixture(t *testing.T) (*service.Service, *domain.Actor, string, *ht
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := service.New(ctx, sqlDB, blobs, service.Config{})
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	acc, err := svc.Bootstrap(ctx, service.BootstrapInput{
+	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{
 		Email:       "owner@example.test",
 		DisplayName: "Owner",
 		Password:    "password123",
@@ -68,7 +68,7 @@ func setupMCPFixture(t *testing.T) (*service.Service, *domain.Actor, string, *ht
 		AllowUncategorized: true,
 		IsAdmin:            true,
 	}
-	rawTok, _, err := svc.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{
+	rawTok, _, err := svc.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{
 		Name: "mcp-e2e",
 	})
 	if err != nil {
@@ -119,7 +119,7 @@ func TestMCPStreamableHTTPFullLoop(t *testing.T) {
 	}
 
 	// Create a human_only case to verify MCP client never sees or proposes on it.
-	hoCases, err := svc.CaptureCases(ctx, human, service.CaptureCaseInput{
+	hoCases, err := svc.CaptureCases(ctx, human, records.CaptureCaseInput{
 		ProcessingMode: domain.ModeHumanOnly,
 		CaptureNote:    "Confidential human-only document",
 	})
@@ -225,14 +225,14 @@ func TestMCPStreamableHTTPFullLoop(t *testing.T) {
 	propRev := propOut["revision_id"].(string)
 
 	// 7. Human moves scope to Personal and approves -> asset promoted!
-	moved, err := svc.MoveCaseScope(ctx, human, caseID, service.MoveCaseScopeInput{
+	moved, err := svc.MoveCaseScope(ctx, human, caseID, records.MoveCaseScopeInput{
 		BaseRevisionID: propRev,
 		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: personalID},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApproveRevision(ctx, human, moved.ID, service.ApproveInput{BaseRevisionID: moved.RevisionID}); err != nil {
+	if _, err := svc.ApproveRevision(ctx, human, moved.ID, records.ApproveInput{BaseRevisionID: moved.RevisionID}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -413,14 +413,14 @@ func TestMCPSkillResourceAndLargeAttachmentFallback(t *testing.T) {
 		_ = sqlDB.Close()
 		t.Fatal(err)
 	}
-	svc, err := service.New(ctx, sqlDB, blobs, service.Config{})
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{})
 	if err != nil {
 		_ = sqlDB.Close()
 		t.Fatal(err)
 	}
 	defer func() { _ = sqlDB.Close() }()
 
-	acc, err := svc.Bootstrap(ctx, service.BootstrapInput{Email: "owner@phone.test", DisplayName: "Owner", Password: "password123"})
+	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{Email: "owner@phone.test", DisplayName: "Owner", Password: "password123"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,14 +428,14 @@ func TestMCPSkillResourceAndLargeAttachmentFallback(t *testing.T) {
 		Kind: domain.ActorHuman, AccountID: acc.ID, DisplayName: acc.DisplayName,
 		Email: acc.Email, SelfContactID: acc.SelfContactID, AllowUncategorized: true, IsAdmin: true,
 	}
-	rawTok, _, err := svc.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{
+	rawTok, _, err := svc.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{
 		Name:   "gemini-worker",
-		Scopes: service.AllAgentScopes(),
+		Scopes: records.AllAgentScopes(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	prevOnlyTok, _, err := svc.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{
+	prevOnlyTok, _, err := svc.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{
 		Name:   "preview-worker",
 		Scopes: []string{domain.ScopeCasesRead, domain.ScopeAttachmentsPreviews},
 	})
@@ -448,11 +448,11 @@ func TestMCPSkillResourceAndLargeAttachmentFallback(t *testing.T) {
 	copy(largeOrig, []byte("\xff\xd8\xff\xe0PHONE-JPEG-HEADER"))
 	copy(largeOrig[len(largeOrig)-12:], []byte("TRAILING  \r\n"))
 
-	captured, err := svc.CaptureCases(ctx, human, service.CaptureCaseInput{
+	captured, err := svc.CaptureCases(ctx, human, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
 		ProcessingMode: domain.ModeNormal,
 		CaptureNote:    "Phone upload from store",
-		Files: []service.CaptureFileInput{
+		Files: []records.CaptureFileInput{
 			{Filename: "phone_receipt.jpg", DeclaredMime: "image/jpeg", Reader: bytes.NewReader(largeOrig)},
 		},
 	})
@@ -461,7 +461,7 @@ func TestMCPSkillResourceAndLargeAttachmentFallback(t *testing.T) {
 	}
 	c := captured[0]
 	origAtt := c.Attachments[0]
-	prevAtt, err := svc.AttachFile(ctx, human, service.AttachFileInput{
+	prevAtt, err := svc.AttachFile(ctx, human, records.AttachFileInput{
 		CaseID:        c.ID,
 		Role:          storage.RolePreview,
 		DerivedFromID: origAtt.ID,
@@ -586,7 +586,7 @@ func TestMCPSkillResourceAndLargeAttachmentFallback(t *testing.T) {
 		"source_attachment_ids": []string{origAtt.ID},
 		"model":                 "gemini-compatible-test",
 	})
-	if _, err := svc.ApproveRevision(ctx, human, c.ID, service.ApproveInput{BaseRevisionID: propOut["revision_id"].(string)}); err != nil {
+	if _, err := svc.ApproveRevision(ctx, human, c.ID, records.ApproveInput{BaseRevisionID: propOut["revision_id"].(string)}); err != nil {
 		t.Fatal(err)
 	}
 	_ = sqlDB.Close()
@@ -597,7 +597,7 @@ func TestMCPSkillResourceAndLargeAttachmentFallback(t *testing.T) {
 	}
 	defer func() { _ = sqlDB2.Close() }()
 	blobs2, _ := storage.New(blobsDir, 50<<20)
-	svc2, _ := service.New(ctx, sqlDB2, blobs2, service.Config{})
+	svc2, _ := records.New(ctx, sqlDB2, blobs2, records.Config{})
 	reloaded, err := svc2.GetCase(ctx, human, c.ID)
 	if err != nil || reloaded.ApprovalState != domain.StateApproved || len(reloaded.Attachments) != 2 {
 		t.Fatalf("unexpected reloaded phone receipt case after restart: %+v (err=%v)", reloaded, err)
@@ -622,7 +622,7 @@ func TestMCPMerchantPermissionStory(t *testing.T) {
 	}
 	groupID := groups[0].ID
 	denyPrivate := false
-	merchantToken, _, err := svc.CreateAgentToken(ctx, human, service.CreateAgentTokenInput{
+	merchantToken, _, err := svc.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{
 		Name: "Merchant manager", PermissionStories: []string{"manage_merchants"}, GroupAccessMode: "selected",
 		AllowedGroupIDs: []string{groupID}, AllowUncategorized: &denyPrivate,
 	})

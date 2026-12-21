@@ -1,4 +1,4 @@
-package service_test
+package records_test
 
 import (
 	"bytes"
@@ -6,8 +6,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
 )
 
@@ -15,7 +15,7 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 	ctx := context.Background()
 	svc := newTestService(t)
 
-	youAcc, err := svc.Bootstrap(ctx, service.BootstrapInput{
+	youAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
 		Email:       "you@example.test",
 		DisplayName: "You",
 		Password:    "password123",
@@ -23,7 +23,7 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alexAcc, err := svc.CreateUser(ctx, nil, service.BootstrapInput{
+	alexAcc, err := svc.CreateUser(ctx, nil, records.BootstrapInput{
 		Email:       "alex@example.test",
 		DisplayName: "Alex",
 		Password:    "password123",
@@ -35,9 +35,9 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 
 	// Shared group for ledger + group case checks.
 	gName := "Shared"
-	grp, err := svc.CreateGroup(ctx, you, service.CreateGroupInput{
+	grp, err := svc.CreateGroup(ctx, you, records.CreateGroupInput{
 		Name:    &gName,
-		Members: []service.GroupMemberInput{{PartyKind: domain.PartyMember, PartyID: alexAcc.ID}},
+		Members: []records.GroupMemberInput{{PartyKind: domain.PartyMember, PartyID: alexAcc.ID}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -46,9 +46,9 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 	// Issue two same-account tokens:
 	// 1) standard agent token WITH human:approve (to prove even delegated approve cannot bypass privacy)
 	// 2) preview-only agent token
-	rawFullTok, _, err := svc.CreateAgentToken(ctx, you, service.CreateAgentTokenInput{
+	rawFullTok, _, err := svc.CreateAgentToken(ctx, you, records.CreateAgentTokenInput{
 		Name:   "full-plus-approve",
-		Scopes: service.AllAgentScopes(),
+		Scopes: records.AllAgentScopes(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rawPrevTok, _, err := svc.CreateAgentToken(ctx, you, service.CreateAgentTokenInput{
+	rawPrevTok, _, err := svc.CreateAgentToken(ctx, you, records.CreateAgentTokenInput{
 		Name: "preview-only",
 		Scopes: []string{
 			domain.ScopeContextRead,
@@ -79,11 +79,11 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 	// 1) human_only approved split + promoted asset (in shared group)
 	youRef := domain.PartyRef{Kind: domain.PartyMember, ID: youAcc.ID}
 	alexRef := domain.PartyRef{Kind: domain.PartyMember, ID: alexAcc.ID}
-	hoList, err := svc.CaptureCases(ctx, you, service.CaptureCaseInput{
+	hoList, err := svc.CaptureCases(ctx, you, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: grp.ID},
 		ProcessingMode: domain.ModeHumanOnly,
 		CaptureNote:    "Private medical/tax shared item",
-		Files:          []service.CaptureFileInput{{Filename: "ho.txt", Reader: bytes.NewReader([]byte("SECRET HUMAN ONLY"))}},
+		Files:          []records.CaptureFileInput{{Filename: "ho.txt", Reader: bytes.NewReader([]byte("SECRET HUMAN ONLY"))}},
 		Facts: &domain.RecordFacts{
 			DocumentKind:  domain.KindReceipt,
 			VendorName:    "Private Clinic",
@@ -113,12 +113,12 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hoCase, err := svc.ApproveRevision(ctx, you, hoList[0].ID, service.ApproveInput{BaseRevisionID: hoList[0].RevisionID})
+	hoCase, err := svc.ApproveRevision(ctx, you, hoList[0].ID, records.ApproveInput{BaseRevisionID: hoList[0].RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Also attach a preview on hoCase to prove even previews of human_only cases are blocked.
-	hoPrevAtt, err := svc.AttachFile(ctx, you, service.AttachFileInput{
+	hoPrevAtt, err := svc.AttachFile(ctx, you, records.AttachFileInput{
 		CaseID:   hoCase.ID,
 		Role:     storage.RolePreview,
 		Filename: "ho-preview.txt",
@@ -129,11 +129,11 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 	}
 
 	// 2) human_first unreleased case in Uncategorized
-	hfList, err := svc.CaptureCases(ctx, you, service.CaptureCaseInput{
+	hfList, err := svc.CaptureCases(ctx, you, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
 		ProcessingMode: domain.ModeHumanFirst,
 		CaptureNote:    "Unreleased human-first draft",
-		Files:          []service.CaptureFileInput{{Filename: "hf.txt", Reader: bytes.NewReader([]byte("UNRELEASED HUMAN FIRST"))}},
+		Files:          []records.CaptureFileInput{{Filename: "hf.txt", Reader: bytes.NewReader([]byte("UNRELEASED HUMAN FIRST"))}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -141,17 +141,17 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 	hfCase := hfList[0]
 
 	// 3) normal eligible case with both original and derived preview
-	normList, err := svc.CaptureCases(ctx, you, service.CaptureCaseInput{
+	normList, err := svc.CaptureCases(ctx, you, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
 		ProcessingMode: domain.ModeNormal,
 		CaptureNote:    "Visible normal case",
-		Files:          []service.CaptureFileInput{{Filename: "norm.txt", Reader: bytes.NewReader([]byte("NORMAL ORIGINAL"))}},
+		Files:          []records.CaptureFileInput{{Filename: "norm.txt", Reader: bytes.NewReader([]byte("NORMAL ORIGINAL"))}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	normCase := normList[0]
-	normPrev, err := svc.AttachFile(ctx, you, service.AttachFileInput{
+	normPrev, err := svc.AttachFile(ctx, you, records.AttachFileInput{
 		CaseID:        normCase.ID,
 		Role:          storage.RolePreview,
 		DerivedFromID: normCase.Attachments[0].ID,
@@ -164,7 +164,7 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 
 	// Record a repayment linked to the human_only split case AND an unreleased human_first split case in grp.
 	// Neither the protected cases nor their linked repayments may appear in an agent's ledger view.
-	if _, err := svc.RecordRepayment(ctx, you, grp.ID, service.RecordRepaymentInput{
+	if _, err := svc.RecordRepayment(ctx, you, grp.ID, records.RecordRepaymentInput{
 		From:         alexRef,
 		To:           youRef,
 		Currency:     "AUD",
@@ -175,7 +175,7 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	hfGroupList, err := svc.CaptureCases(ctx, you, service.CaptureCaseInput{
+	hfGroupList, err := svc.CaptureCases(ctx, you, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: grp.ID},
 		ProcessingMode: domain.ModeHumanFirst,
 		CaptureNote:    "Unreleased human-first shared receipt",
@@ -198,14 +198,14 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Approve hfGroup case explicitly as human (simulating filed unreleased human_first record skipping AI) with linked repayment.
-	hfGroupApproved, err := svc.ApproveRevision(ctx, you, hfGroupList[0].ID, service.ApproveInput{
+	hfGroupApproved, err := svc.ApproveRevision(ctx, you, hfGroupList[0].ID, records.ApproveInput{
 		BaseRevisionID: hfGroupList[0].RevisionID,
 		SkipAI:         true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.RecordRepayment(ctx, you, grp.ID, service.RecordRepaymentInput{
+	if _, err := svc.RecordRepayment(ctx, you, grp.ID, records.RecordRepaymentInput{
 		From:         alexRef,
 		To:           youRef,
 		Currency:     "AUD",
@@ -230,7 +230,7 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 
 	// Verify same-account agent ONLY sees normCase (count=1, items=1) and CANNOT see/read/mutate hoCase, hfCase, or hfGroupApproved.
 	for _, ag := range []*domain.Actor{agentFull, agentPrev} {
-		list, err := svc.ListCases(ctx, ag, service.ListCasesFilter{View: "all"})
+		list, err := svc.ListCases(ctx, ag, records.ListCasesFilter{View: "all"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -240,7 +240,7 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 		if list.Counts.AllActive != 1 || list.Counts.History != 0 {
 			t.Fatalf("agent counts leaked protected cases: %+v", list.Counts)
 		}
-		assets, err := svc.ListAssets(ctx, ag, service.ListAssetsFilter{View: "all"})
+		assets, err := svc.ListAssets(ctx, ag, records.ListAssetsFilter{View: "all"})
 		if err != nil || len(assets) != 0 {
 			t.Fatalf("agent should not see asset linked to human_only case, got %+v (err=%v)", assets, err)
 		}
@@ -272,10 +272,10 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 	if _, err := svc.AddComment(ctx, agentFull, hoCase.ID, "probe"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("AddComment on human_only expected ErrNotFound, got %v", err)
 	}
-	if _, err := svc.ApproveRevision(ctx, agentFull, hfCase.ID, service.ApproveInput{BaseRevisionID: hfCase.RevisionID}); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := svc.ApproveRevision(ctx, agentFull, hfCase.ID, records.ApproveInput{BaseRevisionID: hfCase.RevisionID}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("ApproveRevision on unreleased human_first expected ErrNotFound, got %v", err)
 	}
-	if _, err := svc.AttachFile(ctx, agentFull, service.AttachFileInput{
+	if _, err := svc.AttachFile(ctx, agentFull, records.AttachFileInput{
 		CaseID:   hfCase.ID,
 		Filename: "x.txt",
 		Reader:   bytes.NewReader([]byte("x")),
@@ -291,7 +291,7 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 	}
 
 	// Release hfGroupApproved explicitly -> agent sees hfGroupApproved AND its linked repayment, while hoCase & hoCase repayment remain hidden.
-	releasedHFGroup, err := svc.QueueAI(ctx, you, hfGroupApproved.ID, service.RevisionActionInput{
+	releasedHFGroup, err := svc.QueueAI(ctx, you, hfGroupApproved.ID, records.RevisionActionInput{
 		BaseRevisionID: hfGroupApproved.RevisionID,
 		Comment:        "Released for post-filing check",
 	})
@@ -325,7 +325,7 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 	}
 
 	// Release human_first -> now agentFull CAN read it, list count increases to 3, while human_only stays hidden.
-	released, err := svc.QueueAI(ctx, you, hfCase.ID, service.RevisionActionInput{
+	released, err := svc.QueueAI(ctx, you, hfCase.ID, records.RevisionActionInput{
 		BaseRevisionID: hfCase.RevisionID,
 		Comment:        "Released for agent",
 	})
@@ -336,7 +336,7 @@ func TestIssue8_AgentProcessingModePrivacyIsolation(t *testing.T) {
 	if err != nil || gotHF.ID != hfCase.ID {
 		t.Fatalf("expected agent to read released human_first case, got err=%v", err)
 	}
-	listAfter, err := svc.ListCases(ctx, agentFull, service.ListCasesFilter{View: "all"})
+	listAfter, err := svc.ListCases(ctx, agentFull, records.ListCasesFilter{View: "all"})
 	if err != nil || len(listAfter.Items) != 3 {
 		t.Fatalf("expected 3 cases visible to agent after release, got %d (err=%v)", len(listAfter.Items), err)
 	}

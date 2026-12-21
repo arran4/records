@@ -201,6 +201,43 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidInput'
   /oauth/clients/{client_id}:
+    patch:
+      operationId: updateOAuthClient
+      summary: Safely edit an active manual OAuth 2.1 client (human only; dynamically registered clients are read-only)
+      security:
+        - browserSession: []
+      parameters:
+        - name: client_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                redirect_uris: { type: array, items: { type: string } }
+                grant_types: { type: array, items: { type: string, enum: [authorization_code, refresh_token] } }
+                permission_stories: { type: array, items: { type: string } }
+                scopes: { type: array, items: { type: string } }
+                group_access_mode: { type: string, enum: [all, selected, none] }
+                allowed_group_ids: { type: array, items: { type: string } }
+                allow_uncategorized: { type: boolean }
+                revoke_grants: { type: boolean }
+      responses:
+        '200':
+          description: Updated client metadata with pending_codes_invalidated and grants_revoked flags. Display-name-only edits keep active grants valid; narrowing permission ceilings revokes existing grants; widening ceilings never expands existing grants.
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
     delete:
       operationId: revokeOAuthClient
       summary: Revoke an OAuth 2.1 client and cascade revocation to all derived grants and tokens

@@ -1,4 +1,4 @@
-package service_test
+package records_test
 
 import (
 	"bytes"
@@ -6,15 +6,15 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/service"
 )
 
 func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 	ctx := context.Background()
 	svc := newTestService(t)
 
-	youAcc, err := svc.Bootstrap(ctx, service.BootstrapInput{
+	youAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
 		Email:       "triage@example.test",
 		DisplayName: "You",
 		Password:    "password123",
@@ -24,9 +24,9 @@ func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 	}
 	you := humanActor(youAcc)
 
-	rawTok, _, err := svc.CreateAgentToken(ctx, you, service.CreateAgentTokenInput{
+	rawTok, _, err := svc.CreateAgentToken(ctx, you, records.CreateAgentTokenInput{
 		Name:   "triage-agent",
-		Scopes: service.AllAgentScopes(),
+		Scopes: records.AllAgentScopes(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -37,10 +37,10 @@ func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 	}
 
 	// 1. Fresh Normal capture without extraction is queued as initial triage (NOT redo).
-	normCap, err := svc.CaptureCases(ctx, you, service.CaptureCaseInput{
+	normCap, err := svc.CaptureCases(ctx, you, records.CaptureCaseInput{
 		ProcessingMode: domain.ModeNormal,
 		CaptureNote:    "Uploaded phone receipt",
-		Files:          []service.CaptureFileInput{{Filename: "r1.txt", Reader: bytes.NewReader([]byte("receipt 1"))}},
+		Files:          []records.CaptureFileInput{{Filename: "r1.txt", Reader: bytes.NewReader([]byte("receipt 1"))}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +51,7 @@ func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 	}
 
 	// Calling QueueAI again with no edits/comment must be idempotent and never create a duplicate task.
-	normRequeued, err := svc.QueueAI(ctx, you, norm.ID, service.RevisionActionInput{BaseRevisionID: norm.RevisionID})
+	normRequeued, err := svc.QueueAI(ctx, you, norm.ID, records.RevisionActionInput{BaseRevisionID: norm.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 	}
 	draftFacts := normRequeued.Facts
 	draftFacts.VendorName = "Corner Bakery"
-	savedDraft, err := svc.SaveDraft(ctx, you, normRequeued.ID, service.RevisionActionInput{
+	savedDraft, err := svc.SaveDraft(ctx, you, normRequeued.ID, records.RevisionActionInput{
 		BaseRevisionID: normRequeued.RevisionID,
 		Comment:        "Fix merchant name",
 		Facts:          &draftFacts,
@@ -73,7 +73,7 @@ func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requeuedWithFacts, err := svc.QueueAI(ctx, you, savedDraft.ID, service.RevisionActionInput{
+	requeuedWithFacts, err := svc.QueueAI(ctx, you, savedDraft.ID, records.RevisionActionInput{
 		BaseRevisionID: savedDraft.RevisionID,
 		Comment:        "Please extract line items",
 	})
@@ -85,12 +85,12 @@ func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 	}
 
 	// 3. Ordinary ApproveRevision before initial AI processing must fail; explicit SkipAI=true succeeds, audits skip, and invalidates leased tasks.
-	if _, err := svc.ApproveRevision(ctx, you, requeuedWithFacts.ID, service.ApproveInput{
+	if _, err := svc.ApproveRevision(ctx, you, requeuedWithFacts.ID, records.ApproveInput{
 		BaseRevisionID: requeuedWithFacts.RevisionID,
 	}); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("expected ErrValidation blocking implicit pre-AI approval on normal case, got %v", err)
 	}
-	claimedForSkip, err := svc.ClaimAITask(ctx, agent, requeuedWithFacts.PendingAITask.ID, service.ClaimAITaskInput{})
+	claimedForSkip, err := svc.ClaimAITask(ctx, agent, requeuedWithFacts.PendingAITask.ID, records.ClaimAITaskInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 		t.Fatalf("expected ai_status=in_progress while leased, got %v (err=%v)", fetched, err)
 	}
 
-	skippedApproved, err := svc.ApproveRevision(ctx, you, norm.ID, service.ApproveInput{
+	skippedApproved, err := svc.ApproveRevision(ctx, you, norm.ID, records.ApproveInput{
 		BaseRevisionID: claimedForSkip.Case.RevisionID,
 		SkipAI:         true,
 		Reason:         "Simple total, filing manually",
@@ -110,7 +110,7 @@ func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 		t.Fatalf("expected ai_status=skipped and cancelled pending task, got status=%q task=%+v", skippedApproved.AIStatus, skippedApproved.PendingAITask)
 	}
 	// Previously leased task MUST be rejected on SubmitProposal without overwriting approved data.
-	if _, err := svc.SubmitProposal(ctx, agent, norm.ID, service.SubmitProposalInput{
+	if _, err := svc.SubmitProposal(ctx, agent, norm.ID, records.SubmitProposalInput{
 		BaseRevisionID: claimedForSkip.Case.RevisionID,
 		LeaseID:        claimedForSkip.Task.LeaseID,
 		Facts:          domain.RecordFacts{DocumentKind: domain.KindReceipt, VendorName: "Overwritten"},
@@ -133,10 +133,10 @@ func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 	}
 
 	// 4. Human-first: hidden from agent and requires Release before ordinary approval (unless SkipAI=true).
-	hfCap, err := svc.CaptureCases(ctx, you, service.CaptureCaseInput{
+	hfCap, err := svc.CaptureCases(ctx, you, records.CaptureCaseInput{
 		ProcessingMode: domain.ModeHumanFirst,
 		CaptureNote:    "Check before AI",
-		Files:          []service.CaptureFileInput{{Filename: "hf.txt", Reader: bytes.NewReader([]byte("hf receipt"))}},
+		Files:          []records.CaptureFileInput{{Filename: "hf.txt", Reader: bytes.NewReader([]byte("hf receipt"))}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -148,23 +148,23 @@ func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 	if _, err := svc.GetCase(ctx, agent, hf.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for unreleased human_first, got %v", err)
 	}
-	if _, err := svc.ApproveRevision(ctx, you, hf.ID, service.ApproveInput{BaseRevisionID: hf.RevisionID}); !errors.Is(err, domain.ErrValidation) {
+	if _, err := svc.ApproveRevision(ctx, you, hf.ID, records.ApproveInput{BaseRevisionID: hf.RevisionID}); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("expected ErrValidation when approving unreleased human_first without SkipAI, got %v", err)
 	}
 
 	// Primary release queues triage and makes it visible to agent.
-	hfReleased, err := svc.QueueAI(ctx, you, hf.ID, service.RevisionActionInput{BaseRevisionID: hf.RevisionID})
+	hfReleased, err := svc.QueueAI(ctx, you, hf.ID, records.RevisionActionInput{BaseRevisionID: hf.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !hfReleased.AIReleased || hfReleased.AIStatus != "queued" || hfReleased.PendingAITask.Kind != "triage" {
 		t.Fatalf("expected released queued triage task, got %+v", hfReleased)
 	}
-	claimedHF, err := svc.ClaimAITask(ctx, agent, hfReleased.PendingAITask.ID, service.ClaimAITaskInput{})
+	claimedHF, err := svc.ClaimAITask(ctx, agent, hfReleased.PendingAITask.ID, records.ClaimAITaskInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	proposedHF, err := svc.SubmitProposal(ctx, agent, hf.ID, service.SubmitProposalInput{
+	proposedHF, err := svc.SubmitProposal(ctx, agent, hf.ID, records.SubmitProposalInput{
 		BaseRevisionID: claimedHF.Case.RevisionID,
 		LeaseID:        claimedHF.Task.LeaseID,
 		Facts: domain.RecordFacts{
@@ -184,7 +184,7 @@ func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 	}
 
 	// Request AI redo AFTER real proposal -> task kind IS 'redo'.
-	redoReq, err := svc.QueueAI(ctx, you, hf.ID, service.RevisionActionInput{
+	redoReq, err := svc.QueueAI(ctx, you, hf.ID, records.RevisionActionInput{
 		BaseRevisionID: proposedHF.RevisionID,
 		Comment:        "Check date",
 	})
@@ -196,14 +196,14 @@ func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 	}
 
 	// 5. Ordinary approval succeeds once an AI proposal exists, and subsequent QueueAI becomes 'enhance'.
-	approvedHF, err := svc.ApproveRevision(ctx, you, hf.ID, service.ApproveInput{BaseRevisionID: redoReq.RevisionID})
+	approvedHF, err := svc.ApproveRevision(ctx, you, hf.ID, records.ApproveInput{BaseRevisionID: redoReq.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if approvedHF.AIStatus != "processed" {
 		t.Fatalf("expected ai_status=processed after proposal+approval, got %q", approvedHF.AIStatus)
 	}
-	enhReq, err := svc.QueueAI(ctx, you, hf.ID, service.RevisionActionInput{
+	enhReq, err := svc.QueueAI(ctx, you, hf.ID, records.RevisionActionInput{
 		BaseRevisionID: approvedHF.RevisionID,
 		Comment:        "Add SKU codes",
 	})
@@ -215,7 +215,7 @@ func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 	}
 
 	// 6. Human-only never queued, cannot be queued, and approves directly without SkipAI.
-	hoCap, err := svc.CaptureCases(ctx, you, service.CaptureCaseInput{
+	hoCap, err := svc.CaptureCases(ctx, you, records.CaptureCaseInput{
 		ProcessingMode: domain.ModeHumanOnly,
 		CaptureNote:    "Private medical",
 	})
@@ -226,10 +226,10 @@ func TestIssue12_InitialTriageAIStatusAndSkipSemantics(t *testing.T) {
 	if ho.AIStatus != "disabled" || ho.PendingAITask != nil {
 		t.Fatalf("expected human_only disabled with no task, got %+v", ho)
 	}
-	if _, err := svc.QueueAI(ctx, you, ho.ID, service.RevisionActionInput{BaseRevisionID: ho.RevisionID}); !errors.Is(err, domain.ErrValidation) {
+	if _, err := svc.QueueAI(ctx, you, ho.ID, records.RevisionActionInput{BaseRevisionID: ho.RevisionID}); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("expected ErrValidation when queueing human_only, got %v", err)
 	}
-	hoApproved, err := svc.ApproveRevision(ctx, you, ho.ID, service.ApproveInput{BaseRevisionID: ho.RevisionID})
+	hoApproved, err := svc.ApproveRevision(ctx, you, ho.ID, records.ApproveInput{BaseRevisionID: ho.RevisionID})
 	if err != nil || hoApproved.AIStatus != "disabled" {
 		t.Fatalf("expected direct approval of human_only without skip_ai, got %+v (err=%v)", hoApproved, err)
 	}

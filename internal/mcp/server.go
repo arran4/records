@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/api"
 	"github.com/arran4/records/internal/domain"
-	"github.com/arran4/records/internal/service"
 	"github.com/arran4/records/internal/storage"
 	"github.com/arran4/records/skills"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -24,12 +24,14 @@ const skillResourceURI = "records://skill/SKILL.md"
 
 // NewServer creates an MCP server exposing deliberate, scoped Records tools
 // backed by the shared application service layer.
-func NewServer(svc *service.Service) *mcp.Server {
+func NewServer(svc *records.Records) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "records",
+		Title:   "Records",
 		Version: svc.AppVersion(),
 	}, &mcp.ServerOptions{
 		Instructions: "Records external-agent MCP server. Workflow: call records_get_context, discover tasks via records_list_ai_tasks, acquire a lease with records_claim_ai_task, inspect attachments (use derived preview or authenticated REST GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content for >5 MiB files), submit proposals with records_submit_proposal using base_revision_id + lease_id, and never fabricate missing data or expect automatic human approval. Full guidance: " + skillResourceURI,
+		KeepAlive:    30 * time.Second,
 	})
 
 	srv.AddReceivingMiddleware(mcpLoggingMiddleware)
@@ -93,7 +95,7 @@ func registerResources(srv *mcp.Server) {
 
 // NewHTTPHandler returns a Streamable HTTP MCP handler. The caller must wrap it in
 // authentication middleware that populates api.WithActor(ctx, actor).
-func NewHTTPHandler(svc *service.Service) http.Handler {
+func NewHTTPHandler(svc *records.Records) http.Handler {
 	srv := NewServer(svc)
 	return mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		return srv
@@ -173,7 +175,7 @@ type ListAITasksInput struct {
 }
 
 type ListAITasksOutput struct {
-	Items []service.AITaskView `json:"items"`
+	Items []records.AITaskView `json:"items"`
 }
 
 type ClaimAITaskInput struct {
@@ -240,7 +242,7 @@ func decodeFilePayload(b64, txt string) ([]byte, error) {
 	return []byte(txt), nil
 }
 
-func registerTools(srv *mcp.Server, svc *service.Service) {
+func registerTools(srv *mcp.Server, svc *records.Records) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_get_context",
 		Description: "Fetch authorized groups, contacts, vendors, branches, context notes, and standing rules.",
@@ -261,7 +263,7 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 		if err != nil {
 			return nil, nil, formatErr(err)
 		}
-		res, err := svc.ListCases(ctx, actor, service.ListCasesFilter{
+		res, err := svc.ListCases(ctx, actor, records.ListCasesFilter{
 			View:          in.View,
 			GroupID:       in.GroupID,
 			Queue:         in.Queue,
@@ -285,7 +287,7 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 		if scope.Kind == "" {
 			scope.Kind = domain.ScopeUncategorized
 		}
-		var files []service.CaptureFileInput
+		var files []records.CaptureFileInput
 		for _, f := range in.Files {
 			data, dErr := decodeFilePayload(f.ContentBase64, f.Text)
 			if dErr != nil {
@@ -295,7 +297,7 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 			if role == "" {
 				role = storage.RoleOriginal
 			}
-			files = append(files, service.CaptureFileInput{
+			files = append(files, records.CaptureFileInput{
 				Filename:     f.Filename,
 				DeclaredMime: f.MimeType,
 				Reader:       bytes.NewReader(data),
@@ -303,7 +305,7 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 				Source:       "mcp",
 			})
 		}
-		created, err := svc.CaptureCases(ctx, actor, service.CaptureCaseInput{
+		created, err := svc.CaptureCases(ctx, actor, records.CaptureCaseInput{
 			Scope:          scope,
 			ProcessingMode: domain.ProcessingMode(in.ProcessingMode),
 			CaptureNote:    in.CaptureNote,
@@ -330,7 +332,7 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid base64 payload: %w", err)
 		}
-		att, err := svc.AttachFile(ctx, actor, service.AttachFileInput{
+		att, err := svc.AttachFile(ctx, actor, records.AttachFileInput{
 			CaseID:         in.CaseID,
 			BaseRevisionID: in.BaseRevisionID,
 			Role:           storage.Role(in.Role),
@@ -351,7 +353,7 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 		if err != nil {
 			return nil, nil, formatErr(err)
 		}
-		items, err := svc.ListAITasks(ctx, actor, service.ListAITasksFilter{
+		items, err := svc.ListAITasks(ctx, actor, records.ListAITasksFilter{
 			View:    in.View,
 			GroupID: in.GroupID,
 			Limit:   in.Limit,
@@ -360,7 +362,7 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 			return nil, nil, formatErr(err)
 		}
 		if items == nil {
-			items = []service.AITaskView{}
+			items = []records.AITaskView{}
 		}
 		return nil, &ListAITasksOutput{Items: items}, nil
 	})
@@ -368,12 +370,12 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_claim_ai_task",
 		Description: "Claim an eligible AI task with lease and optimistic revision guard, returning case, history, and context.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ClaimAITaskInput) (*mcp.CallToolResult, *service.ClaimedTaskResult, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ClaimAITaskInput) (*mcp.CallToolResult, *records.ClaimedTaskResult, error) {
 		actor, err := requireActor(ctx)
 		if err != nil {
 			return nil, nil, formatErr(err)
 		}
-		res, err := svc.ClaimAITask(ctx, actor, in.TaskID, service.ClaimAITaskInput{BaseRevisionID: in.BaseRevisionID})
+		res, err := svc.ClaimAITask(ctx, actor, in.TaskID, records.ClaimAITaskInput{BaseRevisionID: in.BaseRevisionID})
 		return nil, res, formatErr(err)
 	})
 
@@ -450,7 +452,7 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 		if err != nil {
 			return nil, nil, formatErr(err)
 		}
-		c, err := svc.SubmitProposal(ctx, actor, in.CaseID, service.SubmitProposalInput{
+		c, err := svc.SubmitProposal(ctx, actor, in.CaseID, records.SubmitProposalInput{
 			BaseRevisionID:        in.BaseRevisionID,
 			LeaseID:               in.LeaseID,
 			SuggestedScope:        in.SuggestedScope,
@@ -479,7 +481,7 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "records_create_vendor", Description: "Create a canonical merchant in an authorized scope. Requires vendors:write.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in service.CreateVendorInput) (*mcp.CallToolResult, *domain.Vendor, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in records.CreateVendorInput) (*mcp.CallToolResult, *domain.Vendor, error) {
 		actor, err := requireActor(ctx)
 		if err != nil {
 			return nil, nil, formatErr(err)
@@ -491,7 +493,7 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 		Name: "records_create_vendor_location", Description: "Create a branch of an authorized merchant. Requires vendors:write.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		VendorID string `json:"vendor_id"`
-		service.CreateVendorLocationInput
+		records.CreateVendorLocationInput
 	}) (*mcp.CallToolResult, *domain.VendorLocation, error) {
 		actor, err := requireActor(ctx)
 		if err != nil {
@@ -509,7 +511,7 @@ func registerTools(srv *mcp.Server, svc *service.Service) {
 		if err != nil {
 			return nil, nil, formatErr(err)
 		}
-		items, err := svc.ListAssets(ctx, actor, service.ListAssetsFilter{
+		items, err := svc.ListAssets(ctx, actor, records.ListAssetsFilter{
 			View:           in.View,
 			GroupID:        in.GroupID,
 			Query:          in.Query,

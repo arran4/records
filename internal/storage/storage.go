@@ -3,6 +3,7 @@ package storage
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,12 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+)
+
+// Validation errors returned by Store operations (distinct from operational I/O failures).
+var (
+	ErrTooLarge    = errors.New("file exceeds maximum allowed size")
+	ErrInvalidRole = errors.New("invalid blob role")
 )
 
 // Role identifies whether a stored blob is an immutable original or a derived preview.
@@ -58,7 +65,7 @@ func (s *Store) MaxBytes() int64 {
 // Content-addressed writes never overwrite existing content and never trust user filenames on disk.
 func (s *Store) Save(role Role, filename, declaredMime string, r io.Reader) (*StoredBlob, error) {
 	if role != RoleOriginal && role != RolePreview {
-		return nil, fmt.Errorf("invalid blob role %q", role)
+		return nil, fmt.Errorf("%w %q", ErrInvalidRole, role)
 	}
 	tmpFile, err := os.CreateTemp(filepath.Join(s.root, "tmp"), "upload-*")
 	if err != nil {
@@ -81,7 +88,7 @@ func (s *Store) Save(role Role, filename, declaredMime string, r io.Reader) (*St
 		if n > 0 {
 			total += int64(n)
 			if total > s.maxBytes {
-				return nil, fmt.Errorf("file exceeds maximum allowed size of %d bytes", s.maxBytes)
+				return nil, fmt.Errorf("%w of %d bytes", ErrTooLarge, s.maxBytes)
 			}
 			if len(sniffBuf) < 512 {
 				need := 512 - len(sniffBuf)
@@ -124,6 +131,8 @@ func (s *Store) Save(role Role, filename, declaredMime string, r io.Reader) (*St
 			}
 		}
 		_ = os.Chmod(destPath, 0o440)
+	} else if err != nil {
+		return nil, fmt.Errorf("stat immutable blob: %w", err)
 	}
 
 	safeName := SanitizeFilename(filename)

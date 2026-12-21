@@ -1,4 +1,4 @@
-package service
+package records
 
 import (
 	"context"
@@ -17,7 +17,7 @@ type RevisionActionInput struct {
 	Facts          *domain.RecordFacts `json:"facts,omitempty"`
 }
 
-func (s *Service) SaveDraft(ctx context.Context, actor *domain.Actor, caseID string, in RevisionActionInput) (*domain.Case, error) {
+func (s *Records) SaveDraft(ctx context.Context, actor *domain.Actor, caseID string, in RevisionActionInput) (*domain.Case, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
@@ -88,7 +88,7 @@ type MoveCaseScopeInput struct {
 	Scope          domain.Scope `json:"scope"`
 }
 
-func (s *Service) MoveCaseScope(ctx context.Context, actor *domain.Actor, caseID string, in MoveCaseScopeInput) (*domain.Case, error) {
+func (s *Records) MoveCaseScope(ctx context.Context, actor *domain.Actor, caseID string, in MoveCaseScopeInput) (*domain.Case, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
@@ -168,7 +168,7 @@ func (s *Service) MoveCaseScope(ctx context.Context, actor *domain.Actor, caseID
 	return updated, err
 }
 
-func (s *Service) SetProcessingMode(ctx context.Context, actor *domain.Actor, caseID string, mode domain.ProcessingMode) (*domain.Case, error) {
+func (s *Records) SetProcessingMode(ctx context.Context, actor *domain.Actor, caseID string, mode domain.ProcessingMode) (*domain.Case, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
@@ -254,7 +254,7 @@ func (s *Service) SetProcessingMode(ctx context.Context, actor *domain.Actor, ca
 	return updated, err
 }
 
-func (s *Service) QueueAI(ctx context.Context, actor *domain.Actor, caseID string, in RevisionActionInput) (*domain.Case, error) {
+func (s *Records) QueueAI(ctx context.Context, actor *domain.Actor, caseID string, in RevisionActionInput) (*domain.Case, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
@@ -387,7 +387,7 @@ func (s *Service) QueueAI(ctx context.Context, actor *domain.Actor, caseID strin
 	return updated, err
 }
 
-func (s *Service) NeedsInformation(ctx context.Context, actor *domain.Actor, caseID string, in RevisionActionInput) (*domain.Case, error) {
+func (s *Records) NeedsInformation(ctx context.Context, actor *domain.Actor, caseID string, in RevisionActionInput) (*domain.Case, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
@@ -446,7 +446,7 @@ func (s *Service) NeedsInformation(ctx context.Context, actor *domain.Actor, cas
 	return updated, err
 }
 
-func (s *Service) AddComment(ctx context.Context, actor *domain.Actor, caseID, comment string) (*domain.CaseEvent, error) {
+func (s *Records) AddComment(ctx context.Context, actor *domain.Actor, caseID, comment string) (*domain.CaseEvent, error) {
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
@@ -504,7 +504,7 @@ type ApproveInput struct {
 	Reason                string `json:"reason,omitempty"`
 }
 
-func (s *Service) ApproveRevision(ctx context.Context, actor *domain.Actor, caseID string, in ApproveInput) (*domain.Case, error) {
+func (s *Records) ApproveRevision(ctx context.Context, actor *domain.Actor, caseID string, in ApproveInput) (*domain.Case, error) {
 	if err := requireScope(actor, domain.ScopeHumanApprove); err != nil {
 		return nil, err
 	}
@@ -722,7 +722,7 @@ type ArchiveOrRejectInput struct {
 	Comment        string `json:"comment,omitempty"`
 }
 
-func (s *Service) ArchiveOrReject(ctx context.Context, actor *domain.Actor, caseID string, in ArchiveOrRejectInput) (*domain.Case, error) {
+func (s *Records) ArchiveOrReject(ctx context.Context, actor *domain.Actor, caseID string, in ArchiveOrRejectInput) (*domain.Case, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
@@ -828,7 +828,7 @@ type caseRevState struct {
 	Facts              domain.RecordFacts
 }
 
-func (s *Service) loadCaseRevisionStateTx(ctx context.Context, q *sqlc.Queries, caseID string) (*caseRevState, error) {
+func (s *Records) loadCaseRevisionStateTx(ctx context.Context, q *sqlc.Queries, caseID string) (*caseRevState, error) {
 	row, err := q.GetCaseRevisionState(ctx, caseID)
 	if err != nil {
 		return nil, err
@@ -864,7 +864,7 @@ func (s *Service) loadCaseRevisionStateTx(ctx context.Context, q *sqlc.Queries, 
 	return &st, nil
 }
 
-func (s *Service) insertRevisionTx(
+func (s *Records) insertRevisionTx(
 	ctx context.Context, q *sqlc.Queries,
 	caseID, parentRevID string, revNum int64, kind string, actor *domain.Actor,
 	facts domain.RecordFacts, suggestedScope *domain.Scope, rawExtraction map[string]any,
@@ -907,7 +907,7 @@ func (s *Service) insertRevisionTx(
 	return revID, nil
 }
 
-func (s *Service) updateCaseFactsAndStateTx(
+func (s *Records) updateCaseFactsAndStateTx(
 	ctx context.Context, q *sqlc.Queries, caseID, revID string,
 	appState domain.ApprovalState, hasPending bool,
 	tri, rev, ai, info int64, facts domain.RecordFacts, now string,
