@@ -60,9 +60,10 @@ Records is in early development. The focus is currently on capturing purchases, 
 
 ## Documentation
 
-- [Installation, configuration, backups and upgrades](docs/setup.md)
+- [Installation, backups and upgrades](docs/setup.md)
+- [Configuration and troubleshooting](docs/configuration.md)
 - [AI assistant connection and workflow](docs/setup.md#agent-skill--connecting-an-external-mcp-agent)
 - [Agent skill](skills/records/SKILL.md)
 - [API reference (OpenAPI)](docs/openapi.yaml)
-- [Development and code generation](docs/setup.md#local-development--code-generation)
+- [Development and code generation](docs/development.md)
 - [Report an issue or request a feature](https://github.com/arran4/records/issues)
