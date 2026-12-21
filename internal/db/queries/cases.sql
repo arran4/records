@@ -77,6 +77,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 -- name: CountAttachmentInCase :one
 SELECT COUNT(*) FROM attachments WHERE id = ? AND case_id = ?;
 
+-- name: CountAttachmentsByBlob :one
+SELECT COUNT(*) FROM attachments WHERE role = ? AND sha256 = ?;
+
 -- name: GetAttachmentByIDAndCase :one
 SELECT id, case_id, role, derived_from_id, display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
 FROM attachments

@@ -58,17 +58,30 @@ func (s *Records) CaptureCases(ctx context.Context, actor *domain.Actor, in Capt
 
 	// Store uploaded blobs first outside the DB transaction so we don't hold SQLite lock during IO,
 	// and validate size/MIME before committing metadata.
+	type savedEntry struct {
+		blob *storage.StoredBlob
+		role storage.Role
+	}
 	storedFiles := make([]*storage.StoredBlob, 0, len(in.Files))
+	savedEntries := make([]savedEntry, 0, len(in.Files))
+	cleanupAll := func() {
+		for _, se := range savedEntries {
+			s.cleanupUnreferencedBlob(ctx, se.blob, se.role)
+		}
+	}
 	for _, f := range in.Files {
-		role := f.Role
-		if role == "" {
-			role = storage.RoleOriginal
+		role := nonEmptyRole(f.Role)
+		if role != storage.RoleOriginal && role != storage.RolePreview {
+			cleanupAll()
+			return nil, domain.ValidationError("invalid_role", "attachment role must be original or preview", nil)
 		}
 		sb, err := s.blobs.Save(role, f.Filename, f.DeclaredMime, f.Reader)
 		if err != nil {
-			return nil, domain.ValidationError("invalid_attachment", err.Error(), nil)
+			cleanupAll()
+			return nil, classifyBlobSaveError(err)
 		}
 		storedFiles = append(storedFiles, sb)
+		savedEntries = append(savedEntries, savedEntry{blob: sb, role: role})
 	}
 
 	if in.SeparateCases && len(storedFiles) > 1 {
@@ -81,6 +94,7 @@ func (s *Records) CaptureCases(ctx context.Context, actor *domain.Actor, in Capt
 				source:      nonEmptyStr(in.Files[i].Source, "capture"),
 			}})
 			if err != nil {
+				cleanupAll()
 				return nil, err
 			}
 			out = append(out, *c)
@@ -99,6 +113,7 @@ func (s *Records) CaptureCases(ctx context.Context, actor *domain.Actor, in Capt
 	}
 	c, err := s.createSingleCase(ctx, actor, in, metas)
 	if err != nil {
+		cleanupAll()
 		return nil, err
 	}
 	return []domain.Case{*c}, nil
@@ -299,6 +314,27 @@ type AttachFileInput struct {
 	Reader         io.Reader
 }
 
+func classifyBlobSaveError(err error) error {
+	if errors.Is(err, storage.ErrTooLarge) || errors.Is(err, storage.ErrInvalidRole) {
+		return domain.ValidationError("invalid_attachment", err.Error(), nil)
+	}
+	return fmt.Errorf("store attachment blob: %w", err)
+}
+
+func (s *Records) cleanupUnreferencedBlob(ctx context.Context, sb *storage.StoredBlob, role storage.Role) {
+	if sb == nil || sb.Existed {
+		return
+	}
+	cnt, err := s.q.CountAttachmentsByBlob(ctx, sqlc.CountAttachmentsByBlobParams{
+		Role:   string(role),
+		Sha256: sb.SHA256,
+	})
+	if err != nil || cnt > 0 {
+		return
+	}
+	_ = s.blobs.Delete(role, sb.SHA256)
+}
+
 func (s *Records) AttachFile(ctx context.Context, actor *domain.Actor, in AttachFileInput) (*domain.Attachment, error) {
 	if err := requireScope(actor, domain.ScopeCasesCapture); err != nil {
 		return nil, err
@@ -309,9 +345,37 @@ func (s *Records) AttachFile(ctx context.Context, actor *domain.Actor, in Attach
 	if in.Role != storage.RoleOriginal && in.Role != storage.RolePreview {
 		return nil, domain.ValidationError("invalid_role", "attachment role must be original or preview", nil)
 	}
+	// Preflight authorization, optimistic revision, and derivation BEFORE any persistent blob write.
+	if _, _, err := requireCaseVisible(ctx, s.q, actor, in.CaseID); err != nil {
+		return nil, err
+	}
+	if in.BaseRevisionID != "" {
+		currentRev, err := s.q.GetCaseCurrentRevisionID(ctx, in.CaseID)
+		if err != nil {
+			return nil, err
+		}
+		if in.BaseRevisionID != currentRev {
+			return nil, domain.ConflictError("revision_conflict", "case revision has changed; refresh before attaching", map[string]any{
+				"current_revision_id": currentRev,
+			})
+		}
+	}
+	if in.DerivedFromID != "" {
+		cnt, err := s.q.CountAttachmentInCase(ctx, sqlc.CountAttachmentInCaseParams{
+			ID:     in.DerivedFromID,
+			CaseID: in.CaseID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if cnt == 0 {
+			return nil, domain.ValidationError("invalid_derived_from", "derived_from_id does not belong to this case", nil)
+		}
+	}
+
 	sb, err := s.blobs.Save(in.Role, in.Filename, in.DeclaredMime, in.Reader)
 	if err != nil {
-		return nil, domain.ValidationError("invalid_attachment", err.Error(), nil)
+		return nil, classifyBlobSaveError(err)
 	}
 
 	var att *domain.Attachment
@@ -388,7 +452,11 @@ func (s *Records) AttachFile(ctx context.Context, actor *domain.Actor, in Attach
 		}
 		return nil
 	})
-	return att, err
+	if err != nil {
+		s.cleanupUnreferencedBlob(ctx, sb, in.Role)
+		return nil, err
+	}
+	return att, nil
 }
 
 func (s *Records) OpenAttachment(ctx context.Context, actor *domain.Actor, caseID, attachmentID string) (*domain.Attachment, *os.File, error) {

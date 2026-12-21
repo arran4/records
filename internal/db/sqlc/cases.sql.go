@@ -37,6 +37,22 @@ func (q *Queries) CountAttachmentInCase(ctx context.Context, arg CountAttachment
 	return count, err
 }
 
+const countAttachmentsByBlob = `-- name: CountAttachmentsByBlob :one
+SELECT COUNT(*) FROM attachments WHERE role = ? AND sha256 = ?
+`
+
+type CountAttachmentsByBlobParams struct {
+	Role   string
+	Sha256 string
+}
+
+func (q *Queries) CountAttachmentsByBlob(ctx context.Context, arg CountAttachmentsByBlobParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countAttachmentsByBlob, arg.Role, arg.Sha256)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const getAttachmentByIDAndCase = `-- name: GetAttachmentByIDAndCase :one
 SELECT id, case_id, role, derived_from_id, display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
 FROM attachments
