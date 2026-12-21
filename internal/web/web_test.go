@@ -8,6 +8,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -25,8 +26,15 @@ func TestRenderIndexAndStaticRoutes(t *testing.T) {
 	if !strings.Contains(html, "Records Test &lt;UI&gt;") {
 		t.Fatalf("expected html-escaped title in output: %s", html)
 	}
-	if !strings.Contains(html, `<script type="module" src="/app.js"></script>`) {
-		t.Fatalf("expected module script tag in output: %s", html)
+	cssRe := regexp.MustCompile(`<link rel="stylesheet" href="(/assets/styles\.[0-9a-f]{64}\.css)">`)
+	appRe := regexp.MustCompile(`<script type="module" src="(/assets/app\.[0-9a-f]{64}\.js)"></script>`)
+	cssMatch := cssRe.FindStringSubmatch(html)
+	appMatch := appRe.FindStringSubmatch(html)
+	if len(cssMatch) != 2 {
+		t.Fatalf("expected fingerprinted stylesheet link in output: %s", html)
+	}
+	if len(appMatch) != 2 {
+		t.Fatalf("expected fingerprinted module script tag in output: %s", html)
 	}
 
 	for _, marker := range []string{`<template id="ai-connections-start">`, "Connect with browser sign-in", "Create a scoped API key"} {
@@ -36,27 +44,76 @@ func TestRenderIndexAndStaticRoutes(t *testing.T) {
 	}
 
 	h := web.NewHandler()
-	for _, asset := range []string{"/", "/helpers.js", "/app.js", "/api.js", "/styles.css"} {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, asset, nil)
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET %s = %d, want 200", asset, rec.Code)
-		}
+	// Root HTML must revalidate (no-cache + ETag -> 304 on If-None-Match).
+	rootRec := httptest.NewRecorder()
+	h.ServeHTTP(rootRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rootRec.Code != http.StatusOK || rootRec.Header().Get("Cache-Control") != "no-cache" || rootRec.Header().Get("ETag") == "" {
+		t.Fatalf("GET / unexpected response: code=%d cc=%q etag=%q", rootRec.Code, rootRec.Header().Get("Cache-Control"), rootRec.Header().Get("ETag"))
 	}
-	for _, reserved := range []string{"/api/v1/cases", "/mcp", "/openapi.yaml", "/healthz", "/helpers.test.mjs"} {
+	root304 := httptest.NewRecorder()
+	rootReval := httptest.NewRequest(http.MethodGet, "/", nil)
+	rootReval.Header.Set("If-None-Match", rootRec.Header().Get("ETag"))
+	h.ServeHTTP(root304, rootReval)
+	if root304.Code != http.StatusNotModified {
+		t.Fatalf("GET / If-None-Match = %d, want 304", root304.Code)
+	}
+
+	// Fingerprinted CSS and app.js must serve immutable cache headers and ETags.
+	checkImmutable := func(urlPath string) string {
+		t.Helper()
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, reserved, nil)
-		h.ServeHTTP(rec, req)
-		if reserved == "/helpers.test.mjs" {
-			// Falls back to SPA shell rather than serving test script.
-			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `<div id="root"></div>`) {
-				t.Fatalf("GET %s expected SPA shell fallback, got %d", reserved, rec.Code)
-			}
-			continue
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, urlPath, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", urlPath, rec.Code)
 		}
+		if got := rec.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+			t.Fatalf("GET %s Cache-Control = %q", urlPath, got)
+		}
+		etag := rec.Header().Get("ETag")
+		if etag == "" {
+			t.Fatalf("GET %s missing ETag", urlPath)
+		}
+		rec304 := httptest.NewRecorder()
+		req304 := httptest.NewRequest(http.MethodGet, urlPath, nil)
+		req304.Header.Set("If-None-Match", etag)
+		h.ServeHTTP(rec304, req304)
+		if rec304.Code != http.StatusNotModified {
+			t.Fatalf("GET %s If-None-Match = %d, want 304", urlPath, rec304.Code)
+		}
+		return rec.Body.String()
+	}
+
+	checkImmutable(cssMatch[1])
+	appJS := checkImmutable(appMatch[1])
+	// app.js must import fingerprinted api.js and helpers.js URLs with no unhashed relative imports left.
+	for _, mod := range []string{"api", "helpers"} {
+		re := regexp.MustCompile(`'/assets/` + mod + `\.[0-9a-f]{64}\.js'`)
+		m := re.FindString(appJS)
+		if m == "" {
+			t.Fatalf("app.js missing fingerprinted import for %s.js", mod)
+		}
+		checkImmutable(strings.Trim(m, "'"))
+	}
+	if strings.Contains(appJS, `'./api.js'`) || strings.Contains(appJS, `'./helpers.js'`) {
+		t.Fatal("app.js still contains unhashed relative ES module import")
+	}
+
+	// Unknown fingerprinted hashes, unhashed direct asset paths, and test files must return 404.
+	for _, missing := range []string{
+		"/api/v1/cases",
+		"/mcp",
+		"/openapi.yaml",
+		"/healthz",
+		"/assets/app.0000000000000000000000000000000000000000000000000000000000000000.js",
+		"/helpers.test.mjs",
+		"/app.js",
+		"/styles.css",
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, missing, nil)
+		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotFound {
-			t.Fatalf("GET %s = %d, want 404 from bare web handler", reserved, rec.Code)
+			t.Fatalf("GET %s = %d, want 404", missing, rec.Code)
 		}
 	}
 }

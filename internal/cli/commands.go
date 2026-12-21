@@ -19,6 +19,7 @@ import (
 	mcpserver "github.com/arran4/records/internal/mcp"
 	"github.com/arran4/records/internal/scenario"
 	"github.com/arran4/records/internal/skill"
+	"github.com/arran4/records/internal/version"
 	"github.com/arran4/records/internal/web"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -103,6 +104,9 @@ func Serve(dataDir string, listen string, publicURL string, oauthAllowDCR bool, 
 
 	oauthEnabled := cfg.PublicURL != ""
 	startupAttrs := []any{
+		"version", version.String(),
+		"commit", version.Commit(),
+		"build_date", version.Date(),
 		"listen", ln.Addr().String(),
 		"data_dir", cfg.DataDir,
 		"instance_id", svc.InstanceID(),
@@ -110,6 +114,7 @@ func Serve(dataDir string, listen string, publicURL string, oauthAllowDCR bool, 
 		"log_level", cfg.LogLevel,
 		"oauth_enabled", oauthEnabled,
 		"oauth_dcr_enabled", oauthEnabled && cfg.OAuthAllowDCR,
+		"oauth_diagnostics_enabled", cfg.OAuthDiagnostics,
 	}
 	if oauthEnabled {
 		startupAttrs = append(startupAttrs, "public_url", cfg.PublicURL)

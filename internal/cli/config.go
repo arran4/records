@@ -112,9 +112,9 @@ func FormatRedactedConfig(cfg AppConfig, getenv func(string) string) string {
 		return "(unset)"
 	}
 	return fmt.Sprintf(
-		"RECORDS_LISTEN=%s\nRECORDS_DATA_DIR=%s\nRECORDS_DB_PATH=%s\nRECORDS_BLOBS_DIR=%s\nRECORDS_MAX_UPLOAD_MB=%d\nRECORDS_COOKIE_SECURE=%v\nRECORDS_LEASE_MINUTES=%d\nRECORDS_LOG_LEVEL=%s\nRECORDS_PUBLIC_URL=%s\nRECORDS_OAUTH_ALLOW_DCR=%v\nRECORDS_AGENT_TOKEN=%s\nRECORDS_BOOTSTRAP_PASSWORD=%s\n",
+		"RECORDS_LISTEN=%s\nRECORDS_DATA_DIR=%s\nRECORDS_DB_PATH=%s\nRECORDS_BLOBS_DIR=%s\nRECORDS_MAX_UPLOAD_MB=%d\nRECORDS_COOKIE_SECURE=%v\nRECORDS_LEASE_MINUTES=%d\nRECORDS_LOG_LEVEL=%s\nRECORDS_PUBLIC_URL=%s\nRECORDS_OAUTH_ALLOW_DCR=%v\nRECORDS_OAUTH_DIAGNOSTICS=%v\nRECORDS_AGENT_TOKEN=%s\nRECORDS_BOOTSTRAP_PASSWORD=%s\n",
 		cfg.Listen, cfg.DataDir, cfg.DBPath, cfg.BlobsDir, cfg.MaxUploadMB, cfg.CookieSecure, cfg.LeaseMinutes,
-		cfg.LogLevel, cfg.PublicURL, cfg.OAuthAllowDCR,
+		cfg.LogLevel, cfg.PublicURL, cfg.OAuthAllowDCR, cfg.OAuthDiagnostics,
 		redact("RECORDS_AGENT_TOKEN"), redact("RECORDS_BOOTSTRAP_PASSWORD"),
 	)
 }

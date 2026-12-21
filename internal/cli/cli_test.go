@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -359,6 +360,7 @@ func TestLoadConfigPrecedenceAndRedaction(t *testing.T) {
 		"RECORDS_LEASE_MINUTES":      "15",
 		"RECORDS_AGENT_TOKEN":        "rec_secret_123",
 		"RECORDS_BOOTSTRAP_PASSWORD": "secret-password",
+		"RECORDS_OAUTH_DIAGNOSTICS":  "true",
 	}
 	getenv := func(k string) string { return env[k] }
 
@@ -382,6 +384,9 @@ func TestLoadConfigPrecedenceAndRedaction(t *testing.T) {
 	}
 	if !strings.Contains(redacted, "RECORDS_AGENT_TOKEN=[REDACTED]") || !strings.Contains(redacted, "RECORDS_BOOTSTRAP_PASSWORD=[REDACTED]") {
 		t.Fatalf("expected [REDACTED] markers:\n%s", redacted)
+	}
+	if !strings.Contains(redacted, "RECORDS_OAUTH_DIAGNOSTICS=true") {
+		t.Fatalf("expected RECORDS_OAUTH_DIAGNOSTICS=true in FormatRedactedConfig:\n%s", redacted)
 	}
 }
 
@@ -463,13 +468,49 @@ func TestCLIOAuthClientAndGrantCommands(t *testing.T) {
 
 	// Config prints OAuth settings cleanly.
 	cfgCmd := exec.Command(bin, "config", "--data-dir", dataDir)
-	cfgCmd.Env = append(os.Environ(), "RECORDS_PUBLIC_URL=https://records.arran.net.au", "RECORDS_OAUTH_ALLOW_DCR=false")
+	cfgCmd.Env = append(os.Environ(), "RECORDS_PUBLIC_URL=https://records.arran.net.au", "RECORDS_OAUTH_ALLOW_DCR=false", "RECORDS_OAUTH_DIAGNOSTICS=true")
 	cfgOut, err := cfgCmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("config failed: %v\n%s", err, cfgOut)
 	}
-	if !strings.Contains(string(cfgOut), "RECORDS_PUBLIC_URL=https://records.arran.net.au") || !strings.Contains(string(cfgOut), "RECORDS_OAUTH_ALLOW_DCR=false") {
+	if !strings.Contains(string(cfgOut), "RECORDS_PUBLIC_URL=https://records.arran.net.au") || !strings.Contains(string(cfgOut), "RECORDS_OAUTH_ALLOW_DCR=false") || !strings.Contains(string(cfgOut), "RECORDS_OAUTH_DIAGNOSTICS=true") {
 		t.Fatalf("config missing OAuth settings:\n%s", cfgOut)
+	}
+
+	// Serve logs canonical version/commit/build_date and oauth_diagnostics_enabled at startup.
+	srvAddr := freeLoopbackAddr(t)
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	var srvLogs safeBuffer
+	srvCmd := exec.CommandContext(srvCtx, bin, "serve", "--data-dir", dataDir, "--listen", srvAddr, "--public-url", "https://records.arran.net.au")
+	srvCmd.Env = append(os.Environ(), "RECORDS_OAUTH_DIAGNOSTICS=true")
+	srvCmd.Stderr = &srvLogs
+	if err := srvCmd.Start(); err != nil {
+		srvCancel()
+		t.Fatalf("start serve: %v", err)
+	}
+	var hResp *http.Response
+	var hErr error
+	for i := 0; i < 40; i++ {
+		hResp, hErr = http.Get("http://" + srvAddr + "/healthz")
+		if hErr == nil && hResp.StatusCode == http.StatusOK {
+			_ = hResp.Body.Close()
+			break
+		}
+		if hResp != nil {
+			_ = hResp.Body.Close()
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	srvCancel()
+	_ = srvCmd.Wait()
+	if hErr != nil {
+		t.Fatalf("serve /healthz failed: %v\nlogs:\n%s", hErr, srvLogs.String())
+	}
+	logText := srvLogs.String()
+	for _, want := range []string{"records server starting", "version=", "commit=", "build_date=", "oauth_diagnostics_enabled=true"} {
+		if !strings.Contains(logText, want) {
+			t.Fatalf("startup logs missing %q:\n%s", want, logText)
+		}
 	}
 
 	// Bootstrap local account.

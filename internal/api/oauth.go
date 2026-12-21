@@ -148,7 +148,7 @@ func (s *Server) registerOAuthRoutes() {
 		AuthorizationServers:   []string{s.cfg.PublicURL},
 		ScopesSupported:        records.OAuthAllowedScopes(),
 		BearerMethodsSupported: []string{"header"},
-		ResourceName:           "Records MCP",
+		ResourceName:           "Records",
 	})
 	s.mux.Handle("/.well-known/oauth-protected-resource", prmHandler)
 	s.mux.Handle("/.well-known/oauth-protected-resource/mcp", prmHandler)

@@ -93,13 +93,15 @@ func registerResources(srv *mcp.Server) {
 	})
 }
 
-// NewHTTPHandler returns a Streamable HTTP MCP handler. The caller must wrap it in
-// authentication middleware that populates api.WithActor(ctx, actor).
+// NewHTTPHandler returns a Streamable HTTP MCP handler wrapped with explicit
+// cross-origin protection. The caller must wrap it in authentication middleware
+// that populates api.WithActor(ctx, actor).
 func NewHTTPHandler(svc *records.Records) http.Handler {
 	srv := NewServer(svc)
-	return mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+	h := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		return srv
 	}, nil)
+	return http.NewCrossOriginProtection().Handler(h)
 }
 
 func requireActor(ctx context.Context) (*domain.Actor, error) {

@@ -6,7 +6,11 @@ import (
 	"strings"
 )
 
-var running = "dev"
+var (
+	running       = "dev"
+	runningCommit = "none"
+	runningDate   = "unknown"
+)
 
 // Initialize is called once by generated main, using its canonical linker values.
 // It also supplies a useful fallback for source builds with Go build metadata.
@@ -40,8 +44,16 @@ func Initialize(version, commit, date string) (string, string, string) {
 		}
 	}
 	running = version
+	runningCommit = commit
+	runningDate = date
 	return version, commit, date
 }
 
 // String reports the same runtime version as the generated CLI.
 func String() string { return running }
+
+// Commit reports the same runtime commit as the generated CLI.
+func Commit() string { return runningCommit }
+
+// Date reports the same runtime build date as the generated CLI.
+func Date() string { return runningDate }

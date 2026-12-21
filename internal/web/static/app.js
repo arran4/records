@@ -15,6 +15,9 @@ import {
   renderRedirectURIRows,
   authMethodLabel,
   credentialBoundaryText,
+  isCSRFError,
+  classifySessionTransition,
+  shouldReloadOnSessionTransition,
 } from './helpers.js';
 
 const $ = (s) => document.querySelector(s);
@@ -60,11 +63,65 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.add('hidden'), 3600);
 }
 
+const authChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('records_auth') : null;
+let sessionSyncInFlight = null;
+
+function notifySessionChanged() {
+  try {
+    authChannel?.postMessage({ type: 'session_changed' });
+  } catch {
+    // Ignore BroadcastChannel errors in restricted contexts.
+  }
+}
+
+async function syncSessionState(silent = true) {
+  if (sessionSyncInFlight) return sessionSyncInFlight;
+  sessionSyncInFlight = (async () => {
+    const prevAuth = state.auth;
+    const st = await api.authStatus();
+    const transition = classifySessionTransition(prevAuth, st);
+    if (shouldReloadOnSessionTransition(transition)) {
+      // Reload to discard all prior account-specific state, dialogs, and pending operations.
+      setCSRF('');
+      clearOpenDialogs();
+      window.location.reload();
+      return transition;
+    }
+    state.auth = st;
+    setCSRF(st.csrf_token || '');
+    if (transition === 'logged_in') {
+      state.context = await api.getContext();
+      await loadCurrentViewData();
+      render();
+    }
+    return transition;
+  })().finally(() => {
+    sessionSyncInFlight = null;
+  });
+  return sessionSyncInFlight;
+}
+
 function handleErr(err) {
   if (err instanceof APIError) {
     if (err.status === 401) {
-      if (state.auth?.authenticated) window.location.reload();
-      else toast(err.message);
+      if (state.auth?.authenticated) {
+        setCSRF('');
+        clearOpenDialogs();
+        window.location.reload();
+      } else toast(err.message);
+      return;
+    }
+    if (isCSRFError(err)) {
+      // Never replay the unsafe mutation silently; refresh CSRF/session state and preserve form inputs.
+      syncSessionState(false)
+        .then((transition) => {
+          if (transition === 'same') {
+            toast('Your session was refreshed in another tab. Please submit your action again.');
+          }
+        })
+        .catch(() => {
+          toast('Session refresh failed. Please reload and try again.');
+        });
       return;
     }
     if (err.status === 409 && err.code === 'revision_conflict') {
@@ -977,6 +1034,28 @@ function clearSecretDialog() {
   if (fields) fields.innerHTML = '';
 }
 
+function clearOpenDialogs() {
+  clearSecretDialog();
+  const secretDialog = document.getElementById('credential-secret-dialog');
+  if (secretDialog?.open && typeof secretDialog.close === 'function') secretDialog.close();
+  else secretDialog?.removeAttribute('open');
+
+  state.editingOAuthClient = null;
+  const editDialog = document.getElementById('edit-oauth-client-dialog');
+  if (editDialog?.open && typeof editDialog.close === 'function') editDialog.close();
+  else editDialog?.removeAttribute('open');
+  const eocId = document.getElementById('eocId');
+  if (eocId) eocId.value = '';
+  const eocName = document.getElementById('eocName');
+  if (eocName) eocName.value = '';
+  const eocRedirects = document.getElementById('eocRedirectList');
+  if (eocRedirects) eocRedirects.innerHTML = '';
+  const eocPerms = document.getElementById('eocPermissionFields');
+  if (eocPerms) eocPerms.innerHTML = '';
+  const eocRevoke = document.getElementById('eocRevokeGrants');
+  if (eocRevoke) eocRevoke.checked = false;
+}
+
 function openEditOAuthClientDialog(clientId) {
   const client = state.oauthClients.find((c) => c.id === clientId);
   if (!client || client.revoked_at || client.registration_source !== 'manual') return;
@@ -1261,6 +1340,7 @@ document.addEventListener('submit', async (e) => {
         await api.login({ email: fd.get('email'), password: fd.get('password') });
       }
       await refreshAuthAndContext();
+      notifySessionChanged();
       await navigate('inbox');
     } catch (err) {
       handleErr(err);
@@ -1501,6 +1581,7 @@ document.addEventListener('click', async (e) => {
       case 'logoutBtn':
       case 'mobileLogoutBtn':
         await api.logout();
+        notifySessionChanged();
         window.location.reload();
         break;
       case 'quickReviewBtn': {
@@ -2036,6 +2117,19 @@ document.addEventListener('keydown', async (e) => {
 });
 
 document.getElementById('credential-secret-dialog')?.addEventListener('close', clearSecretDialog);
+
+const handlePossibleSessionChange = () => {
+  if (state.auth) {
+    syncSessionState(true).catch(() => {});
+  }
+};
+window.addEventListener('focus', handlePossibleSessionChange);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') handlePossibleSessionChange();
+});
+authChannel?.addEventListener('message', (e) => {
+  if (e.data?.type === 'session_changed') handlePossibleSessionChange();
+});
 
 (async () => {
   try {

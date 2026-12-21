@@ -1900,3 +1900,155 @@ func TestOAuthRefreshGrantTypeConfigurationAndNarrowing(t *testing.T) {
 		t.Fatalf("widening client grant_types silently added offline_access to existing grant: %v", actorAfter.Scopes)
 	}
 }
+
+func TestOAuthConsentPersistentAccessDefaultAndTwoTabCSRFRecovery(t *testing.T) {
+	ctx := context.Background()
+	env := newOAuthTestEnv(t, "SELF", false)
+	cb := "https://oauth-redirect.example.test/r/consent-default"
+
+	// 1. Client permitting offline_access + refresh_token: consent defaults offline_access checked,
+	// and unchecking it on submit yields no offline_access scope and no refresh_token.
+	rtClient, rtSecret, err := env.svc.CreateOAuthClient(ctx, env.human, records.CreateOAuthClientInput{
+		Name:                    "Persistent Default Client",
+		RedirectURIs:            []string{cb},
+		TokenEndpointAuthMethod: "client_secret_basic",
+		GrantTypes:              []string{"authorization_code", "refresh_token"},
+		Scopes:                  []string{domain.ScopeContextRead, domain.ScopeCasesRead, domain.ScopeOfflineAccess},
+		GroupAccessMode:         "selected",
+		AllowedGroupIDs:         []string{env.groupA.ID},
+		AllowUncategorized:      boolPtr(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectClient(jar)
+	doJSON(t, hc, http.MethodPost, env.srv.URL+"/api/v1/auth/login", "", "", "", map[string]string{
+		"email": "owner@example.test", "password": "correct-horse-battery",
+	})
+	_, stBefore := doJSON(t, hc, http.MethodGet, env.srv.URL+"/api/v1/auth/status", "", "", "", nil)
+	oldCSRF, _ := stBefore["csrf_token"].(string)
+	if oldCSRF == "" {
+		t.Fatal("expected initial csrf_token")
+	}
+
+	// Simulate second tab logging in through /oauth/login -> replaces records_session cookie.
+	verifier := "consent-default-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
+	authURL := env.srv.URL + "/oauth/authorize?response_type=code&client_id=" + url.QueryEscape(rtClient.ID) +
+		"&redirect_uri=" + url.QueryEscape(cb) +
+		"&code_challenge=" + makePKCE(verifier) + "&code_challenge_method=S256" +
+		"&resource=" + url.QueryEscape(env.publicURL+"/mcp")
+	loginPageResp, err := hc.Get(env.srv.URL + "/oauth/login?next=" + url.QueryEscape(strings.TrimPrefix(authURL, env.srv.URL)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginBody, _ := io.ReadAll(loginPageResp.Body)
+	_ = loginPageResp.Body.Close()
+	loginPostResp, err := hc.PostForm(env.srv.URL+"/oauth/login", url.Values{
+		"csrf_token": {extractHiddenInput(t, string(loginBody), "csrf_token")},
+		"next":       {extractHiddenInput(t, string(loginBody), "next")},
+		"email":      {"owner@example.test"},
+		"password":   {"correct-horse-battery"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = loginPostResp.Body.Close()
+	if loginPostResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("POST /oauth/login status=%d, want 303", loginPostResp.StatusCode)
+	}
+
+	// Tab 1 submits manual OAuth client creation using the stale CSRF token -> 403 csrf_invalid.
+	staleResp, staleBody := doJSON(t, hc, http.MethodPost, env.srv.URL+"/api/v1/oauth/clients", oldCSRF, "", "", map[string]any{
+		"name":          "Should Fail Stale CSRF",
+		"redirect_uris": []string{cb},
+	})
+	if staleResp.StatusCode != http.StatusForbidden || staleBody["code"] != "csrf_invalid" {
+		t.Fatalf("expected 403 csrf_invalid for stale tab CSRF token, got %d %v", staleResp.StatusCode, staleBody)
+	}
+
+	// Tab 1 refreshes /api/v1/auth/status to obtain the new CSRF token, then resubmits cleanly -> 201.
+	_, stAfter := doJSON(t, hc, http.MethodGet, env.srv.URL+"/api/v1/auth/status", "", "", "", nil)
+	newCSRF, _ := stAfter["csrf_token"].(string)
+	if newCSRF == "" || newCSRF == oldCSRF {
+		t.Fatalf("expected fresh csrf_token after /oauth/login replacement")
+	}
+	okResp, okBody := doJSON(t, hc, http.MethodPost, env.srv.URL+"/api/v1/oauth/clients", newCSRF, "", "", map[string]any{
+		"name":          "Recovered Tab Client",
+		"redirect_uris": []string{cb},
+	})
+	if okResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 after CSRF refresh, got %d %v", okResp.StatusCode, okBody)
+	}
+
+	// Consent page rendered for rtClient must default offline_access checked.
+	consentResp, err := hc.Get(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consentBytes, _ := io.ReadAll(consentResp.Body)
+	_ = consentResp.Body.Close()
+	consentHTML := string(consentBytes)
+	if !strings.Contains(consentHTML, `<input type="checkbox" name="offline_access" value="true" checked>`) {
+		t.Fatalf("expected offline_access checkbox to default checked on consent page")
+	}
+	if !strings.Contains(consentHTML, `new BroadcastChannel('records_auth')`) {
+		t.Fatalf("expected consent page to notify other tabs via BroadcastChannel")
+	}
+
+	// User unchecks offline_access and approves -> no offline_access scope, no refresh_token issued.
+	form := url.Values{}
+	for _, f := range []string{"csrf_token", "client_id", "redirect_uri", "response_type", "state", "code_challenge", "code_challenge_method", "resource", "requested_scope", "consent_proof"} {
+		form.Set(f, html.UnescapeString(extractHiddenInput(t, consentHTML, f)))
+	}
+	form.Set("action", "approve")
+	form.Add("scope", domain.ScopeContextRead)
+	form.Add("scope", domain.ScopeCasesRead)
+	form.Set("group_access_mode", "selected")
+	form.Add("group_id", env.groupA.ID)
+	approveResp, err := hc.PostForm(env.srv.URL+"/oauth/authorize", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = approveResp.Body.Close()
+	cbURL, _ := url.Parse(approveResp.Header.Get("Location"))
+	code := cbURL.Query().Get("code")
+	if code == "" {
+		t.Fatalf("expected authorization code, got location %q", approveResp.Header.Get("Location"))
+	}
+	st, tokBody, _ := postTokenForm(t, env.srv.URL, url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {cb},
+		"code_verifier": {verifier},
+	}, rtClient.ID, rtSecret)
+	if st != http.StatusOK || tokBody["refresh_token"] != nil || strings.Contains(fmt.Sprint(tokBody["scope"]), domain.ScopeOfflineAccess) {
+		t.Fatalf("unchecking offline_access must omit refresh_token and scope, got %d %v", st, tokBody)
+	}
+
+	// 2. Client without refresh_token grant_type must NOT render offline_access option.
+	noRTClient, _, err := env.svc.CreateOAuthClient(ctx, env.human, records.CreateOAuthClientInput{
+		Name:                    "No Refresh Consent",
+		RedirectURIs:            []string{cb},
+		TokenEndpointAuthMethod: "client_secret_basic",
+		GrantTypes:              []string{"authorization_code"},
+		Scopes:                  []string{domain.ScopeContextRead, domain.ScopeCasesRead},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noRTURL := env.srv.URL + "/oauth/authorize?response_type=code&client_id=" + url.QueryEscape(noRTClient.ID) +
+		"&redirect_uri=" + url.QueryEscape(cb) +
+		"&code_challenge=" + makePKCE(verifier) + "&code_challenge_method=S256" +
+		"&resource=" + url.QueryEscape(env.publicURL+"/mcp")
+	noRTResp, err := hc.Get(noRTURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noRTBytes, _ := io.ReadAll(noRTResp.Body)
+	_ = noRTResp.Body.Close()
+	if strings.Contains(string(noRTBytes), `name="offline_access"`) {
+		t.Fatal("client without refresh_token must not render offline_access checkbox")
+	}
+}

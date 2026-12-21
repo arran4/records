@@ -50,12 +50,50 @@ func TestOAuthDiagnosticsAreOptInAndRedacted(t *testing.T) {
 	// Verify openid_configuration, login, and MCP header flags are tracked safely without leaking values.
 	logs.Reset()
 	mcpReq := httptest.NewRequest(http.MethodPost, "https://example.test/mcp", nil)
+	mcpReq.Header.Set("Content-Type", "application/json; charset=utf-8; evil="+secret)
+	mcpReq.Header.Set("Accept", "application/json; q=0.9; leak="+secret+", text/event-stream; charset=utf-8")
+	mcpReq.Header.Set("Cookie", "records_session="+secret)
 	mcpReq.Header.Set("Mcp-Session-Id", secret)
 	mcpReq.Header.Set("MCP-Protocol-Version", "2025-11-25")
-	s.logOAuthDiagnostics(mcpReq, http.Header{}, http.StatusOK)
-	if got := logs.String(); strings.Contains(got, secret) || !strings.Contains(got, `"has_mcp_session_header":true`) || !strings.Contains(got, `"has_mcp_protocol_header":true`) {
-		t.Fatalf("unexpected MCP diagnostic line: %s", got)
+	s.logOAuthDiagnostics(mcpReq, http.Header{}, http.StatusUnsupportedMediaType)
+	got := logs.String()
+	for _, want := range []string{
+		`"has_mcp_session_header":true`,
+		`"has_mcp_protocol_header":true`,
+		`"content_type_media":"application/json"`,
+		`"content_type_has_params":true`,
+		`"accept_json":true`,
+		`"accept_sse":true`,
+		`"mcp_protocol_version":"2025-11-25"`,
+		`"rejection_reason":"unsupported_media_type"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing safe MCP diagnostic %s in %s", want, got)
+		}
 	}
+	if strings.Contains(got, secret) {
+		t.Fatalf("canary leaked in MCP diagnostic line: %s", got)
+	}
+
+	// Verify unknown protocol version and GET/POST 400 classifications never leak raw values.
+	logs.Reset()
+	getReq := httptest.NewRequest(http.MethodGet, "https://example.test/mcp", nil)
+	getReq.Header.Set("Accept", "application/json; x="+secret)
+	getReq.Header.Set("MCP-Protocol-Version", secret)
+	s.logOAuthDiagnostics(getReq, http.Header{}, http.StatusBadRequest)
+	got = logs.String()
+	if strings.Contains(got, secret) || !strings.Contains(got, `"mcp_protocol_version":"other"`) || !strings.Contains(got, `"rejection_reason":"bad_request_missing_session"`) {
+		t.Fatalf("unexpected GET /mcp diagnostic line: %s", got)
+	}
+
+	logs.Reset()
+	postBadAcc := httptest.NewRequest(http.MethodPost, "https://example.test/mcp", nil)
+	postBadAcc.Header.Set("Accept", "application/json")
+	s.logOAuthDiagnostics(postBadAcc, http.Header{}, http.StatusBadRequest)
+	if g := logs.String(); !strings.Contains(g, `"rejection_reason":"bad_request_accept"`) {
+		t.Fatalf("expected bad_request_accept, got %s", g)
+	}
+
 	for ep, want := range map[string]string{
 		"/.well-known/openid-configuration": "openid_configuration",
 		"/oauth/login":                      "login",

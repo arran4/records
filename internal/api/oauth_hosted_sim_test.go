@@ -41,14 +41,18 @@ func parseWWWAuthenticateResourceMetadata(t *testing.T, hdr string) string {
 	return m[1]
 }
 
-func postMCPJSONRPC(t *testing.T, mcpURL, bearer, sessionID, protoVersion, payload string) (int, string, jsonRPCResp) {
+func postMCPJSONRPCWithHeaders(t *testing.T, mcpURL, bearer, sessionID, protoVersion, contentType, accept, payload string) (int, string, jsonRPCResp) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, mcpURL, strings.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
@@ -90,6 +94,11 @@ func postMCPJSONRPC(t *testing.T, mcpURL, bearer, sessionID, protoVersion, paylo
 		}
 	}
 	return resp.StatusCode, resp.Header.Get("Mcp-Session-Id"), msg
+}
+
+func postMCPJSONRPC(t *testing.T, mcpURL, bearer, sessionID, protoVersion, payload string) (int, string, jsonRPCResp) {
+	t.Helper()
+	return postMCPJSONRPCWithHeaders(t, mcpURL, bearer, sessionID, protoVersion, "application/json; charset=utf-8", "application/json; charset=utf-8, text/event-stream; q=0.9", payload)
 }
 
 func mcpInitialize(t *testing.T, mcpURL, bearer string) string {
@@ -387,11 +396,12 @@ func TestHostedClientSimulationURLOnlyFullSequence(t *testing.T) {
 	}
 	var prm struct {
 		Resource             string   `json:"resource"`
+		ResourceName         string   `json:"resource_name"`
 		AuthorizationServers []string `json:"authorization_servers"`
 	}
 	_ = json.NewDecoder(prmResp.Body).Decode(&prm)
 	_ = prmResp.Body.Close()
-	if prmResp.StatusCode != http.StatusOK || prm.Resource != mcpURL || len(prm.AuthorizationServers) == 0 {
+	if prmResp.StatusCode != http.StatusOK || prm.Resource != mcpURL || prm.ResourceName != "Records" || len(prm.AuthorizationServers) == 0 {
 		t.Fatalf("unexpected PRM: status=%d %+v", prmResp.StatusCode, prm)
 	}
 
@@ -445,6 +455,21 @@ func TestHostedClientSimulationURLOnlyFullSequence(t *testing.T) {
 	// Registration alone grants zero data access.
 	if st, _, _ := postMCPJSONRPC(t, mcpURL, reg.ClientID, "", "", `{}`); st != http.StatusUnauthorized {
 		t.Fatalf("client_id alone must not access /mcp, got %d", st)
+	}
+
+	// Repeated dynamic client registration with identical client_name and redirect_uris
+	// receives a distinct client_id with independent credentials.
+	reg2Resp, err := http.Post(asMeta.RegistrationEndpoint, "application/json", bytes.NewReader(regBody))
+	if err != nil {
+		t.Fatalf("POST duplicate DCR: %v", err)
+	}
+	var reg2 struct {
+		ClientID string `json:"client_id"`
+	}
+	_ = json.NewDecoder(reg2Resp.Body).Decode(&reg2)
+	_ = reg2Resp.Body.Close()
+	if reg2Resp.StatusCode != http.StatusCreated || reg2.ClientID == "" || reg2.ClientID == reg.ClientID {
+		t.Fatalf("expected distinct client_id for repeated DCR: status=%d id1=%q id2=%q", reg2Resp.StatusCode, reg.ClientID, reg2.ClientID)
 	}
 
 	// 4. Subtests for explicit client_secret_basic, client_secret_post, and omitted optional fields.
@@ -892,5 +917,267 @@ func TestHostedClientSimulationSecurityBoundaries(t *testing.T) {
 	}
 	if _, failed := mcpCallTool(t, mcpURL, privAT, privSid, "records_get_case", map[string]any{"case_id": cB[0].ID}); !failed {
 		t.Fatal("private-only grant must not read group case")
+	}
+}
+
+func TestMCPTransportContentTypeAcceptOriginAndSessionMatrix(t *testing.T) {
+	env := newOAuthTestEnv(t, "SELF", true)
+	ctx := context.Background()
+	mcpURL := env.srv.URL + "/mcp"
+
+	const initBody = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"transport-matrix","version":"1.0.0"}}}`
+
+	// Seed one visible task for scoped tools/call verification.
+	cSeed, err := env.svc.CaptureCases(ctx, env.human, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: env.groupA.ID},
+		ProcessingMode: domain.ModeNormal,
+		CaptureNote:    "Transport matrix synthetic case",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Obtain an OAuth token with refresh capability.
+	cb := "https://oauth-redirect.example.test/r/transport"
+	regBody, _ := json.Marshal(map[string]any{
+		"client_name":                "TransportMatrix",
+		"redirect_uris":              []string{cb},
+		"token_endpoint_auth_method": "client_secret_post",
+	})
+	regResp, err := http.Post(env.srv.URL+"/oauth/register", "application/json", bytes.NewReader(regBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reg struct {
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+	}
+	_ = json.NewDecoder(regResp.Body).Decode(&reg)
+	_ = regResp.Body.Close()
+	if regResp.StatusCode != http.StatusCreated {
+		t.Fatalf("DCR failed: %d", regResp.StatusCode)
+	}
+	verifier := "transport-matrix-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
+	code, _, gErr := simDriveBrowserConsent(t, env.srv.URL+"/oauth/authorize", env.srv.URL, reg.ClientID, cb, verifier, "tm1", mcpURL, simConsentOptions{
+		Stories:         []string{"find_records", "process_inbox"},
+		GroupAccessMode: "selected",
+		GroupIDs:        []string{env.groupA.ID},
+		OfflineAccess:   true,
+		Approve:         true,
+	})
+	if gErr != "" || code == "" {
+		t.Fatalf("consent failed: err=%q", gErr)
+	}
+	tok := simExchangeTokenQueryResource(t, env.srv.URL+"/oauth/token", mcpURL, reg.ClientID, reg.ClientSecret, "client_secret_post", cb, code, verifier)
+	at, _ := tok["access_token"].(string)
+	rt, _ := tok["refresh_token"].(string)
+	if at == "" || rt == "" {
+		t.Fatalf("expected access and refresh tokens, got %v", tok)
+	}
+
+	// 1. Valid Content-Type and Accept combinations.
+	for _, tc := range []struct {
+		name        string
+		contentType string
+		accept      string
+	}{
+		{"exact_json", "application/json", "application/json, text/event-stream"},
+		{"json_charset_utf8", "application/json; charset=utf-8", "application/json, text/event-stream"},
+		{"parameterized_accept", "application/json; charset=utf-8", "application/json; charset=utf-8, text/event-stream; q=0.9"},
+	} {
+		t.Run("accept_"+tc.name, func(t *testing.T) {
+			st, sid, msg := postMCPJSONRPCWithHeaders(t, mcpURL, at, "", "", tc.contentType, tc.accept, initBody)
+			if st != http.StatusOK || msg.Error != nil || sid == "" {
+				t.Fatalf("POST /mcp (%s) failed: status=%d sid=%q err=%+v", tc.name, st, sid, msg.Error)
+			}
+			// Complete handshake, tools/list, and scoped tool call using same parameterized headers.
+			nSt, _, _ := postMCPJSONRPCWithHeaders(t, mcpURL, at, sid, "2025-11-25", tc.contentType, tc.accept, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+			if nSt != http.StatusAccepted {
+				t.Fatalf("notifications/initialized status=%d, want 202", nSt)
+			}
+			lSt, _, lMsg := postMCPJSONRPCWithHeaders(t, mcpURL, at, sid, "2025-11-25", tc.contentType, tc.accept, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+			if lSt != http.StatusOK || lMsg.Error != nil || !strings.Contains(string(lMsg.Result), "records_list_ai_tasks") {
+				t.Fatalf("tools/list failed: status=%d err=%+v", lSt, lMsg.Error)
+			}
+			cSt, _, cMsg := postMCPJSONRPCWithHeaders(t, mcpURL, at, sid, "2025-11-25", tc.contentType, tc.accept, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"records_list_ai_tasks","arguments":{}}}`)
+			if cSt != http.StatusOK || cMsg.Error != nil || !strings.Contains(string(cMsg.Result), cSeed[0].ID) {
+				t.Fatalf("tools/call failed: status=%d err=%+v result=%s", cSt, cMsg.Error, string(cMsg.Result))
+			}
+		})
+	}
+
+	// 2. Invalid and missing Content-Type -> 415.
+	for _, tc := range []struct {
+		name        string
+		contentType string
+	}{
+		{"missing", ""},
+		{"text_plain", "text/plain"},
+		{"application_xml", "application/xml"},
+		{"malformed_params", "application/json; ==="},
+	} {
+		t.Run("bad_ct_"+tc.name, func(t *testing.T) {
+			st, _, _ := postMCPJSONRPCWithHeaders(t, mcpURL, at, "", "", tc.contentType, "application/json, text/event-stream", initBody)
+			if st != http.StatusUnsupportedMediaType {
+				t.Fatalf("expected 415 for %s (%q), got %d", tc.name, tc.contentType, st)
+			}
+		})
+	}
+
+	// 3. Missing/invalid Accept on POST -> 400.
+	for _, tc := range []struct {
+		name   string
+		accept string
+	}{
+		{"missing", ""},
+		{"json_only", "application/json"},
+		{"sse_only", "text/event-stream"},
+	} {
+		t.Run("bad_accept_"+tc.name, func(t *testing.T) {
+			st, _, _ := postMCPJSONRPCWithHeaders(t, mcpURL, at, "", "", "application/json; charset=utf-8", tc.accept, initBody)
+			if st != http.StatusBadRequest {
+				t.Fatalf("expected 400 for Accept %q, got %d", tc.accept, st)
+			}
+		})
+	}
+
+	// 4. Unauthenticated POST & GET -> 401 with WWW-Authenticate resource_metadata.
+	for _, method := range []string{http.MethodPost, http.MethodGet} {
+		req, _ := http.NewRequest(method, mcpURL, strings.NewReader(initBody))
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated %s /mcp status=%d, want 401", method, resp.StatusCode)
+		}
+		_ = parseWWWAuthenticateResourceMetadata(t, resp.Header.Get("WWW-Authenticate"))
+	}
+
+	// 5. Cross-origin protection -> 403.
+	for _, tc := range []struct {
+		name string
+		hdr  string
+		val  string
+	}{
+		{"origin_evil", "Origin", "https://evil.example"},
+		{"sec_fetch_cross_site", "Sec-Fetch-Site", "cross-site"},
+	} {
+		t.Run("csrf_"+tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodPost, mcpURL, strings.NewReader(initBody))
+			req.Header.Set("Authorization", "Bearer "+at)
+			req.Header.Set("Content-Type", "application/json; charset=utf-8")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set(tc.hdr, tc.val)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("expected 403 for %s=%s, got %d", tc.hdr, tc.val, resp.StatusCode)
+			}
+		})
+	}
+
+	// 6. GET /mcp and session lifecycle.
+	st, sid, _ := postMCPJSONRPCWithHeaders(t, mcpURL, at, "", "", "application/json; charset=utf-8", "application/json, text/event-stream", initBody)
+	if st != http.StatusOK || sid == "" {
+		t.Fatalf("session init failed: status=%d sid=%q", st, sid)
+	}
+	getNoSid, _ := http.NewRequest(http.MethodGet, mcpURL, nil)
+	getNoSid.Header.Set("Authorization", "Bearer "+at)
+	getNoSid.Header.Set("Accept", "text/event-stream")
+	rNoSid, err := http.DefaultClient.Do(getNoSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rNoSid.Body.Close()
+	if rNoSid.StatusCode != http.StatusBadRequest {
+		t.Fatalf("GET /mcp without session ID status=%d, want 400", rNoSid.StatusCode)
+	}
+
+	getBadAccept, _ := http.NewRequest(http.MethodGet, mcpURL, nil)
+	getBadAccept.Header.Set("Authorization", "Bearer "+at)
+	getBadAccept.Header.Set("Mcp-Session-Id", sid)
+	getBadAccept.Header.Set("Accept", "application/json")
+	rBadAcc, err := http.DefaultClient.Do(getBadAccept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rBadAcc.Body.Close()
+	if rBadAcc.StatusCode != http.StatusBadRequest {
+		t.Fatalf("GET /mcp with non-SSE Accept status=%d, want 400", rBadAcc.StatusCode)
+	}
+
+	sseCtx, sseCancel := context.WithCancel(ctx)
+	getSSE, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, mcpURL, nil)
+	getSSE.Header.Set("Authorization", "Bearer "+at)
+	getSSE.Header.Set("Mcp-Session-Id", sid)
+	getSSE.Header.Set("MCP-Protocol-Version", "2025-11-25")
+	getSSE.Header.Set("Accept", "text/event-stream")
+	rSSE, err := http.DefaultClient.Do(getSSE)
+	if err != nil {
+		sseCancel()
+		t.Fatal(err)
+	}
+	if rSSE.StatusCode != http.StatusOK || !strings.HasPrefix(rSSE.Header.Get("Content-Type"), "text/event-stream") {
+		sseCancel()
+		_ = rSSE.Body.Close()
+		t.Fatalf("GET /mcp SSE stream failed: status=%d ct=%q", rSSE.StatusCode, rSSE.Header.Get("Content-Type"))
+	}
+	sseCancel()
+	_ = rSSE.Body.Close()
+
+	// DELETE /mcp terminates session -> subsequent POST returns 404.
+	delReq, _ := http.NewRequest(http.MethodDelete, mcpURL, nil)
+	delReq.Header.Set("Authorization", "Bearer "+at)
+	delReq.Header.Set("Mcp-Session-Id", sid)
+	delReq.Header.Set("MCP-Protocol-Version", "2025-11-25")
+	rDel, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rDel.Body.Close()
+	if rDel.StatusCode != http.StatusNoContent && rDel.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /mcp status=%d, want 204 or 200", rDel.StatusCode)
+	}
+	afterDelSt, _, _ := postMCPJSONRPCWithHeaders(t, mcpURL, at, sid, "2025-11-25", "application/json; charset=utf-8", "application/json, text/event-stream", `{"jsonrpc":"2.0","id":4,"method":"tools/list"}`)
+	if afterDelSt != http.StatusNotFound {
+		t.Fatalf("POST /mcp after DELETE status=%d, want 404", afterDelSt)
+	}
+
+	// 7. Refresh token exchange and revocation.
+	rSt, rBody, _ := postTokenForm(t, env.srv.URL, url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {rt},
+		"client_id":     {reg.ClientID},
+		"client_secret": {reg.ClientSecret},
+		"resource":      {mcpURL},
+	}, "", "")
+	if rSt != http.StatusOK || rBody["access_token"] == nil {
+		t.Fatalf("refresh failed: status=%d body=%v", rSt, rBody)
+	}
+	at2 := rBody["access_token"].(string)
+	revReq, _ := http.NewRequest(http.MethodPost, env.srv.URL+"/oauth/revoke", strings.NewReader(url.Values{
+		"token":         {at2},
+		"client_id":     {reg.ClientID},
+		"client_secret": {reg.ClientSecret},
+	}.Encode()))
+	revReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	revResp, err := http.DefaultClient.Do(revReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = revResp.Body.Close()
+	if revResp.StatusCode != http.StatusOK {
+		t.Fatalf("revoke status=%d, want 200", revResp.StatusCode)
+	}
+	revokedSt, _, _ := postMCPJSONRPCWithHeaders(t, mcpURL, at2, "", "", "application/json; charset=utf-8", "application/json, text/event-stream", initBody)
+	if revokedSt != http.StatusUnauthorized {
+		t.Fatalf("revoked access token status=%d, want 401", revokedSt)
 	}
 }

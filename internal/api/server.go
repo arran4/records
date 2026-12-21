@@ -177,7 +177,7 @@ func (s *Server) authenticateRequest(r *http.Request) (*domain.Actor, *domain.Se
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			csrf := r.Header.Get("X-CSRF-Token")
 			if csrf == "" || csrf != sess.CSRFToken {
-				return nil, nil, domain.ForbiddenError("invalid or missing CSRF token")
+				return nil, nil, domain.NewError(domain.ErrForbidden, "csrf_invalid", "invalid or missing CSRF token", nil)
 			}
 		}
 		return actor, sess, nil
