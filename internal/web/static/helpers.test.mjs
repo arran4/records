@@ -8,6 +8,10 @@ import {
   inputToMinor,
   buildGroupTreeRows,
   buildPartyOptions,
+  buildGroupShorthandMembers,
+  buildSplitParticipants,
+  addSplitParticipants,
+  removeSplitParticipant,
   buildSplitMembers,
   upsertAllocationList,
   deriveReviewActions,
@@ -101,6 +105,45 @@ test('buildPartyOptions and buildSplitMembers reflect scope and viewer', () => {
     ['You (You)', 'Alex'],
   );
   assert.deepEqual(buildSplitMembers({ scope: { kind: 'uncategorized' } }, actor, ctx), []);
+
+  // Filing-independent helpers: group shorthand, proposed contacts, add/remove participants.
+  const privCase = {
+    scope: { kind: 'uncategorized' },
+    facts: {
+      lines: [{ id: 'ln-1', description: 'Dinner', allocations: [] }],
+      proposed_contacts: [{ temp_id: 'prop-1', display_name: 'Pat' }],
+    },
+  };
+  const privOpts = buildPartyOptions(privCase, actor, ctx);
+  assert.equal(privOpts.some((o) => o.key === 'contact:prop-1' && o.label === 'Pat (Proposed contact)'), true);
+
+  const expanded = buildGroupShorthandMembers('grp-1', actor, ctx);
+  assert.deepEqual(expanded.map((m) => m.key), ['member:acc-1', 'member:acc-2']);
+  assert.equal(privCase.scope.kind, 'uncategorized');
+
+  addSplitParticipants(privCase.facts, 'whole', [
+    ...expanded,
+    { kind: 'contact', id: 'ct-1', key: 'contact:ct-1' },
+    { kind: 'contact', id: 'prop-1', key: 'contact:prop-1' },
+  ]);
+  assert.equal(privCase.facts.split_enabled, true);
+  assert.equal(privCase.facts.allocations.length, 4);
+  // Adding the same participant again does not duplicate.
+  addSplitParticipants(privCase.facts, 'whole', [{ kind: 'contact', id: 'ct-1', key: 'contact:ct-1' }]);
+  assert.equal(privCase.facts.allocations.length, 4);
+
+  const active = buildSplitParticipants(privCase, actor, ctx);
+  assert.deepEqual(active.map((p) => p.label), ['You (You)', 'Alex', 'Sam (Contact)', 'Pat (Proposed contact)']);
+
+  removeSplitParticipant(privCase.facts, 'whole', 'member:acc-2');
+  assert.equal(privCase.facts.allocations.length, 3);
+  assert.equal(buildSplitParticipants(privCase, actor, ctx).some((p) => p.key === 'member:acc-2'), false);
+  // Per-line add/remove keeps existing line structure intact.
+  privCase.facts.allocations = [];
+  addSplitParticipants(privCase.facts, 'per_line', [{ kind: 'member', id: 'acc-1' }, { kind: 'contact', id: 'ct-1' }]);
+  assert.equal(privCase.facts.lines[0].allocations.length, 2);
+  removeSplitParticipant(privCase.facts, 'per_line', 'contact:ct-1');
+  assert.equal(privCase.facts.lines[0].allocations.length, 1);
 });
 
 test('upsertAllocationList adds and updates entries for whole and line scopes', () => {

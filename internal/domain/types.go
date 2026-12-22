@@ -341,6 +341,17 @@ type AttributeValue struct {
 	Confidence string `json:"confidence,omitempty"`
 }
 
+// ProposedContact describes a contact referenced in a record's funding, allocations,
+// or asset ownership that has not yet been created in the owner's contact list.
+// Contacts are created (or matched without mutation) only when a human approves.
+type ProposedContact struct {
+	TempID            string `json:"temp_id"`
+	DisplayName       string `json:"display_name"`
+	Email             string `json:"email,omitempty"`
+	Notes             string `json:"notes,omitempty"`
+	ResolvedContactID string `json:"resolved_contact_id,omitempty"`
+}
+
 type RecordFacts struct {
 	DocumentKind       DocumentKind  `json:"document_kind"`
 	VendorID           string        `json:"vendor_id,omitempty"`
@@ -361,12 +372,13 @@ type RecordFacts struct {
 	// Itemisation records extraction completeness: complete, partial,
 	// summary_only (document has no purchase lines) or unreadable. Empty means
 	// not yet attempted. It is never a substitute for lines when they are legible.
-	Itemisation    string                    `json:"itemisation,omitempty"`
-	Funding        []Contribution            `json:"funding,omitempty"`
-	SplitEnabled   bool                      `json:"split_enabled,omitempty"`
-	Allocations    []Allocation              `json:"allocations,omitempty"` // optional whole-expense allocations
-	AssetProposals []AssetProposal           `json:"asset_proposals,omitempty"`
-	Attributes     map[string]AttributeValue `json:"attributes,omitempty"`
+	Itemisation      string                    `json:"itemisation,omitempty"`
+	Funding          []Contribution            `json:"funding,omitempty"`
+	SplitEnabled     bool                      `json:"split_enabled,omitempty"`
+	Allocations      []Allocation              `json:"allocations,omitempty"` // optional whole-expense allocations
+	ProposedContacts []ProposedContact         `json:"proposed_contacts,omitempty"`
+	AssetProposals   []AssetProposal           `json:"asset_proposals,omitempty"`
+	Attributes       map[string]AttributeValue `json:"attributes,omitempty"`
 }
 
 type Discrepancy struct {

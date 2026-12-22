@@ -88,13 +88,18 @@ export function buildPartyOptions(c, authActor, ctx) {
   for (const ct of ctx?.contacts || []) {
     add('contact', ct.id, `${ct.display_name} (Contact)`);
   }
+  for (const pc of c?.facts?.proposed_contacts || []) {
+    if (!pc.resolved_contact_id && pc.temp_id && pc.display_name) {
+      add('contact', pc.temp_id, `${pc.display_name} (Proposed contact)`);
+    }
+  }
   add('unknown', '', 'Unknown');
   return out;
 }
 
-export function buildSplitMembers(c, authActor, ctx) {
-  if (!c || c.scope?.kind !== 'group') return [];
-  const g = (ctx?.groups || []).find((x) => x.id === c.scope.group_id);
+export function buildGroupShorthandMembers(groupId, authActor, ctx) {
+  if (!groupId) return [];
+  const g = (ctx?.groups || []).find((x) => x.id === groupId);
   if (!g) return [];
   return (g.members || []).map((m) => ({
     kind: m.party_kind,
@@ -102,6 +107,110 @@ export function buildSplitMembers(c, authActor, ctx) {
     label: m.account_id === authActor?.account_id ? `${m.display_name} (You)` : m.display_name,
     key: `${m.party_kind}:${m.party_id}`,
   }));
+}
+
+function resolveParticipantLabel(ref, authActor, ctx, proposedByTempId) {
+  if (ref.kind === 'member' && ref.id === authActor?.account_id) {
+    return `${authActor.display_name} (You)`;
+  }
+  if (ref.kind === 'contact') {
+    const pc = proposedByTempId.get(ref.id);
+    if (pc) return `${pc.display_name} (Proposed contact)`;
+    const ct = (ctx?.contacts || []).find((x) => x.id === ref.id);
+    if (ct) return `${ct.display_name} (Contact)`;
+  }
+  for (const g of ctx?.groups || []) {
+    if (ref.kind === 'group' && g.id === ref.id) return `${g.display_name} (Group)`;
+    const m = (g.members || []).find((x) => x.party_kind === ref.kind && x.party_id === ref.id);
+    if (m) return m.account_id === authActor?.account_id ? `${m.display_name} (You)` : m.display_name;
+  }
+  return ref.label || ref.id || 'Unknown';
+}
+
+export function buildSplitParticipants(c, authActor, ctx) {
+  const f = c?.facts;
+  if (!f) return [];
+  const proposedByTempId = new Map(
+    (f.proposed_contacts || [])
+      .filter((pc) => !pc.resolved_contact_id && pc.temp_id && pc.display_name)
+      .map((pc) => [pc.temp_id, pc]),
+  );
+  const out = [];
+  const seen = new Set();
+  const pushRef = (ref) => {
+    if (!ref?.kind || !ref?.id) return;
+    const key = `${ref.kind}:${ref.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({
+      kind: ref.kind,
+      id: ref.id,
+      label: resolveParticipantLabel(ref, authActor, ctx, proposedByTempId),
+      key,
+    });
+  };
+  for (const a of f.allocations || []) pushRef(a.participant);
+  for (const ln of f.lines || []) {
+    for (const a of ln.allocations || []) pushRef(a.participant);
+  }
+  return out;
+}
+
+export function addSplitParticipants(facts, allocScope, participants) {
+  if (!facts) return facts;
+  facts.split_enabled = true;
+  const list = Array.isArray(participants) ? participants : [];
+  if (allocScope === 'whole') {
+    facts.allocations = Array.isArray(facts.allocations) ? facts.allocations : [];
+    for (const p of list) {
+      const key = p.key || `${p.kind}:${p.id}`;
+      if (!facts.allocations.some((x) => `${x.participant?.kind}:${x.participant?.id}` === key)) {
+        facts.allocations.push({
+          participant: { kind: p.kind, id: p.id },
+          method: 'shares',
+          value: '1',
+        });
+      }
+    }
+  } else {
+    facts.lines = Array.isArray(facts.lines) ? facts.lines : [];
+    for (const ln of facts.lines) {
+      ln.allocations = Array.isArray(ln.allocations) ? ln.allocations : [];
+      for (const p of list) {
+        const key = p.key || `${p.kind}:${p.id}`;
+        if (!ln.allocations.some((x) => `${x.participant?.kind}:${x.participant?.id}` === key)) {
+          ln.allocations.push({
+            participant: { kind: p.kind, id: p.id },
+            line_id: ln.id,
+            method: 'shares',
+            value: '1',
+          });
+        }
+      }
+    }
+  }
+  return facts;
+}
+
+export function removeSplitParticipant(facts, allocScope, partyKey) {
+  if (!facts || !partyKey) return facts;
+  const keep = (x) => `${x.participant?.kind}:${x.participant?.id}` !== partyKey;
+  if (allocScope === 'whole') {
+    facts.allocations = (facts.allocations || []).filter(keep);
+  } else {
+    for (const ln of facts.lines || []) {
+      ln.allocations = (ln.allocations || []).filter(keep);
+    }
+  }
+  return facts;
+}
+
+export function buildSplitMembers(c, authActor, ctx) {
+  if (c?.scope?.kind === 'group') {
+    const members = buildGroupShorthandMembers(c.scope.group_id, authActor, ctx);
+    if (members.length) return members;
+  }
+  return buildSplitParticipants(c, authActor, ctx);
 }
 
 export function upsertAllocationList(allocs, partyKey, method, value, lineId = null) {

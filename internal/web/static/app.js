@@ -6,7 +6,10 @@ import {
   inputToMinor,
   buildGroupTreeRows,
   buildPartyOptions,
-  buildSplitMembers,
+  buildGroupShorthandMembers,
+  buildSplitParticipants,
+  addSplitParticipants,
+  removeSplitParticipant,
   upsertAllocationList,
   deriveReviewActions,
   buildAIQueueRequest,
@@ -31,6 +34,7 @@ const state = {
   page: 'inbox', // home | inbox | records | inventory | uncat | group | detail | upload | contacts | vendors | rules | connections | settings
   pendingDeepLink: parseDeepLink(window.location.search),
   attachMode: false,
+  showSplitPicker: false,
   scopeView: 'all', // all | uncategorized | group
   subTab: 'Inbox', // Inbox | Records | Inventory | Balances & payments | Rules & notes
   groupId: '',
@@ -210,11 +214,12 @@ async function openCase(id, opts = {}) {
     state.activeHistory = hist.items || [];
     state.activeRevisions = revs.items || [];
     state.attachMode = Boolean(opts.attachMode);
+    state.showSplitPicker = false;
     state.fileIndex = 0;
     state.draftComment = '';
     state.conflictNotice = '';
     state.draftFacts = structuredClone(c.facts);
-    if ((state.draftFacts.allocations || []).length > 0) {
+    if ((state.draftFacts.allocations || []).length > 0 || !(state.draftFacts.lines || []).length) {
       state.allocScope = 'whole';
     } else {
       state.allocScope = 'per_line';
@@ -262,10 +267,6 @@ async function preloadTextPreview() {
 
 function partyOptionsForCase(c) {
   return buildPartyOptions(c, state.auth?.actor, state.context);
-}
-
-function groupMembersForSplit(c) {
-  return buildSplitMembers(c, state.auth?.actor, state.context);
 }
 
 function renderAuthScreen() {
@@ -617,9 +618,11 @@ function renderDetail() {
 
   const atts = c.attachments || [];
   const curAtt = atts[state.fileIndex] || atts[0];
-  const partyOpts = partyOptionsForCase(c);
-  const splitMembers = groupMembersForSplit(c);
-  const canSplit = c.scope.kind === 'group' && splitMembers.length >= 2;
+  const partyOpts = partyOptionsForCase({ ...c, facts: f });
+  const splitParticipants = buildSplitParticipants({ ...c, facts: f }, state.auth?.actor, state.context);
+  const selectableParties = partyOpts.filter((p) => p.kind !== 'unknown' && p.id);
+  const groups = state.context.groups || [];
+  const unresolvedProposedContacts = (f.proposed_contacts || []).filter((pc) => !pc.resolved_contact_id && pc.display_name);
   const vendors = state.context.vendors || [];
   const cur = f.currency || 'AUD';
 
@@ -781,21 +784,45 @@ function renderDetail() {
         <div class="card">
           <div class="section row">
             <h2>Optional expense allocation</h2>
-            <label><input type="checkbox" id="splitToggle" ${f.split_enabled ? 'checked' : ''} ${!canSplit ? 'disabled' : ''}> Split expense</label>
+            <div class="row wrap" style="gap:6px">
+              ${f.split_enabled ? `<button id="clearSplitBtn">Remove split</button>` : ''}
+              <button id="addSplitBtn">+ Add split with…</button>
+            </div>
           </div>
           <div class="pad stack">
-            ${!canSplit ? `<p class="muted">Splitting is available when filed into a multi-member group.</p>` :
-              !f.split_enabled ? `<p class="muted">Not split. Filing retains the purchase and payment records without creating shared balances.</p>` : `
-              <div class="row wrap">
-                <label class="muted">Allocation granularity:
-                  <select id="allocScopeSelect" class="small-input">
-                    <option value="per_line" ${state.allocScope === 'per_line' ? 'selected' : ''}>Per line item</option>
-                    <option value="whole" ${state.allocScope === 'whole' ? 'selected' : ''}>Whole expense</option>
+            ${unresolvedProposedContacts.length ? `<div class="callout warn"><b>Proposed new contact(s):</b> ${unresolvedProposedContacts.map((pc) => esc(pc.display_name)).join(', ')} — will be created (or matched without modifying existing contacts) only when you approve.</div>` : ''}
+            ${!f.split_enabled && !state.showSplitPicker ? `<p class="muted">Not split. Splitting is independent of filing scope — you can split a private record with contacts, or add a group's members as shorthand without moving or disclosing this record.</p>` : `
+              <div class="stack" style="gap:8px;padding:8px;border:1px solid var(--line);border-radius:5px;background:var(--pane)">
+                <div class="row wrap" style="gap:6px;align-items:center">
+                  <select id="splitAddPartySelect" class="small-input" aria-label="Add individual participant">
+                    <option value="">Choose person or contact…</option>
+                    ${selectableParties.map((p) => `<option value="${esc(p.key)}">${esc(p.label)}</option>`).join('')}
                   </select>
-                </label>
-                <button id="initEqualSplitBtn">Equal shares</button>
+                  <button id="splitAddPartyBtn">+ Add person</button>
+                </div>
+                ${groups.length ? `
+                  <div class="row wrap" style="gap:6px;align-items:center">
+                    <select id="splitAddGroupSelect" class="small-input" aria-label="Add group members as shorthand">
+                      <option value="">Choose group shorthand…</option>
+                      ${groups.map((g) => `<option value="${esc(g.id)}">${esc(g.display_name)} (${(g.members || []).length} members)</option>`).join('')}
+                    </select>
+                    <button id="splitAddGroupBtn">+ Add group members</button>
+                  </div>
+                  <small class="muted">Shorthand only: adds group members as participants without moving or disclosing this record.</small>
+                ` : ''}
               </div>
-              ${renderAllocationEditor(f, lines, splitMembers, cur)}
+              ${f.split_enabled ? `
+                <div class="row wrap">
+                  <label class="muted">Allocation granularity:
+                    <select id="allocScopeSelect" class="small-input">
+                      <option value="per_line" ${state.allocScope === 'per_line' ? 'selected' : ''}>Per line item</option>
+                      <option value="whole" ${state.allocScope === 'whole' ? 'selected' : ''}>Whole expense</option>
+                    </select>
+                  </label>
+                  ${splitParticipants.length ? `<button id="initEqualSplitBtn">Equal shares</button>` : ''}
+                </div>
+                ${splitParticipants.length ? renderAllocationEditor(f, lines, splitParticipants, cur) : `<p class="muted">Add one or more people or a group shorthand above to configure shares.</p>`}
+              ` : ''}
             `}
           </div>
         </div>
@@ -863,7 +890,7 @@ function renderAllocationEditor(f, lines, members, cur) {
     return `
       <div class="table">
         <table>
-          <thead><tr><th>Participant</th><th>Method</th><th>Value (minor / % / weight)</th><th class="num">Resolved</th></tr></thead>
+          <thead><tr><th>Participant</th><th>Method</th><th>Value (minor / % / weight)</th><th class="num">Resolved</th><th></th></tr></thead>
           <tbody>
             ${members.map((m) => {
               const a = allocs.find((x) => `${x.participant?.kind}:${x.participant?.id}` === m.key) || { method: 'shares', value: '1', resolved_minor: null };
@@ -875,6 +902,7 @@ function renderAllocationEditor(f, lines, members, cur) {
                   </select></td>
                   <td><input class="small-input" style="width:100px" data-wa-val="${esc(m.key)}" value="${esc(a.value)}"></td>
                   <td class="num">${formatMinor(a.resolved_minor, cur)}</td>
+                  <td><button type="button" data-split-remove="${esc(m.key)}" title="Remove participant">×</button></td>
                 </tr>
               `;
             }).join('')}
@@ -895,7 +923,7 @@ function renderAllocationEditor(f, lines, members, cur) {
           <tr>
             <th>Item</th>
             <th class="num">Total</th>
-            ${members.map((m) => `<th>${esc(m.label)}</th>`).join('')}
+            ${members.map((m) => `<th>${esc(m.label)} <button type="button" data-split-remove="${esc(m.key)}" title="Remove participant">×</button></th>`).join('')}
           </tr>
         </thead>
         <tbody>
@@ -1489,6 +1517,11 @@ document.addEventListener('click', async (e) => {
       render();
       return;
     }
+    if (d.splitRemove) {
+      removeSplitParticipant(state.draftFacts, state.allocScope, d.splitRemove);
+      render();
+      return;
+    }
     if (d.addLoc) {
       const vid = d.addLoc;
       const name = document.querySelector(`[data-loc-name="${vid}"]`)?.value.trim();
@@ -1654,8 +1687,46 @@ document.addEventListener('click', async (e) => {
         state.draftFacts.funding.push({ payer: { kind: 'member', id: state.auth.actor.account_id }, amount_minor: 0, provenance: 'explicit' });
         render();
         break;
+      case 'addSplitBtn':
+        state.showSplitPicker = true;
+        render();
+        break;
+      case 'clearSplitBtn':
+        state.draftFacts.split_enabled = false;
+        state.draftFacts.allocations = [];
+        for (const ln of state.draftFacts.lines || []) ln.allocations = [];
+        state.showSplitPicker = false;
+        render();
+        break;
+      case 'splitAddPartyBtn': {
+        const key = $('#splitAddPartySelect')?.value;
+        if (!key) return toast('Select a person or contact to add');
+        const [kind, id] = key.split(':');
+        if (!kind || !id) return toast('Select a valid person or contact');
+        if (state.allocScope === 'per_line' && !(state.draftFacts.lines || []).length) {
+          state.allocScope = 'whole';
+        }
+        addSplitParticipants(state.draftFacts, state.allocScope, [{ kind, id, key }]);
+        state.showSplitPicker = true;
+        render();
+        break;
+      }
+      case 'splitAddGroupBtn': {
+        const gid = $('#splitAddGroupSelect')?.value;
+        if (!gid) return toast('Select a group to expand its members');
+        const members = buildGroupShorthandMembers(gid, state.auth?.actor, state.context);
+        if (!members.length) return toast('Selected group has no members');
+        if (state.allocScope === 'per_line' && !(state.draftFacts.lines || []).length) {
+          state.allocScope = 'whole';
+        }
+        addSplitParticipants(state.draftFacts, state.allocScope, members);
+        state.showSplitPicker = true;
+        render();
+        toast(`Added ${members.length} participant(s) without changing filing scope`);
+        break;
+      }
       case 'initEqualSplitBtn': {
-        const members = groupMembersForSplit(state.activeCase);
+        const members = buildSplitParticipants({ ...state.activeCase, facts: state.draftFacts }, state.auth?.actor, state.context);
         if (state.allocScope === 'whole') {
           state.draftFacts.allocations = members.map((m) => ({ participant: { kind: m.kind, id: m.id }, method: 'shares', value: '1' }));
         } else {
@@ -2056,17 +2127,17 @@ document.addEventListener('change', async (e) => {
       toast('Moved case scope');
       return;
     }
-    if (t.id === 'splitToggle') {
-      state.draftFacts.split_enabled = t.checked;
-      render();
-      return;
-    }
     if (t.id === 'allocScopeSelect') {
+      const existingParticipants = buildSplitParticipants({ ...state.activeCase, facts: state.draftFacts }, state.auth?.actor, state.context);
       state.allocScope = t.value;
       if (t.value === 'whole') {
         for (const ln of state.draftFacts.lines || []) ln.allocations = [];
+        if (existingParticipants.length) addSplitParticipants(state.draftFacts, 'whole', existingParticipants);
       } else {
         state.draftFacts.allocations = [];
+        if (existingParticipants.length && (state.draftFacts.lines || []).length) {
+          addSplitParticipants(state.draftFacts, 'per_line', existingParticipants);
+        }
       }
       render();
       return;

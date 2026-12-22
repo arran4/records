@@ -20,7 +20,7 @@ A connected agent can propose record details; a human reviews the result and dec
 
 ## Optional sharing and inventory
 
-A group can represent a household or a business. Choose allocation only when an expense needs to be shared. Merchant payments, allocations, and later repayments are separate facts. Inventory ownership is independent of payment shares; mark a purchase line as an asset when you want to retain its warranty and evidence.
+A group can represent a household or a business. Choose allocation only when an expense needs to be shared. Expense splitting is independent of filing scope: a private record can be split directly with individual contacts, or you can pick an existing group as shorthand to add its members as participants without moving or disclosing the record to that group. Proposed new contacts referenced in a split are created (or matched without mutating existing contacts) only when a human approves the record. Changing a group's membership later does not modify stored allocations on existing records. Merchant payments, allocations, and later repayments are separate facts. Inventory ownership is independent of payment shares; mark a purchase line as an asset when you want to retain its warranty and evidence.
 
 See [the detailed purchasing, review, allocation and inventory workflow](setup.md#purchasing-review-allocation--inventory-workflow) for concrete controls and expected states. See [agent connections](connections.md) if you want help with processing the queue.
 

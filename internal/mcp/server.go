@@ -32,7 +32,7 @@ const skillResourceURI = "records://skill/SKILL.md"
 const serverInstructions = `Records stores receipt/invoice evidence and proposed facts for human review. You can never approve; every proposal stays pending_review. Never invent merchants, dates, prices, tax or payment details; put doubts in questions.
 
 Workflow A - user gives you receipt photos/documents and asks to add them:
-1. records_get_context (once) to reuse merchant ids/branches, groups and rules. Do not set a group or split unless the user, a note or a rule says so; group membership alone is not split intent.
+1. records_get_context (once) to reuse merchant ids/branches, groups and rules. Do not set a group or split unless the user, a note or a rule says so; group membership alone is not split intent. Splitting is independent of filing scope: a private record can be split with individual contacts (or proposed_contacts created only on human approval), and group-filed records remain unsplit unless explicitly requested.
 2. For each distinct receipt call records_capture_case once with files (original bytes: use path on a local server, else content_base64; never re-type or alter them) AND facts read from the image: document_kind, vendor, record_date, currency, total_minor, tax/discount, and ALL legible purchased lines (description, quantity, unit_price_minor, line_total_minor) in integer minor units, with itemisation=complete|partial|summary_only|unreadable. Line totals cannot be negative: record discounts in discount_minor (receipt or line). Use a fresh idempotency_key per receipt and reuse it to retry. Several images of one receipt go in one call; separate receipts need separate calls (facts are not copied across cases).
 3. Check each result: cases[].attachments[].sha256, approval_state=pending_review and validation.discrepancies; fix gaps with records_submit_proposal using the case's revision_id.
 If you cannot read the image bytes or cannot send them, do NOT claim the original was stored: pass expect_evidence=true on records_capture_case (no fabricated bytes) and give the user the returned attach_url to upload the original directly to that case (do not create a duplicate case). You can also attach exact original bytes to an existing case with records_upload_attachment.
@@ -525,7 +525,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_capture_case",
-		Description: "Store original receipt/document files as evidence and, in the same call, record extracted facts (merchant, date, totals, all legible purchased lines) as a pending_review proposal. One call per distinct receipt; several images of one receipt go together. Attach files with content_base64, or with an absolute path when the server is local (stdio) so photo bytes are never re-typed. Without facts the case is only queued for processing. Facts are never copied across cases, so facts with separate_cases and several files is rejected. Pass idempotency_key to make retries safe.",
+		Description: "Store original receipt/document files as evidence and, in the same call, record extracted facts (merchant, date, totals, all legible purchased lines) as a pending_review proposal. Splitting is independent of filing scope: never set split_enabled=true without explicit split intent; private records can be split with contacts or facts.proposed_contacts (created only on human approval). One call per distinct receipt; several images of one receipt go together. Attach files with content_base64, or with an absolute path when the server is local (stdio) so photo bytes are never re-typed. Without facts the case is only queued for processing. Facts are never copied across cases, so facts with separate_cases and several files is rejected. Pass idempotency_key to make retries safe.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in CaptureCaseInput) (*mcp.CallToolResult, *CaptureCaseOutput, error) {
 		actor, err := requireActor(ctx)
 		if err != nil {
@@ -922,7 +922,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_submit_proposal",
-		Description: "Submit extracted or corrected facts (including all legible lines and itemisation completeness) as a pending_review proposal against the case's current revision_id. A lease is only needed for claimed queue tasks. It never approves; humans approve separately.",
+		Description: "Submit extracted or corrected facts (including all legible lines and itemisation completeness) as a pending_review proposal against the case's current revision_id. Splitting is independent of filing scope: leave split_enabled=false unless explicitly requested, and use facts.proposed_contacts for new contacts (created only on human approval). A lease is only needed for claimed queue tasks. It never approves; humans approve separately.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SubmitProposalInput) (*mcp.CallToolResult, *domain.Case, error) {
 		actor, err := requireActor(ctx)
 		if err != nil {
