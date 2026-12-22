@@ -159,7 +159,7 @@ func TestAttachmentPreflightCleanupAndErrorClassification(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("valid attach failed: %v", err)
 	}
-	// CaptureCases with invalid facts (blocking validation error: split_enabled on uncategorized) fails in preflight writing ZERO new blobs.
+	// CaptureCases with invalid facts (blocking validation error: invalid currency) fails in preflight writing ZERO new blobs.
 	uniqueBytes := []byte("unique-must-not-be-written")
 	_, err = svc.CaptureCases(ctx, owner, records.CaptureCaseInput{
 		Scope: domain.Scope{Kind: domain.ScopeUncategorized},
@@ -167,7 +167,7 @@ func TestAttachmentPreflightCleanupAndErrorClassification(t *testing.T) {
 			{Filename: "shared.txt", Reader: bytes.NewReader(sharedBytes)},
 			{Filename: "orphan.txt", Reader: bytes.NewReader(uniqueBytes)},
 		},
-		Facts: &domain.RecordFacts{Currency: "AUD", SplitEnabled: true},
+		Facts: &domain.RecordFacts{Currency: "INVALID"},
 	})
 	if !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("expected ErrValidation on invalid facts preflight, got %v", err)

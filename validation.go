@@ -103,6 +103,27 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 		report.LineSumMinor = &ls
 	}
 
+	// Validate proposed contacts (created/matched only on human approval).
+	seenProposedTempIDs := make(map[string]bool, len(facts.ProposedContacts))
+	for i := range facts.ProposedContacts {
+		pc := &facts.ProposedContacts[i]
+		pc.TempID = strings.TrimSpace(pc.TempID)
+		pc.DisplayName = strings.TrimSpace(pc.DisplayName)
+		pc.Email = strings.TrimSpace(strings.ToLower(pc.Email))
+		pc.Notes = strings.TrimSpace(pc.Notes)
+		if pc.TempID == "" {
+			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("proposed contact %d is missing temp_id", i+1))
+			continue
+		}
+		if seenProposedTempIDs[pc.TempID] {
+			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("duplicate proposed contact temp_id %q", pc.TempID))
+		}
+		seenProposedTempIDs[pc.TempID] = true
+		if pc.DisplayName == "" {
+			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("proposed contact %q is missing display_name", pc.TempID))
+		}
+	}
+
 	// Funding contributions.
 	for i := range facts.Funding {
 		c := &facts.Funding[i]
@@ -299,11 +320,8 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 		}
 	}
 
-	// Strict split-expense validation.
+	// Strict split-expense validation (independent of filing scope).
 	if facts.SplitEnabled {
-		if scope.Kind != domain.ScopeGroup || scope.GroupID == "" {
-			report.BlockingErrors = append(report.BlockingErrors, "split_enabled requires filing the case into a group")
-		}
 		if facts.PaymentStatus == domain.PaymentUnpaid || facts.PaymentStatus == domain.PaymentUnknown {
 			report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
 				Code:     "split_unpaid_or_unknown",

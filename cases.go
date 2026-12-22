@@ -1049,20 +1049,35 @@ func (s *Records) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain
 	_ = json.Unmarshal([]byte(revRow.QuestionsJson), &c.Questions)
 	_ = json.Unmarshal([]byte(revRow.ValidationJson), &c.Validation)
 
-	// Hydrate party labels for UI/API clarity.
+	// Hydrate party labels for UI/API clarity, flagging unresolved proposed contacts.
+	proposedLabels := make(map[string]string, len(c.Facts.ProposedContacts))
+	for _, pc := range c.Facts.ProposedContacts {
+		if pc.ResolvedContactID == "" && pc.TempID != "" && pc.DisplayName != "" {
+			proposedLabels[pc.TempID] = fmt.Sprintf("%s (proposed contact)", pc.DisplayName)
+		}
+	}
+	resolveRef := func(ref domain.PartyRef) domain.PartyRef {
+		if ref.Kind == domain.PartyContact {
+			if lbl, ok := proposedLabels[ref.ID]; ok {
+				ref.Label = lbl
+				return ref
+			}
+		}
+		return s.resolvePartyLabel(ctx, q, ref)
+	}
 	for i := range c.Facts.Funding {
-		c.Facts.Funding[i].Payer = s.resolvePartyLabel(ctx, q, c.Facts.Funding[i].Payer)
+		c.Facts.Funding[i].Payer = resolveRef(c.Facts.Funding[i].Payer)
 	}
 	for i := range c.Facts.Allocations {
-		c.Facts.Allocations[i].Participant = s.resolvePartyLabel(ctx, q, c.Facts.Allocations[i].Participant)
+		c.Facts.Allocations[i].Participant = resolveRef(c.Facts.Allocations[i].Participant)
 	}
 	for i := range c.Facts.Lines {
 		for j := range c.Facts.Lines[i].Allocations {
-			c.Facts.Lines[i].Allocations[j].Participant = s.resolvePartyLabel(ctx, q, c.Facts.Lines[i].Allocations[j].Participant)
+			c.Facts.Lines[i].Allocations[j].Participant = resolveRef(c.Facts.Lines[i].Allocations[j].Participant)
 		}
 	}
 	for i := range c.Facts.AssetProposals {
-		c.Facts.AssetProposals[i].Owner = s.resolvePartyLabel(ctx, q, c.Facts.AssetProposals[i].Owner)
+		c.Facts.AssetProposals[i].Owner = resolveRef(c.Facts.AssetProposals[i].Owner)
 	}
 
 	// Load attachments.
