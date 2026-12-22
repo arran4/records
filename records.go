@@ -128,6 +128,25 @@ func (s *Records) Blobs() *storage.Store {
 	return s.blobs
 }
 
+// MaxUploadBytes returns the configured maximum upload size in bytes.
+func (s *Records) MaxUploadBytes() int64 {
+	if s.blobs == nil {
+		return 0
+	}
+	return s.blobs.MaxBytes()
+}
+
+// AuthorizeCapture verifies that actor holds cases:capture and may write to scope.
+func (s *Records) AuthorizeCapture(ctx context.Context, actor *domain.Actor, scope domain.Scope) error {
+	if err := requireScope(actor, domain.ScopeCasesCapture); err != nil {
+		return err
+	}
+	if scope.Kind == "" {
+		scope.Kind = domain.ScopeUncategorized
+	}
+	return requireScopeAccess(ctx, s.q, actor, scope)
+}
+
 func (s *Records) now() time.Time {
 	if s.cfg.Now != nil {
 		return s.cfg.Now().UTC()

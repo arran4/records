@@ -6,8 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"github.com/arran4/records/internal/api"
-	mcpserver "github.com/arran4/records/internal/mcp"
 	"io"
 	"net/http"
 	"os"
@@ -16,7 +14,11 @@ import (
 	"testing"
 
 	"github.com/arran4/records"
+	"github.com/arran4/records/internal/api"
+	"github.com/arran4/records/internal/db"
 	"github.com/arran4/records/internal/domain"
+	mcpserver "github.com/arran4/records/internal/mcp"
+	"github.com/arran4/records/internal/storage"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -421,6 +423,227 @@ func TestReceiptCaptureFromLocalPath(t *testing.T) {
 	_ = f.Close()
 	if string(got) != string(raw) {
 		t.Fatal("path capture altered original bytes")
+	}
+
+	// Conflicting content sources are rejected on both capture and upload.
+	for _, tc := range []struct {
+		name string
+		file map[string]any
+	}{
+		{"path_and_text", map[string]any{"path": path, "text": "inline"}},
+		{"base64_and_text", map[string]any{"filename": "x.txt", "content_base64": "aGVsbG8=", "text": "hello"}},
+		{"path_and_base64", map[string]any{"path": path, "content_base64": "aGVsbG8="}},
+	} {
+		t.Run("conflict_"+tc.name, func(t *testing.T) {
+			if msg := callExpectError(t, session, "records_capture_case", map[string]any{"files": []any{tc.file}}); !strings.Contains(msg, "only one") {
+				t.Fatalf("capture %s: %s", tc.name, msg)
+			}
+			up := map[string]any{"case_id": c.ID}
+			for k, v := range tc.file {
+				up[k] = v
+			}
+			if msg := callExpectError(t, session, "records_upload_attachment", up); !strings.Contains(msg, "only one") {
+				t.Fatalf("upload %s: %s", tc.name, msg)
+			}
+		})
+	}
+
+	// Missing local file must fail even with idempotency_key (never hashes empty bytes).
+	missingPath := filepath.Join(t.TempDir(), "does-not-exist.png")
+	if msg := callExpectError(t, session, "records_capture_case", map[string]any{
+		"idempotency_key": "missing-file-key",
+		"files":           []any{map[string]any{"path": missingPath}},
+	}); !strings.Contains(msg, "cannot open path") {
+		t.Fatalf("missing path with idempotency key: %s", msg)
+	}
+
+	// Changing bytes at the same path while reusing idempotency_key must conflict.
+	mutPath := filepath.Join(t.TempDir(), "receipt.txt")
+	if err := os.WriteFile(mutPath, []byte("receipt v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mutArgs := map[string]any{
+		"idempotency_key": "mut-path-1",
+		"files":           []any{map[string]any{"path": mutPath, "mime_type": "text/plain"}},
+	}
+	callToolJSON(t, session, "records_capture_case", mutArgs)
+	if err := os.WriteFile(mutPath, []byte("receipt v2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if msg := callExpectError(t, session, "records_capture_case", mutArgs); !strings.Contains(msg, "Idempotency-Key") {
+		t.Fatalf("modified path content with reused key did not conflict: %s", msg)
+	}
+
+	// Enforce configured MaxUploadBytes on local path capture before reading/storing.
+	t.Run("enforces_max_upload_bytes", func(t *testing.T) {
+		tmp := t.TempDir()
+		smallDB, err := db.Open(ctx, filepath.Join(tmp, "small.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = smallDB.Close() })
+		smallBlobs, err := storage.New(filepath.Join(tmp, "blobs"), 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		smallSvc, err := records.New(ctx, smallDB, smallBlobs, records.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		acc, err := smallSvc.Bootstrap(ctx, records.BootstrapInput{
+			Email: "small@example.test", DisplayName: "Small", Password: "password123",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		smallHuman := &domain.Actor{
+			Kind: domain.ActorHuman, AccountID: acc.ID, DisplayName: acc.DisplayName,
+			Email: acc.Email, SelfContactID: acc.SelfContactID, AllowUncategorized: true, IsAdmin: true,
+		}
+		rawTok, _, err := smallSvc.CreateAgentToken(ctx, smallHuman, records.CreateAgentTokenInput{Name: "local-small"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		smallActor, err := smallSvc.AuthenticateBearerToken(ctx, rawTok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scT, ssT := mcp.NewInMemoryTransports()
+		ssCtx, ssCancel := context.WithCancel(api.WithActor(ctx, smallActor))
+		defer ssCancel()
+		go func() { _ = mcpserver.NewLocalServer(smallSvc).Run(ssCtx, ssT) }()
+		ss, err := mcp.NewClient(&mcp.Implementation{Name: "local-small", Version: "1"}, nil).Connect(ctx, scT, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ss.Close()
+
+		bigPath := filepath.Join(tmp, "big.bin")
+		if err := os.WriteFile(bigPath, bytes.Repeat([]byte("A"), 2048), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if msg := callExpectError(t, ss, "records_capture_case", map[string]any{
+			"idempotency_key": "too-big-1",
+			"files":           []any{map[string]any{"path": bigPath}},
+		}); !strings.Contains(msg, "maximum upload size") {
+			t.Fatalf("oversized local file: %s", msg)
+		}
+		if list, _ := smallSvc.ListCases(ctx, smallHuman, records.ListCasesFilter{View: "all"}); len(list.Items) != 0 {
+			t.Fatalf("oversized local capture created %d cases", len(list.Items))
+		}
+	})
+}
+
+func TestCaptureIdempotencyPermissions(t *testing.T) {
+	svc, human, _, ts := setupMCPFixture(t)
+	ctx := t.Context()
+
+	groups, err := svc.ListGroups(ctx, human)
+	if err != nil || len(groups) == 0 {
+		t.Fatal(err)
+	}
+	groupA := groups[0].ID
+	gBName := "Other Group"
+	groupBObj, err := svc.CreateGroup(ctx, human, records.CreateGroupInput{Name: &gBName, DefaultCurrency: "AUD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupB := groupBObj.ID
+
+	b64, sum, _ := receiptImage(t, "grocer.png")
+
+	// 1. Capture-only token (upload_receipts, no cases:read) can capture and replay its own request,
+	//    gets conflict on reused key with different payload, and still cannot read cases.
+	captureOnlyTok, _, err := svc.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{
+		Name: "capture-only", PermissionStories: []string{"upload_receipts"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capClient := connectMCP(t, ts.URL, captureOnlyTok)
+	capArgs := map[string]any{
+		"idempotency_key": "cap-only-1",
+		"capture_note":    "Capture-only upload",
+		"files":           []any{map[string]any{"filename": "grocer.png", "mime_type": "image/png", "content_base64": b64}},
+		"facts":           grocerFacts(),
+	}
+	first := callToolJSON(t, capClient, "records_capture_case", capArgs)
+	replay := callToolJSON(t, capClient, "records_capture_case", capArgs)
+	c1 := first["cases"].([]any)[0].(map[string]any)
+	c2 := replay["cases"].([]any)[0].(map[string]any)
+	if replay["replayed"] != true || c1["id"] != c2["id"] {
+		t.Fatalf("capture-only replay failed: first=%v replay=%v", c1["id"], replay)
+	}
+	att := c2["attachments"].([]any)[0].(map[string]any)
+	if att["sha256"] != sum {
+		t.Fatalf("replayed attachment sha256=%v, want %s", att["sha256"], sum)
+	}
+	if msg := callExpectError(t, capClient, "records_capture_case", map[string]any{
+		"idempotency_key": "cap-only-1",
+		"capture_note":    "Different payload",
+	}); !strings.Contains(msg, "Idempotency-Key") {
+		t.Fatalf("capture-only key conflict: %s", msg)
+	}
+	if msg := callExpectError(t, capClient, "records_get_case", map[string]any{"case_id": c1["id"]}); msg == "" {
+		t.Fatal("capture-only token must not read case via records_get_case")
+	}
+	if msg := callExpectError(t, capClient, "records_search_cases", map[string]any{}); msg == "" {
+		t.Fatal("capture-only token must not search cases via records_search_cases")
+	}
+
+	// 2. Read-only token (find_records, no cases:capture) cannot capture or replay even with same key+payload.
+	readOnlyTok, _, err := svc.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{
+		Name: "read-only", PermissionStories: []string{"find_records"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roClient := connectMCP(t, ts.URL, readOnlyTok)
+	if msg := callExpectError(t, roClient, "records_capture_case", capArgs); !strings.Contains(strings.ToLower(msg), "cases:capture") && !strings.Contains(strings.ToLower(msg), "forbidden") {
+		t.Fatalf("read-only token unexpectedly allowed capture/replay: %s", msg)
+	}
+
+	// 3. Restricted group token can capture/replay inside groupA, but cannot capture or replay
+	//    uncategorized or groupB even when reusing an existing idempotency key from the same account.
+	groupBArgs := map[string]any{
+		"scope_kind":      "group",
+		"group_id":        groupB,
+		"idempotency_key": "group-b-1",
+		"capture_note":    "Group B capture",
+		"facts":           grocerFacts(),
+	}
+	callToolJSON(t, capClient, "records_capture_case", groupBArgs)
+
+	denyPrivate := false
+	restrictedTok, _, err := svc.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{
+		Name:               "groupA-only",
+		PermissionStories:  []string{"upload_receipts"},
+		GroupAccessMode:    "selected",
+		AllowedGroupIDs:    []string{groupA},
+		AllowUncategorized: &denyPrivate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rClient := connectMCP(t, ts.URL, restrictedTok)
+	gAArgs := map[string]any{
+		"scope_kind":      "group",
+		"group_id":        groupA,
+		"idempotency_key": "group-a-1",
+		"capture_note":    "Group A capture",
+		"facts":           grocerFacts(),
+	}
+	gAFirst := callToolJSON(t, rClient, "records_capture_case", gAArgs)
+	gAReplay := callToolJSON(t, rClient, "records_capture_case", gAArgs)
+	if gAReplay["replayed"] != true || gAFirst["cases"].([]any)[0].(map[string]any)["id"] != gAReplay["cases"].([]any)[0].(map[string]any)["id"] {
+		t.Fatalf("restricted groupA replay failed: %v / %v", gAFirst, gAReplay)
+	}
+	// Attempting to replay the account's existing uncategorized or groupB keys must be denied.
+	if msg := callExpectError(t, rClient, "records_capture_case", capArgs); msg == "" {
+		t.Fatal("restricted token replayed uncategorized capture")
+	}
+	if msg := callExpectError(t, rClient, "records_capture_case", groupBArgs); msg == "" {
+		t.Fatal("restricted token replayed groupB capture")
 	}
 }
 

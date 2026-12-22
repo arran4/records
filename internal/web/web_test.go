@@ -12,7 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/api"
+	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/scenario"
 	"github.com/arran4/records/internal/web"
 )
@@ -214,5 +216,142 @@ func TestJavaScriptHelpers(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("node --test failed: %v\n%s", err, out)
+	}
+}
+
+func TestReviewInterfaceRendersItemisationWarnings(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node executable not available; skipping review UI warning verification")
+	}
+	ctx := context.Background()
+	ar, err := scenario.LoadDefaultDogfood()
+	if err != nil {
+		t.Fatalf("LoadDefaultDogfood: %v", err)
+	}
+	loaded, err := scenario.Apply(ctx, ar)
+	if err != nil {
+		t.Fatalf("Apply dogfood: %v", err)
+	}
+	defer loaded.Cleanup()
+
+	_, _, acc, err := loaded.Service.Login(ctx, "you@dogfood.local", "dogfood-pass-123")
+	if err != nil {
+		t.Fatalf("service login: %v", err)
+	}
+	human := &domain.Actor{
+		Kind:               domain.ActorHuman,
+		AccountID:          acc.ID,
+		DisplayName:        acc.DisplayName,
+		Email:              acc.Email,
+		SelfContactID:      acc.SelfContactID,
+		AllowUncategorized: true,
+		IsAdmin:            acc.IsAdmin,
+	}
+	totalMissing := int64(4200)
+	missingCreated, err := loaded.Service.CaptureCases(ctx, human, records.CaptureCaseInput{
+		Scope:       domain.Scope{Kind: domain.ScopeUncategorized},
+		CaptureNote: "Receipt without lines",
+		Facts: &domain.RecordFacts{
+			DocumentKind: domain.KindReceipt,
+			VendorName:   "Example Corner Shop",
+			RecordDate:   "2026-03-20",
+			Currency:     "AUD",
+			TotalMinor:   &totalMissing,
+		},
+	})
+	if err != nil {
+		t.Fatalf("capture missing_line_items case: %v", err)
+	}
+	lineTotal := int64(2000)
+	partialCreated, err := loaded.Service.CaptureCases(ctx, human, records.CaptureCaseInput{
+		Scope:       domain.Scope{Kind: domain.ScopeUncategorized},
+		CaptureNote: "Partially legible receipt",
+		Facts: &domain.RecordFacts{
+			DocumentKind: domain.KindReceipt,
+			VendorName:   "Example Bakery",
+			RecordDate:   "2026-03-21",
+			Currency:     "AUD",
+			TotalMinor:   &totalMissing,
+			Itemisation:  "partial",
+			Lines:        []domain.LineItem{{Description: "Sourdough", LineTotalMinor: &lineTotal}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("capture partial_itemisation case: %v", err)
+	}
+
+	srv := httptest.NewServer(api.NewServer(loaded.Service, api.ServerConfig{
+		MaxUploadBytes: 50 << 20,
+		WebHandler:     web.NewHandler(),
+	}))
+	defer srv.Close()
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Jar: jar}
+	loginResp, err := client.Post(
+		srv.URL+"/api/v1/auth/login",
+		"application/json",
+		strings.NewReader(`{"email":"you@dogfood.local","password":"dogfood-pass-123"}`),
+	)
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	_ = loginResp.Body.Close()
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, want 200", loginResp.StatusCode)
+	}
+
+	renderFromAPI := func(caseID string) string {
+		t.Helper()
+		resp, err := client.Get(srv.URL + "/api/v1/cases/" + caseID)
+		if err != nil {
+			t.Fatalf("GET case: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET case status = %d, want 200", resp.StatusCode)
+		}
+		var body bytes.Buffer
+		if _, err := body.ReadFrom(resp.Body); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("node", "--input-type=module", "-e", `
+import fs from 'node:fs';
+import { renderValidationCard } from './static/helpers.js';
+const c = JSON.parse(fs.readFileSync(0, 'utf8'));
+process.stdout.write(renderValidationCard(c));
+`)
+		cmd.Stdin = bytes.NewReader(body.Bytes())
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("renderValidationCard via node failed: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+
+	missingHTML := renderFromAPI(missingCreated[0].ID)
+	if strings.Contains(missingHTML, "Validation clean") {
+		t.Fatalf("missing_line_items rendered as Validation clean: %s", missingHTML)
+	}
+	for _, want := range []string{"Advisory completeness warnings (does not block approval):", "missing_line_items"} {
+		if !strings.Contains(missingHTML, want) {
+			t.Errorf("missing_line_items HTML missing %q: %s", want, missingHTML)
+		}
+	}
+	if strings.Contains(missingHTML, "callout danger") || strings.Contains(missingHTML, "callout warn") {
+		t.Errorf("missing_line_items warning must not render as blocking error or discrepancy: %s", missingHTML)
+	}
+
+	partialHTML := renderFromAPI(partialCreated[0].ID)
+	if strings.Contains(partialHTML, "Validation clean") {
+		t.Fatalf("partial_itemisation rendered as Validation clean: %s", partialHTML)
+	}
+	for _, want := range []string{"Advisory completeness warnings (does not block approval):", "partial_itemisation", "Discrepancies:", "line_total_mismatch"} {
+		if !strings.Contains(partialHTML, want) {
+			t.Errorf("partial_itemisation HTML missing %q: %s", want, partialHTML)
+		}
 	}
 }

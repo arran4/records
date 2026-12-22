@@ -18,6 +18,7 @@ import {
   isCSRFError,
   classifySessionTransition,
   shouldReloadOnSessionTransition,
+  renderValidationCard,
 } from './helpers.js';
 
 const $ = (s) => document.querySelector(s);
@@ -897,23 +898,6 @@ function renderAllocationEditor(f, lines, members, cur) {
           `).join('')}
         </tbody>
       </table>
-    </div>
-  `;
-}
-
-function renderValidationCard(c) {
-  const v = c.validation || {};
-  const errs = v.blocking_errors || [];
-  const discs = v.discrepancies || [];
-  if (!errs.length && !discs.length && !c.financial_unresolved) {
-    return `<div class="callout"><b>Validation clean.</b> Save draft to recompute after edits.</div>`;
-  }
-  return `
-    <div class="card pad stack">
-      <h3>Validation & discrepancies</h3>
-      ${c.financial_unresolved ? `<div class="callout danger">This approved split record has unresolved financial discrepancies and is excluded from authoritative group balances until corrected.</div>` : ''}
-      ${errs.length ? `<div class="callout danger"><b>Blocking errors:</b><ul>${errs.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
-      ${discs.length ? `<div class="callout warn"><b>Discrepancies:</b><ul style="margin:6px 0 0 18px">${discs.map((d) => `<li><b>${esc(d.code)}:</b> ${esc(d.message)} ${d.expected ? `(expected ${esc(d.expected)}, observed ${esc(d.observed)})` : ''}</li>`).join('')}</ul></div>` : ''}
     </div>
   `;
 }

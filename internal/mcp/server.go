@@ -277,24 +277,61 @@ func decodeFilePayload(b64, txt string) ([]byte, error) {
 	return []byte(txt), nil
 }
 
-// openLocalFile opens an absolute path for streaming into storage. Only the
-// local stdio server enables it; hosted servers must never read server paths.
-func openLocalFile(enabled bool, path string) (*os.File, error) {
+func validateFileSource(b64, txt, path string) error {
+	count := 0
+	if b64 != "" {
+		count++
+	}
+	if txt != "" {
+		count++
+	}
+	if path != "" {
+		count++
+	}
+	if count > 1 {
+		return domain.ValidationError("conflicting_file_source", "provide only one of content_base64, text, or path", nil)
+	}
+	return nil
+}
+
+// openLocalRegularFile opens an absolute regular file without blocking on FIFOs
+// and enforces maxBytes before reading. Only the local stdio server enables it;
+// hosted servers must never read server paths.
+func openLocalRegularFile(enabled bool, path string, maxBytes int64) (*os.File, error) {
 	if !enabled {
 		return nil, domain.ValidationError("path_unsupported", "path is only available on the local stdio MCP server; send content_base64, or ask the user to upload the file in the Records web inbox", nil)
 	}
 	if !filepath.IsAbs(path) {
 		return nil, domain.ValidationError("invalid_path", "path must be absolute", nil)
 	}
-	f, err := os.Open(path)
+	f, err := openReadOnlyNoBlock(path)
 	if err != nil {
 		return nil, domain.ValidationError("invalid_path", "cannot open path: "+err.Error(), nil)
 	}
-	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
 		_ = f.Close()
 		return nil, domain.ValidationError("invalid_path", "path must be a regular file", nil)
 	}
+	if maxBytes > 0 && st.Size() > maxBytes {
+		_ = f.Close()
+		return nil, domain.ValidationError("file_too_large", fmt.Sprintf("file exceeds maximum upload size of %d bytes", maxBytes), nil)
+	}
 	return f, nil
+}
+
+func readBoundedFile(r io.Reader, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		return io.ReadAll(r)
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, domain.ValidationError("invalid_path", "cannot read file: "+err.Error(), nil)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, domain.ValidationError("file_too_large", fmt.Sprintf("file exceeds maximum upload size of %d bytes", maxBytes), nil)
+	}
+	return data, nil
 }
 
 func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
@@ -338,60 +375,63 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 		if err != nil {
 			return nil, nil, formatErr(err)
 		}
-		if in.Facts != nil && in.SeparateCases && len(in.Files) > 1 {
-			return nil, nil, domain.ValidationError("facts_need_one_case", "facts describe a single receipt: capture each receipt with its own call instead of separate_cases", nil)
-		}
-		hashIn := in
-		hashIn.Files = make([]CaptureFilePayload, len(in.Files))
-		for i, f := range in.Files {
-			h := sha256.New()
-			io.WriteString(h, f.ContentBase64+"\x00"+f.Text)
-			if f.Path != "" {
-				if lf, lErr := openLocalFile(localFiles, f.Path); lErr == nil {
-					_, _ = io.Copy(h, lf)
-					_ = lf.Close()
-				}
-			}
-			hashIn.Files[i] = CaptureFilePayload{Filename: f.Filename, MimeType: f.MimeType, Role: f.Role, Text: hex.EncodeToString(h.Sum(nil)), Path: filepath.Base(f.Path)}
-		}
-		reqHash := records.HashIdempotencyPayload(hashIn)
-		const idemOp = "mcp.captureCase"
-		hit, _, prior, err := svc.CheckIdempotency(ctx, actor.AccountID, idemOp, in.IdempotencyKey, reqHash)
-		if err != nil {
-			return nil, nil, formatErr(err)
-		}
-		if hit {
-			var ids []string
-			if err := json.Unmarshal([]byte(prior), &ids); err != nil {
-				return nil, nil, err
-			}
-			out := &CaptureCaseOutput{Replayed: true}
-			for _, id := range ids {
-				c, err := svc.GetCase(ctx, actor, id)
-				if err != nil {
-					return nil, nil, formatErr(err)
-				}
-				out.Cases = append(out.Cases, *c)
-			}
-			return nil, out, nil
-		}
 		scope := domain.Scope{Kind: domain.ScopeKind(in.ScopeKind), GroupID: in.GroupID}
 		if scope.Kind == "" {
 			scope.Kind = domain.ScopeUncategorized
 		}
-		var files []records.CaptureFileInput
-		for _, f := range in.Files {
+		// Authorize capture scope before any file access or idempotency replay.
+		if err := svc.AuthorizeCapture(ctx, actor, scope); err != nil {
+			return nil, nil, formatErr(err)
+		}
+		if in.Facts != nil && in.SeparateCases && len(in.Files) > 1 {
+			return nil, nil, domain.ValidationError("facts_need_one_case", "facts describe a single receipt: capture each receipt with its own call instead of separate_cases", nil)
+		}
+
+		idemKey := strings.TrimSpace(in.IdempotencyKey)
+		maxBytes := svc.MaxUploadBytes()
+		var hashFiles []CaptureFilePayload
+		if idemKey != "" {
+			hashFiles = make([]CaptureFilePayload, len(in.Files))
+		}
+		var openFiles []*os.File
+		defer func() {
+			for _, lf := range openFiles {
+				_ = lf.Close()
+			}
+		}()
+
+		files := make([]records.CaptureFileInput, 0, len(in.Files))
+		for i, f := range in.Files {
+			if err := validateFileSource(f.ContentBase64, f.Text, f.Path); err != nil {
+				return nil, nil, formatErr(err)
+			}
+			role := storage.Role(f.Role)
+			if role == "" {
+				role = storage.RoleOriginal
+			}
 			var rd io.Reader
 			name := f.Filename
+			var digest string
 			if f.Path != "" {
-				lf, lErr := openLocalFile(localFiles, f.Path)
+				lf, lErr := openLocalRegularFile(localFiles, f.Path, maxBytes)
 				if lErr != nil {
 					return nil, nil, formatErr(lErr)
 				}
-				defer lf.Close()
-				rd = lf
 				if name == "" {
 					name = filepath.Base(f.Path)
+				}
+				if idemKey != "" {
+					data, rErr := readBoundedFile(lf, maxBytes)
+					_ = lf.Close()
+					if rErr != nil {
+						return nil, nil, formatErr(rErr)
+					}
+					sum := sha256.Sum256(data)
+					digest = hex.EncodeToString(sum[:])
+					rd = bytes.NewReader(data)
+				} else {
+					openFiles = append(openFiles, lf)
+					rd = lf
 				}
 			} else {
 				if name == "" {
@@ -401,11 +441,17 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 				if dErr != nil {
 					return nil, nil, fmt.Errorf("invalid base64 for %q: %w", f.Filename, dErr)
 				}
+				if maxBytes > 0 && int64(len(data)) > maxBytes {
+					return nil, nil, domain.ValidationError("file_too_large", fmt.Sprintf("file exceeds maximum upload size of %d bytes", maxBytes), nil)
+				}
+				if idemKey != "" {
+					sum := sha256.Sum256(data)
+					digest = hex.EncodeToString(sum[:])
+				}
 				rd = bytes.NewReader(data)
 			}
-			role := storage.Role(f.Role)
-			if role == "" {
-				role = storage.RoleOriginal
+			if idemKey != "" {
+				hashFiles[i] = CaptureFilePayload{Filename: name, MimeType: f.MimeType, Role: string(role), Text: digest}
 			}
 			files = append(files, records.CaptureFileInput{
 				Filename:     name,
@@ -415,6 +461,30 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 				Source:       "mcp",
 			})
 		}
+
+		const idemOp = "mcp.captureCase"
+		var reqHash string
+		if idemKey != "" {
+			hashIn := in
+			hashIn.ScopeKind = string(scope.Kind)
+			hashIn.IdempotencyKey = idemKey
+			hashIn.Files = hashFiles
+			reqHash = records.HashIdempotencyPayload(hashIn)
+			hit, _, prior, err := svc.CheckIdempotency(ctx, actor.AccountID, idemOp, idemKey, reqHash)
+			if err != nil {
+				return nil, nil, formatErr(err)
+			}
+			if hit {
+				// Replay stored capture response directly so capture-only credentials
+				// do not require cases:read to retry their own capture.
+				var replayed []domain.Case
+				if err := json.Unmarshal([]byte(prior), &replayed); err != nil {
+					return nil, nil, err
+				}
+				return nil, &CaptureCaseOutput{Cases: replayed, Replayed: true}, nil
+			}
+		}
+
 		created, err := svc.CaptureCases(ctx, actor, records.CaptureCaseInput{
 			Scope:          scope,
 			ProcessingMode: domain.ProcessingMode(in.ProcessingMode),
@@ -427,12 +497,10 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 		if err != nil {
 			return nil, nil, formatErr(err)
 		}
-		ids := make([]string, len(created))
-		for i, c := range created {
-			ids[i] = c.ID
-		}
-		if err := svc.SaveIdempotency(ctx, actor.AccountID, idemOp, in.IdempotencyKey, reqHash, 200, ids); err != nil {
-			slog.WarnContext(ctx, "records.event", "stage", "mcp.idempotency_save", "result", "error", "error", err.Error())
+		if idemKey != "" {
+			if err := svc.SaveIdempotency(ctx, actor.AccountID, idemOp, idemKey, reqHash, 200, created); err != nil {
+				slog.WarnContext(ctx, "records.event", "stage", "mcp.idempotency_save", "result", "error", "error", err.Error())
+			}
 		}
 		return nil, &CaptureCaseOutput{Cases: created}, nil
 	})
@@ -445,10 +513,14 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 		if err != nil {
 			return nil, nil, formatErr(err)
 		}
+		if err := validateFileSource(in.ContentBase64, in.Text, in.Path); err != nil {
+			return nil, nil, formatErr(err)
+		}
+		maxBytes := svc.MaxUploadBytes()
 		var rd io.Reader
 		name := in.Filename
 		if in.Path != "" {
-			lf, lErr := openLocalFile(localFiles, in.Path)
+			lf, lErr := openLocalRegularFile(localFiles, in.Path, maxBytes)
 			if lErr != nil {
 				return nil, nil, formatErr(lErr)
 			}
@@ -464,6 +536,9 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 			data, dErr := decodeFilePayload(in.ContentBase64, in.Text)
 			if dErr != nil {
 				return nil, nil, fmt.Errorf("invalid base64 payload: %w", dErr)
+			}
+			if maxBytes > 0 && int64(len(data)) > maxBytes {
+				return nil, nil, domain.ValidationError("file_too_large", fmt.Sprintf("file exceeds maximum upload size of %d bytes", maxBytes), nil)
 			}
 			rd = bytes.NewReader(data)
 		}

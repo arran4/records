@@ -20,6 +20,7 @@ import {
   isCSRFError,
   classifySessionTransition,
   shouldReloadOnSessionTransition,
+  renderValidationCard,
 } from './helpers.js';
 
 test('currency formatting and parsing across exponents', () => {
@@ -323,4 +324,41 @@ test('isCSRFError and classifySessionTransition handle multi-tab session refresh
   assert.equal(shouldReloadOnSessionTransition('account_switched'), true);
   assert.equal(shouldReloadOnSessionTransition('same'), false);
   assert.equal(shouldReloadOnSessionTransition('logged_in'), false);
+});
+
+test('renderValidationCard displays advisory completeness warnings separately from errors and discrepancies', () => {
+  const clean = renderValidationCard({ validation: { valid: true } });
+  assert.match(clean, /Validation clean\./);
+
+  const warnOnly = renderValidationCard({
+    validation: {
+      valid: true,
+      warnings: [{ code: 'missing_line_items', category: 'completeness', message: 'No purchased lines were extracted' }],
+    },
+  });
+  assert.doesNotMatch(warnOnly, /Validation clean/);
+  assert.match(warnOnly, /Advisory completeness warnings \(does not block approval\):/);
+  assert.match(warnOnly, /missing_line_items/);
+  assert.doesNotMatch(warnOnly, /callout danger/);
+  assert.doesNotMatch(warnOnly, /callout warn/);
+
+  const combined = renderValidationCard({
+    financial_unresolved: true,
+    validation: {
+      blocking_errors: ['bad <currency>'],
+      discrepancies: [{ code: 'line_total_mismatch', message: 'Mismatch', expected: 'AUD 10.00', observed: 'AUD 9.00' }],
+      warnings: [{ code: 'partial_itemisation', message: 'Some lines <missing>' }],
+    },
+  });
+  assert.doesNotMatch(combined, /Validation clean/);
+  assert.match(combined, /unresolved financial discrepancies/);
+  assert.match(combined, /Blocking errors:/);
+  assert.match(combined, /bad &lt;currency&gt;/);
+  assert.match(combined, /Discrepancies:/);
+  assert.match(combined, /line_total_mismatch/);
+  assert.match(combined, /expected AUD 10\.00, observed AUD 9\.00/);
+  assert.match(combined, /Advisory completeness warnings \(does not block approval\):/);
+  assert.match(combined, /partial_itemisation/);
+  assert.match(combined, /Some lines &lt;missing&gt;/);
+  assert.equal((combined.match(/class="callout/g) || []).length, 4);
 });
