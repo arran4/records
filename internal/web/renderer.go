@@ -1,12 +1,16 @@
 package web
 
 import (
+	"embed"
 	"fmt"
 	"html/template"
 	"io"
 	"io/fs"
 	"strings"
 )
+
+//go:embed templates/*.gohtml
+var embeddedTemplatesFS embed.FS
 
 // ActorView holds viewer-facing identity fields for the layout shell.
 type ActorView struct {

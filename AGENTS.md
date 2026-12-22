@@ -30,4 +30,3 @@ Maintain the [Hugo Book portal](https://arran4.github.io/records/) under `docs/`
 Documented and tracked in GitHub Issue #10:
 - `Records.ListCases` keeps a dynamic multi-facet filter/search/cursor SQL query on `s.db` because SQLC does not cleanly express optional dynamic filter/search facets.
 - HTTP transport uses Go 1.22+ stdlib `net/http.ServeMux` (`internal/api/server.go`) instead of `gorilla/mux`, avoiding extra dependencies while preserving explicit route patterns.
-- During the migration tracked by #66, the web UI (`internal/web`) still renders an embedded GoHTML shell (`templates/index.gohtml`) loading ES modules (`static/app.js`, testable pure logic in `static/helpers.js`) without a heavy JS build pipeline.

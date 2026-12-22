@@ -38,24 +38,22 @@ type appHandler struct {
 	cfg      Config
 	assets   *assetRegistry
 	renderer *Renderer
-	index    renderedPage
 	mux      *http.ServeMux
 }
 
 // NewAppHandler returns the resource-oriented GoHTML SSR web handler backed
 // directly by the root Records application service, retaining fingerprinted
-// immutable static assets and transitional legacy SPA bridges during #66.
+// immutable static assets.
 func NewAppHandler(svc *records.Records, cfg Config) http.Handler {
-	return newAppHandlerWithDeps(svc, cfg, defaultAssets, mustDefaultRenderer(defaultAssets), defaultIndex)
+	return newAppHandlerWithDeps(svc, cfg, defaultAssets, mustDefaultRenderer(defaultAssets))
 }
 
-func newAppHandlerWithDeps(svc *records.Records, cfg Config, assets *assetRegistry, renderer *Renderer, index renderedPage) http.Handler {
+func newAppHandlerWithDeps(svc *records.Records, cfg Config, assets *assetRegistry, renderer *Renderer) http.Handler {
 	h := &appHandler{
 		svc:      svc,
 		cfg:      cfg,
 		assets:   assets,
 		renderer: renderer,
-		index:    index,
 		mux:      http.NewServeMux(),
 	}
 	h.registerRoutes()
@@ -70,7 +68,6 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("GET /assets/{path...}", h.assets.ServeHTTP)
 
 	h.mux.HandleFunc("GET /{$}", h.handleRoot)
-	h.mux.HandleFunc("GET /app", h.handleLegacyAppBridge)
 
 	h.mux.HandleFunc("GET /login", h.handleLoginGet)
 	h.mux.HandleFunc("POST /login", h.handleLoginPost)
@@ -296,13 +293,6 @@ func (h *appHandler) handleRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
-}
-
-func (h *appHandler) handleLegacyAppBridge(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := h.requireHuman(w, r); !ok {
-		return
-	}
-	serveRenderedIndex(w, r, h.index)
 }
 
 func (h *appHandler) handleLoginGet(w http.ResponseWriter, r *http.Request) {

@@ -175,8 +175,8 @@ jobs:
           go test -count=1 -race ./...
       - name: Run independent Go SDK OAuth acceptance test
         run: go test -count=1 -tags=mcp_go_client_oauth ./internal/api
-      - name: Run JavaScript helper tests
-        run: node --test internal/web/static/helpers.test.mjs
+      - name: Run JavaScript fragment tests
+        run: node --test internal/web/static/fragments.test.mjs
       - name: Run executable scenario verification
         run: go run ./cmd/records scenario verify
       - name: Check GoReleaser configuration

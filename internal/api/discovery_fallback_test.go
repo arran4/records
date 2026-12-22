@@ -34,7 +34,7 @@ func TestWellKnownNeverFallsBackToHTML(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 	srv := httptest.NewServer(api.NewServer(svc, api.ServerConfig{
-		WebHandler: web.NewHandler(),
+		WebHandler: web.NewAppHandler(svc, web.Config{}),
 	}))
 	t.Cleanup(srv.Close)
 
@@ -86,7 +86,7 @@ func TestConnectionStatusMatchesDiscoveryConfiguration(t *testing.T) {
 		{name: "automatic DCR", publicURL: public, dcr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(api.NewServer(svc, api.ServerConfig{PublicURL: tc.publicURL, OAuthAllowDCR: tc.dcr, WebHandler: web.NewHandler(), MCPHandler: mcpserver.NewHTTPHandler(svc)}))
+			srv := httptest.NewServer(api.NewServer(svc, api.ServerConfig{PublicURL: tc.publicURL, OAuthAllowDCR: tc.dcr, WebHandler: web.NewAppHandler(svc, web.Config{PublicURL: tc.publicURL, OAuthAllowDCR: tc.dcr}), MCPHandler: mcpserver.NewHTTPHandler(svc)}))
 			defer srv.Close()
 			get := func(method, path string) (*http.Response, []byte) {
 				t.Helper()
