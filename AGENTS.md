@@ -20,9 +20,14 @@ Maintain the [Hugo Book portal](https://arran4.github.io/records/) under `docs/`
 - **Executable `txtar` scenarios & real persistence tests**: Use real temporary SQLite databases, Goose migrations, and file blob storage — never mock out persistence or permission checks. Keep `README.md` strictly user-facing and use GitHub issues for planning/decisions.
 - **Canonical Agent Skill & Releases**: User/agent usage instructions live canonically in `skills/records/SKILL.md` (embedded via `skills/embed.go`, distinct from contributor instructions). CI/CD and GoReleaser v2 live in `.github/workflows/ci.yml` and `.goreleaser.yaml` sharing `Dockerfile`'s `runtime-base` stage.
 
+## Web UI migration (#66)
+
+- Prefer ordinary resource-oriented URLs, Go `html/template` embedded views, native links/forms, typed view models and progressively enhanced HTML fragments. Preserve REST/MCP contracts, session/CSRF and service-layer authorization; personalized HTML must not enter shared caches. Do not add new SPA-style page rendering or client-side routing during migration.
+- Keep the existing SHA-256 embedded asset registry and immutable cache contract; test served bytes against the URL digest and ETag. Use Go template render tests, real handler/scenario integration, and browser verification for navigation, fragment injection and interactive controls. Follow [asset fingerprinting](https://arran4.github.io/blog/post/2026/039-asset-hashing-in-go/) and [UI verification seams](https://arran4.github.io/blog/post/2026/040-programmable-ui-verification-seams/).
+
 ## Recorded Architectural Exceptions
 
 Documented and tracked in GitHub Issue #10:
 - `Records.ListCases` keeps a dynamic multi-facet filter/search/cursor SQL query on `s.db` because SQLC does not cleanly express optional dynamic filter/search facets.
 - HTTP transport uses Go 1.22+ stdlib `net/http.ServeMux` (`internal/api/server.go`) instead of `gorilla/mux`, avoiding extra dependencies while preserving explicit route patterns.
-- The web UI (`internal/web`) renders an embedded GoHTML shell (`templates/index.gohtml`) loading ES modules (`static/app.js`, testable pure logic in `static/helpers.js`) without a heavy JS build pipeline.
+- During the migration tracked by #66, the web UI (`internal/web`) still renders an embedded GoHTML shell (`templates/index.gohtml`) loading ES modules (`static/app.js`, testable pure logic in `static/helpers.js`) without a heavy JS build pipeline.

@@ -76,8 +76,13 @@ func TestRenderIndexAndStaticRoutes(t *testing.T) {
 			t.Fatalf("GET %s Cache-Control = %q", urlPath, got)
 		}
 		etag := rec.Header().Get("ETag")
-		if etag == "" {
-			t.Fatalf("GET %s missing ETag", urlPath)
+		sum := sha256.Sum256(rec.Body.Bytes())
+		digest := hex.EncodeToString(sum[:])
+		if !strings.Contains(urlPath, "."+digest+".") {
+			t.Fatalf("GET %s hashes to %s, not the advertised fingerprint", urlPath, digest)
+		}
+		if want := `"` + digest + `"`; etag != want {
+			t.Fatalf("GET %s ETag = %q, want %q", urlPath, etag, want)
 		}
 		rec304 := httptest.NewRecorder()
 		req304 := httptest.NewRequest(http.MethodGet, urlPath, nil)
