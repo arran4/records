@@ -1028,16 +1028,27 @@ function renderNotesAndRules(groupId = '', heading = 'Account rules & notes') {
 
 function readPermissionFields(prefix) {
   const checked = (suffix) => [...document.querySelectorAll(`.${prefix}-${suffix}:checked`)].map((element) => element.value);
-  const groupRadio = document.querySelector(`input[name="${prefix}GroupMode"]:checked`);
-  const groupMode = groupRadio ? groupRadio.value : 'none';
   const scopes = checked('scope');
   if ($(`#${prefix}Offline`)?.checked) scopes.push('offline_access');
+  const allChecked = Boolean($(`#${prefix}DataAccessAll`)?.checked);
+  const legacy = $(`#${prefix}LegacyBoundary`);
+  let groupMode = 'none';
+  let allowedGroupIDs = [];
+  let allowUncat = false;
+  if (allChecked) {
+    groupMode = 'all';
+    allowUncat = true;
+  } else if (legacy) {
+    groupMode = legacy.dataset.groupMode || 'none';
+    allowedGroupIDs = legacy.dataset.groupIds ? legacy.dataset.groupIds.split(',').filter(Boolean) : [];
+    allowUncat = legacy.dataset.allowUncat === 'true';
+  }
   return {
     permission_stories: checked('story'),
     scopes,
     group_access_mode: groupMode,
-    allowed_group_ids: groupMode === 'selected' ? checked('group') : [],
-    allow_uncategorized: Boolean($(`#${prefix}Uncat`)?.checked),
+    allowed_group_ids: groupMode === 'selected' ? allowedGroupIDs : [],
+    allow_uncategorized: allowUncat,
   };
 }
 
@@ -1110,15 +1121,6 @@ function openEditOAuthClientDialog(clientId) {
   document.getElementById('eocRevokeGrants').checked = false;
   if (typeof dialog.showModal === 'function') dialog.showModal();
   else dialog.setAttribute('open', '');
-}
-
-function syncPermissionGroupCheckboxes(prefix) {
-  const radio = document.querySelector(`input[name="${prefix}GroupMode"]:checked`);
-  const enable = radio?.value === 'selected';
-  document.querySelectorAll(`.${prefix}-group`).forEach((el) => {
-    el.disabled = !enable;
-    if (!enable) el.checked = false;
-  });
 }
 
 function sortedUnique(arr) {
@@ -2078,10 +2080,6 @@ function setLineAlloc(lineIdx, partyKey, method, value) {
 document.addEventListener('change', async (e) => {
   const t = e.target;
   try {
-    if (t.name && t.name.endsWith('GroupMode')) {
-      syncPermissionGroupCheckboxes(t.name.slice(0, -'GroupMode'.length));
-      return;
-    }
     if (t.id === 'typeFilter') {
       state.typeFilter = t.value;
       await loadCurrentViewData();

@@ -389,9 +389,12 @@ export function renderPermissionFields(policy, prefix, groups, oauth = false, in
       if (story.implemented && story.default) checkedStories.add(story.id);
     }
   }
-  const groupMode = initial?.group_access_mode || 'none';
-  const selectedGroups = new Set(initial?.allowed_group_ids || []);
-  const allowUncat = Boolean(initial?.allow_uncategorized);
+  const groupMode = initial?.group_access_mode || (initial ? 'none' : 'all');
+  const selectedGroups = Array.isArray(initial?.allowed_group_ids) ? initial.allowed_group_ids : [];
+  const allowUncat = initial ? Boolean(initial.allow_uncategorized) : true;
+  const allDataChecked = initial ? (groupMode === 'all' && allowUncat) : true;
+  const hasLegacyRestriction = Boolean(initial && !allDataChecked && (groupMode !== 'none' || allowUncat));
+  const legacyText = hasLegacyRestriction ? credentialBoundaryText(initial, groups) : '';
   const offlineChecked = Boolean(initial?.offline_access || (initial && initScopes.has('offline_access')));
 
   return `
@@ -404,18 +407,12 @@ export function renderPermissionFields(policy, prefix, groups, oauth = false, in
         </label>`).join('')}
     </div>
     <div class="stack" style="gap:6px">
-      <small><b>Group access</b></small>
-      <div class="row wrap" style="gap:12px">
-        <label class="check-row"><input type="radio" name="${prefix}GroupMode" value="none" ${groupMode === 'none' ? 'checked' : ''}> <span>No groups</span></label>
-        <label class="check-row"><input type="radio" name="${prefix}GroupMode" value="all" ${groupMode === 'all' ? 'checked' : ''}> <span>All accessible groups</span></label>
-        <label class="check-row"><input type="radio" name="${prefix}GroupMode" value="selected" ${groupMode === 'selected' ? 'checked' : ''}> <span>Selected groups</span></label>
-      </div>
-      <div class="row wrap" style="gap:10px" data-group-list="${prefix}">
-        ${groups.map((group) => `<label class="check-row"><input type="checkbox" class="${prefix}-group" value="${esc(group.id)}" ${selectedGroups.has(group.id) ? 'checked' : ''} ${groupMode === 'selected' ? '' : 'disabled'}> <span>${esc(group.display_name)}</span></label>`).join('') || '<small>No groups available.</small>'}
-      </div>
-    </div>
-    <div class="stack" style="gap:4px">
-      <label class="check-row"><input type="checkbox" id="${prefix}Uncat" ${allowUncat ? 'checked' : ''}> <span>Allow private Uncategorized records</span></label>
+      <small><b>Data access</b></small>
+      <label class="check-row" style="font-size:0.86rem">
+        <input type="checkbox" id="${prefix}DataAccessAll" ${allDataChecked ? 'checked' : ''}>
+        <span><strong>Access all my groups, contacts and merchants</strong><br><small>Includes your own private Uncategorized records and groups you can access, within your account's visibility rights. Human-only and unreleased human-first records remain concealed.</small></span>
+      </label>
+      ${hasLegacyRestriction ? `<div class="callout" id="${prefix}LegacyBoundary" data-group-mode="${esc(groupMode)}" data-group-ids="${esc(selectedGroups.join(','))}" data-allow-uncat="${allowUncat ? 'true' : 'false'}"><small><strong>Existing restricted boundary preserved:</strong> ${esc(legacyText)}. Leave the box above unchecked to keep this restriction, or check it to explicitly broaden access.</small></div>` : ''}
       ${oauth ? `<label class="check-row"><input type="checkbox" id="${prefix}Offline" ${offlineChecked ? 'checked' : ''}> <span>Allow persistent OAuth access if consented (offline_access)</span></label>` : ''}
     </div>
     <details>
@@ -427,8 +424,12 @@ export function renderPermissionFields(policy, prefix, groups, oauth = false, in
 }
 
 export function credentialBoundaryText(credential, groups) {
+  const mode = credential.group_access_mode;
   const groupNames = (credential.allowed_group_ids || []).map((id) => groups.find((group) => group.id === id)?.display_name || id);
-  const groupAccess = credential.group_access_mode === 'none' ? 'No groups' : groupNames.length ? groupNames.join(', ') : 'All accessible groups';
+  if ((mode === 'all' || (!mode && groupNames.length === 0)) && credential.allow_uncategorized) {
+    return 'All my groups, contacts and merchants (incl. private)';
+  }
+  const groupAccess = mode === 'none' ? 'No groups' : groupNames.length ? groupNames.join(', ') : 'All accessible groups';
   return `${groupAccess} / ${credential.allow_uncategorized ? 'Uncategorized allowed' : 'No Uncategorized'}`;
 }
 
