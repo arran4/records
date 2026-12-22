@@ -52,6 +52,9 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 	if facts.TotalMinor != nil && *facts.TotalMinor < 0 {
 		report.BlockingErrors = append(report.BlockingErrors, "total_minor cannot be negative")
 	}
+	if facts.DiscountMinor != nil && *facts.DiscountMinor < 0 {
+		report.BlockingErrors = append(report.BlockingErrors, "discount_minor cannot be negative")
+	}
 
 	facts.Labels = cleanStrings(facts.Labels)
 
@@ -84,9 +87,18 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 		if strings.TrimSpace(ln.Description) == "" {
 			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %d is missing description", i+1))
 		}
+		switch ln.Kind {
+		case "", "item", "discount", "adjustment":
+		default:
+			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %q has invalid kind %q (use item, discount, or adjustment)", ln.Description, ln.Kind))
+		}
+		if ln.DiscountMinor != nil && *ln.DiscountMinor < 0 {
+			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %q has negative discount_minor", ln.Description))
+		}
+		isAdjustmentLine := ln.Kind == "discount" || ln.Kind == "adjustment"
 		if ln.LineTotalMinor != nil {
-			if *ln.LineTotalMinor < 0 {
-				report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %q has negative total", ln.Description))
+			if *ln.LineTotalMinor < 0 && !isAdjustmentLine {
+				report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %q has negative total (use kind='discount' or 'adjustment', or record in discount_minor)", ln.Description))
 			} else {
 				hasAnyLineTotal = true
 				lineSum += *ln.LineTotalMinor
@@ -95,6 +107,9 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 			hasMissingLineTotal = true
 		}
 		if len(ln.Allocations) > 0 {
+			if ln.LineTotalMinor != nil && *ln.LineTotalMinor < 0 {
+				report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %q cannot have per-line allocations on a negative total", ln.Description))
+			}
 			hasPerLineAllocations = true
 		}
 	}

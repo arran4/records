@@ -39,7 +39,13 @@ If the assistant cannot read or transmit the image bytes (some chat clients only
 | Process inbox | `records_list_ai_tasks` → `records_claim_ai_task` → `records_read_attachment` → `records_submit_proposal` | None. | `cases:read`, `proposals:write`; `human_only` and unreleased `human_first` hidden | Lease expiry or `revision_conflict`: re-read and resubmit. |
 | Mixed batch | One capture call per distinct receipt; several images of one receipt in one call | Per-receipt outcomes are the returned cases (`attachments[].sha256`, `approval_state`, `validation`). Overlapping scans keep every original file; only extracted lines are deduplicated. Many-to-many evidence/receipt links remain in #47. | As above | Re-run only the failed receipts; keys make completed ones idempotent. |
 | Correct or enrich | `records_get_case` → `records_submit_proposal` with the current `revision_id` | None. Line ids and evidence are preserved because the proposal starts from the current facts. | Same | Stale base revision is rejected with a conflict. |
-| Retrieve and verify | `records_search_cases`, `records_get_case`, `records_read_attachment` | None. | `cases:read` | Over 5 MiB: use the preview or REST content endpoint. |
+| Retrieve and verify | `records_search_records`, `records_get_record`, `records_read_attachment` (aliases: `records_search_cases`, `records_get_case`) | Record-oriented tool names and `record_id` inputs added alongside existing `case_id` aliases; capture returns `record_id`, `record_url`, and `next_steps`. | `cases:read` | Over 5 MiB: use the preview or REST content endpoint. |
+
+### Record capture validation rules
+
+- **Explicit filing scope:** If `group_id` is supplied, `scope_kind` must be `"group"`. Supplying `group_id` with omitted or `"uncategorized"` `scope_kind` is rejected rather than silently ignored.
+- **No empty captures:** `records_capture_record` / `records_capture_case` requires at least one of `files`, `artifact_ids`, `facts`, or `capture_note`. Intentional facts-only, evidence-only, and note-only captures remain allowed.
+- **Proposal annotations & discounts:** Capture accepts optional `questions` and `comment` stored on the initial revision/event. Negative receipt discounts or adjustments use line items with `kind: "discount"` or `"adjustment"` (or non-negative magnitudes in `discount_minor`); regular `item` lines cannot be negative.
 
 ### Itemisation completeness
 
@@ -54,7 +60,7 @@ Supported: document kind, filing scope, record labels, merchant and branch, per-
 Records supports multiple generic original-evidence upload mechanisms backed by the same content-addressed blob store (no external object storage required):
 
 1. **Short-lived presigned HTTPS URLs (direct binary `PUT` or multipart `POST`):** call `records_prepare_evidence_upload` (or `POST /api/v1/uploads`).
-   - **Before record creation:** omit `record_id`, upload bytes to `upload_url`, then pass the returned `artifact_id` values in `records_capture_case` `artifact_ids` alongside extracted `facts`. Supports multiple staged artifacts.
+   - **Before record creation:** omit `record_id`, upload bytes to `upload_url`, then pass the returned `artifact_id` values in `records_capture_record` (or `records_capture_case`) `artifact_ids` alongside extracted `facts`. Supports multiple staged artifacts.
    - **After record creation:** pass `record_id`, then upload bytes to `upload_url`. The evidence attaches automatically to the existing record with no second MCP call.
    - Signed URLs expire after `UploadTTL` (default 15 minutes), enforce `max_bytes`, reject 0-byte uploads, verify optional `expected_sha256` / `X-Content-SHA256`, allow safe same-bytes retry, and return `409 Conflict` on different-bytes retry.
 2. **Conventional multipart HTTP upload:** `POST /api/v1/cases/{case_id}/attachments` (or `POST /api/v1/uploads/{upload_id}`).

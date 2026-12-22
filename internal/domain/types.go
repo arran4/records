@@ -308,6 +308,7 @@ type Allocation struct {
 
 type LineItem struct {
 	ID             string         `json:"id,omitempty"`
+	Kind           string         `json:"kind,omitempty"` // item (default) | discount | adjustment
 	Description    string         `json:"description"`
 	Quantity       string         `json:"quantity,omitempty"`
 	Unit           string         `json:"unit,omitempty"`
