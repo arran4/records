@@ -2216,6 +2216,18 @@ authChannel?.addEventListener('message', (e) => {
       if (await resolvePendingDeepLink()) {
         return;
       }
+      if (window.location.pathname === '/app') {
+        const qp = new URLSearchParams(window.location.search);
+        const view = qp.get('view');
+        const gid = qp.get('group');
+        const allowedViews = new Set(['upload', 'inventory', 'contacts', 'vendors', 'rules', 'connections', 'settings', 'inbox', 'records', 'uncat']);
+        if (gid) {
+          state.page = 'group';
+          state.groupId = gid;
+        } else if (view && allowedViews.has(view)) {
+          state.page = view;
+        }
+      }
       await loadCurrentViewData();
     }
     render();

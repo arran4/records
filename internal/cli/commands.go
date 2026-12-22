@@ -91,7 +91,7 @@ func Serve(dataDir string, listen string, publicURL string, oauthAllowDCR bool, 
 		Logger:           logger,
 		OpenAPISpec:      docs.OpenAPISpec,
 		MCPHandler:       mcpserver.NewHTTPHandler(svc),
-		WebHandler:       web.NewHandler(),
+		WebHandler:       web.NewAppHandler(svc, web.Config{CookieSecure: cfg.CookieSecure, PublicURL: cfg.PublicURL, OAuthAllowDCR: cfg.OAuthAllowDCR, MaxUploadBytes: cfg.MaxUploadMB << 20}),
 	})
 
 	httpSrv := &http.Server{
@@ -408,7 +408,7 @@ func ScenarioServe(listen string, dataDir string, files ...string) error {
 		PublicURL:      "http://" + boundAddr,
 		OpenAPISpec:    docs.OpenAPISpec,
 		MCPHandler:     mcpserver.NewHTTPHandler(loaded.Service),
-		WebHandler:     web.NewHandler(),
+		WebHandler:     web.NewAppHandler(loaded.Service, web.Config{CookieSecure: false, PublicURL: "http://" + boundAddr, MaxUploadBytes: 50 << 20}),
 	})
 
 	httpSrv := &http.Server{

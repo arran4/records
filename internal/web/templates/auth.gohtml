@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{.Title}} — Records</title>
+  <link rel="stylesheet" href="{{.StylesURL}}">
+</head>
+<body>
+  <div class="auth-wrap">
+    <main class="card pad stack auth-card">
+      <div class="brand" style="padding:0">Records<small>{{if .Auth.IsBootstrap}}Initial installation setup{{else}}Sign in to continue{{end}}</small></div>
+      {{if .Auth.Error}}
+      <div class="callout danger" role="alert">{{.Auth.Error}}</div>
+      {{end}}
+      <form method="post" action="{{.Auth.ActionURL}}" class="stack">
+        <input type="hidden" name="csrf_token" value="{{.Auth.CSRFToken}}">
+        {{if .Auth.Next}}<input type="hidden" name="next" value="{{.Auth.Next}}">{{end}}
+        {{if .Auth.IsBootstrap}}
+        <label class="field">Display name<input name="display_name" required placeholder="Alex" value="{{.Auth.DisplayName}}" autocomplete="name"></label>
+        {{end}}
+        <label class="field">Email<input name="email" type="email" required placeholder="you@example.com" value="{{.Auth.Email}}" autocomplete="email"></label>
+        <label class="field">Password<input name="password" type="password" required minlength="8" autocomplete="{{if .Auth.IsBootstrap}}new-password{{else}}current-password{{end}}"></label>
+        <button type="submit" class="primary">{{if .Auth.IsBootstrap}}Create admin account &amp; initialize{{else}}Sign in{{end}}</button>
+      </form>
+      <footer class="version-footer">Records {{.Version}}</footer>
+    </main>
+  </div>
+</body>
+</html>
