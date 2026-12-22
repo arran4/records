@@ -23,6 +23,7 @@ type Config struct {
 	OAuthAccessTTL   time.Duration
 	OAuthRefreshTTL  time.Duration
 	OAuthAuthCodeTTL time.Duration
+	UploadTTL        time.Duration
 	AppVersion       string
 	PublicURL        string
 	Now              func() time.Time
@@ -91,6 +92,9 @@ func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Re
 	}
 	if cfg.OAuthAuthCodeTTL <= 0 {
 		cfg.OAuthAuthCodeTTL = 5 * time.Minute
+	}
+	if cfg.UploadTTL <= 0 {
+		cfg.UploadTTL = 15 * time.Minute
 	}
 	if cfg.AppVersion == "" {
 		cfg.AppVersion = version.String()

@@ -193,6 +193,32 @@ type CredentialRotation struct {
 	CreatedAt      string
 }
 
+type EvidenceUpload struct {
+	ID                 string
+	OwnerAccountID     string
+	CreatedByActorKind string
+	CaseID             sql.NullString
+	BaseRevisionID     string
+	ScopeKind          string
+	GroupID            sql.NullString
+	Role               string
+	DerivedFromID      sql.NullString
+	Filename           string
+	DeclaredMime       string
+	MaxBytes           int64
+	ExpectedSha256     string
+	TokenHash          string
+	State              string
+	Sha256             string
+	MimeType           string
+	SizeBytes          int64
+	AttachmentID       sql.NullString
+	ExpiresAt          string
+	UploadedAt         sql.NullString
+	AttachedAt         sql.NullString
+	CreatedAt          string
+}
+
 type Group struct {
 	ID                 string
 	ParentID           sql.NullString

@@ -858,6 +858,79 @@ paths:
       responses:
         '201':
           description: Created asset
+  /api/v1/uploads:
+    post:
+      operationId: prepareEvidenceUpload
+      summary: Create a short-lived scoped upload URL (direct binary PUT or multipart POST) and stable artifact_id
+      description: Omit record_id to stage files before calling POST /api/v1/cases with artifact_ids; set record_id to attach directly to an existing record upon upload.
+      responses:
+        '201':
+          description: Prepared upload intent with short-lived upload_url
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/uploads/{upload_id}:
+    parameters:
+      - $ref: '#/components/parameters/UploadID'
+    get:
+      operationId: getEvidenceUpload
+      summary: Inspect status of an evidence upload artifact (never returns upload signature)
+      responses:
+        '200':
+          description: Upload artifact status
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: completeEvidenceUploadPut
+      summary: Upload raw binary file bytes using presigned ?sig= query token or Bearer/session auth
+      parameters:
+        - name: sig
+          in: query
+          required: false
+          schema: { type: string }
+        - name: X-Content-SHA256
+          in: header
+          required: false
+          schema: { type: string }
+      responses:
+        '200':
+          description: Uploaded or attached artifact status
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Upload already completed with different bytes or revision conflict
+    post:
+      operationId: completeEvidenceUploadMultipart
+      summary: Upload multipart/form-data file field using presigned ?sig= query token or Bearer/session auth
+      parameters:
+        - name: sig
+          in: query
+          required: false
+          schema: { type: string }
+        - name: X-Content-SHA256
+          in: header
+          required: false
+          schema: { type: string }
+      responses:
+        '200':
+          description: Uploaded or attached artifact status
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Upload already completed with different bytes or revision conflict
 components:
   securitySchemes:
     agentBearer:
@@ -868,6 +941,11 @@ components:
       in: cookie
       name: records_session
   parameters:
+    UploadID:
+      name: upload_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     CaseID:
       name: case_id
       in: path

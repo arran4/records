@@ -148,6 +148,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/assets", s.withAuth(s.handleListAssets))
 	s.mux.HandleFunc("POST /api/v1/assets", s.withAuth(s.handleCreateAsset))
 
+	// Short-lived scoped evidence upload URLs (direct binary PUT or multipart POST).
+	s.mux.HandleFunc("POST /api/v1/uploads", s.withAuth(s.handlePrepareUpload))
+	s.mux.HandleFunc("GET /api/v1/uploads/{upload_id}", s.withAuth(s.handleGetUpload))
+	s.mux.HandleFunc("PUT /api/v1/uploads/{upload_id}", s.handleCompleteUpload)
+	s.mux.HandleFunc("POST /api/v1/uploads/{upload_id}", s.handleCompleteUpload)
+
 	if s.cfg.MCPHandler != nil {
 		s.mux.Handle("/mcp", s.mcpAuthMiddleware(s.cfg.MCPHandler))
 	}

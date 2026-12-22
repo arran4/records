@@ -407,6 +407,31 @@ type Attachment struct {
 	CreatedAt         string `json:"created_at"`
 }
 
+// EvidenceUpload represents a short-lived scoped upload target for direct binary PUT or multipart POST.
+// When RecordID is empty, uploaded bytes are staged under ArtifactID until passed to capture;
+// when RecordID is set, uploading attaches the evidence directly to that existing record.
+type EvidenceUpload struct {
+	ArtifactID     string   `json:"artifact_id"`
+	Status         string   `json:"status"` // pending | uploaded | attached | expired
+	Role           string   `json:"role"`   // original | preview
+	RecordID       string   `json:"record_id,omitempty"`
+	AttachmentID   string   `json:"attachment_id,omitempty"`
+	Filename       string   `json:"filename"`
+	MimeType       string   `json:"mime_type,omitempty"`
+	SizeBytes      int64    `json:"size_bytes"`
+	SHA256         string   `json:"sha256,omitempty"`
+	MaxBytes       int64    `json:"max_bytes"`
+	ExpectedSHA256 string   `json:"expected_sha256,omitempty"`
+	UploadURL      string   `json:"upload_url,omitempty"`
+	UploadMethods  []string `json:"upload_methods,omitempty"`
+	RecordURL      string   `json:"record_url,omitempty"`
+	AttachURL      string   `json:"attach_url,omitempty"`
+	ExpiresAt      string   `json:"expires_at"`
+	UploadedAt     string   `json:"uploaded_at,omitempty"`
+	AttachedAt     string   `json:"attached_at,omitempty"`
+	CreatedAt      string   `json:"created_at"`
+}
+
 type CaseRevision struct {
 	ID                  string           `json:"id"`
 	CaseID              string           `json:"case_id"`

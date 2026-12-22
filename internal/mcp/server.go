@@ -35,7 +35,9 @@ Workflow A - user gives you receipt photos/documents and asks to add them:
 1. records_get_context (once) to reuse merchant ids/branches, groups and rules. Do not set a group or split unless the user, a note or a rule says so; group membership alone is not split intent.
 2. For each distinct receipt call records_capture_case once with files (original bytes: use path on a local server, else content_base64; never re-type or alter them) AND facts read from the image: document_kind, vendor, record_date, currency, total_minor, tax/discount, and ALL legible purchased lines (description, quantity, unit_price_minor, line_total_minor) in integer minor units, with itemisation=complete|partial|summary_only|unreadable. Line totals cannot be negative: record discounts in discount_minor (receipt or line). Use a fresh idempotency_key per receipt and reuse it to retry. Several images of one receipt go in one call; separate receipts need separate calls (facts are not copied across cases).
 3. Check each result: cases[].attachments[].sha256, approval_state=pending_review and validation.discrepancies; fix gaps with records_submit_proposal using the case's revision_id.
-If you cannot read the image bytes or cannot send them, do NOT claim the original was stored: pass expect_evidence=true on records_capture_case (no fabricated bytes) and give the user the returned attach_url to upload the original directly to that case (do not create a duplicate case). You can also attach exact original bytes to an existing case with records_upload_attachment.
+If you cannot read the image bytes or cannot send them inline, do NOT claim the original was stored or fabricate bytes:
+- Either call records_prepare_evidence_upload to get a short-lived presigned upload_url (direct binary PUT or multipart POST) — pass record_id to attach automatically to an existing record, or omit it and pass the returned artifact_id in records_capture_case artifact_ids.
+- Or pass expect_evidence=true on records_capture_case (no fabricated bytes) and give the user the returned attach_url to upload the original directly to that record (do not create a duplicate record). You can also attach exact original bytes to an existing record with records_upload_attachment.
 
 Workflow B - process queued work: records_list_ai_tasks, records_claim_ai_task (lease), records_read_attachment (use the preview or REST for >5 MiB), then records_submit_proposal with base_revision_id and lease_id.
 
@@ -183,17 +185,20 @@ type CaptureCaseInput struct {
 	CaptureNote    string               `json:"capture_note,omitempty" jsonschema:"Context note for the captured case(s)"`
 	SeparateCases  bool                 `json:"separate_cases,omitempty" jsonschema:"When true, create one case per file"`
 	Files          []CaptureFilePayload `json:"files,omitempty" jsonschema:"Optional attached files"`
+	ArtifactIDs    []string             `json:"artifact_ids,omitempty" jsonschema:"Optional artifact_id values already uploaded via records_prepare_evidence_upload (direct PUT or multipart POST) to attach to the new record"`
 	Facts          *domain.RecordFacts  `json:"facts,omitempty" jsonschema:"Optional initial extraction facts (leaves case in pending_review)"`
 	Model          string               `json:"model,omitempty" jsonschema:"Optional extracting model identifier"`
-	ExpectEvidence bool                 `json:"expect_evidence,omitempty" jsonschema:"Set true when the user provided a receipt photo or document that should be stored as original evidence. If no files are attached, the response marks evidence_status=missing and returns attach_url."`
+	ExpectEvidence bool                 `json:"expect_evidence,omitempty" jsonschema:"Set true when the user provided a receipt photo or document that should be stored as original evidence. If no files are attached, the response marks evidence_status=missing and returns attach_url and upload_options."`
 	IdempotencyKey string               `json:"idempotency_key,omitempty" jsonschema:"Client-generated unique key per receipt for sequential retry replay (not atomic across concurrent calls); replayed output reflects the original capture snapshot, not later attachments"`
 }
 
 type CaptureCaseOutcome struct {
 	CaseID                  string `json:"case_id"`
+	RecordID                string `json:"record_id,omitempty"`
 	EvidenceStatus          string `json:"evidence_status"`
 	OriginalAttachmentCount int    `json:"original_attachment_count"`
 	CaseURL                 string `json:"case_url,omitempty"`
+	RecordURL               string `json:"record_url,omitempty"`
 	AttachURL               string `json:"attach_url,omitempty"`
 }
 
@@ -202,8 +207,23 @@ type CaptureCaseOutput struct {
 	Replayed       bool                 `json:"replayed,omitempty"`
 	EvidenceStatus string               `json:"evidence_status"`
 	CaseURL        string               `json:"case_url,omitempty"`
+	RecordURL      string               `json:"record_url,omitempty"`
 	AttachURL      string               `json:"attach_url,omitempty"`
+	UploadOptions  []string             `json:"upload_options,omitempty"`
 	Outcomes       []CaptureCaseOutcome `json:"outcomes,omitempty"`
+}
+
+type PrepareEvidenceUploadInput struct {
+	RecordID       string `json:"record_id,omitempty" jsonschema:"Optional existing record UUID (alias: case_id). When set, uploading to upload_url attaches directly to that record with no second MCP call."`
+	CaseID         string `json:"case_id,omitempty" jsonschema:"Compatibility alias for record_id"`
+	BaseRevisionID string `json:"base_revision_id,omitempty" jsonschema:"Optional optimistic base revision UUID when attaching to an existing record"`
+	ScopeKind      string `json:"scope_kind,omitempty" jsonschema:"uncategorized (default) or group when staging before record creation"`
+	GroupID        string `json:"group_id,omitempty" jsonschema:"Target group UUID when scope_kind=group"`
+	Filename       string `json:"filename" jsonschema:"Original filename (for example receipt.jpg)"`
+	MimeType       string `json:"mime_type,omitempty" jsonschema:"Declared MIME type (for example image/jpeg, image/png, application/pdf)"`
+	Role           string `json:"role,omitempty" jsonschema:"original (default) or preview; never label a compressed derivative as original"`
+	DerivedFromID  string `json:"derived_from_id,omitempty" jsonschema:"Original attachment UUID when role=preview"`
+	ExpectedSHA256 string `json:"expected_sha256,omitempty" jsonschema:"Optional 64-character hex SHA-256 checksum verified on upload"`
 }
 
 type UploadAttachmentInput struct {
@@ -437,9 +457,11 @@ func buildCaptureOutput(cases []domain.Case, expectEvidence bool, publicURL stri
 		}
 		outcomes = append(outcomes, CaptureCaseOutcome{
 			CaseID:                  c.ID,
+			RecordID:                c.ID,
 			EvidenceStatus:          status,
 			OriginalAttachmentCount: origCount,
 			CaseURL:                 caseURL,
+			RecordURL:               caseURL,
 			AttachURL:               attachURL,
 		})
 	}
@@ -459,7 +481,11 @@ func buildCaptureOutput(cases []domain.Case, expectEvidence bool, publicURL stri
 	}
 	if len(outcomes) == 1 {
 		out.CaseURL = outcomes[0].CaseURL
+		out.RecordURL = outcomes[0].RecordURL
 		out.AttachURL = outcomes[0].AttachURL
+	}
+	if aggStatus == "missing" {
+		out.UploadOptions = []string{"records_prepare_evidence_upload", "records_upload_attachment", "attach_url"}
 	}
 	return out
 }
@@ -539,7 +565,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 		if err := svc.AuthorizeCapture(ctx, actor, scope); err != nil {
 			return nil, nil, formatErr(err)
 		}
-		if in.Facts != nil && in.SeparateCases && len(in.Files) > 1 {
+		if in.Facts != nil && in.SeparateCases && (len(in.Files)+len(in.ArtifactIDs)) > 1 {
 			return nil, nil, domain.ValidationError("facts_need_one_case", "facts describe a single receipt: capture each receipt with its own call instead of separate_cases", nil)
 		}
 
@@ -660,17 +686,22 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 			}
 		}
 
+		if len(in.ArtifactIDs) > 0 {
+			sourceKind = mergeKind(sourceKind, "upload_url")
+		}
+		fileCount := len(in.Files) + len(in.ArtifactIDs)
 		created, err := svc.CaptureCases(ctx, actor, records.CaptureCaseInput{
 			Scope:          scope,
 			ProcessingMode: domain.ProcessingMode(in.ProcessingMode),
 			CaptureNote:    in.CaptureNote,
 			SeparateCases:  in.SeparateCases,
 			Files:          files,
+			ArtifactIDs:    in.ArtifactIDs,
 			Facts:          in.Facts,
 			Model:          in.Model,
 		})
 		if err != nil {
-			logEvidenceIngest(ctx, "records_capture_case", "rejected", ingestRejectionReason(err, "capture_error"), len(in.Files), sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
+			logEvidenceIngest(ctx, "records_capture_case", "rejected", ingestRejectionReason(err, "capture_error"), fileCount, sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
 			return nil, nil, formatErr(err)
 		}
 		if idemKey != "" {
@@ -682,11 +713,41 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 		for _, c := range created {
 			for _, a := range c.Attachments {
 				storedBytes += a.SizeBytes
+				attachmentRole = mergeKind(attachmentRole, a.Role)
 			}
 		}
 		out := buildCaptureOutput(created, in.ExpectEvidence, svc.PublicURL(), false)
-		logEvidenceIngest(ctx, "records_capture_case", "ok", "", len(in.Files), sourceKind, attachmentRole, in.ExpectEvidence, out.EvidenceStatus, storedBytes)
+		logEvidenceIngest(ctx, "records_capture_case", "ok", "", fileCount, sourceKind, attachmentRole, in.ExpectEvidence, out.EvidenceStatus, storedBytes)
 		return nil, out, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_prepare_evidence_upload",
+		Description: "Create a short-lived presigned upload_url (direct binary PUT or multipart POST) and stable artifact_id using Records' own storage. Omit record_id to stage files before calling records_capture_case with artifact_ids; set record_id to attach directly to an existing record with no second MCP call.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in PrepareEvidenceUploadInput) (*mcp.CallToolResult, *domain.EvidenceUpload, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		recordID := strings.TrimSpace(in.RecordID)
+		if recordID == "" {
+			recordID = strings.TrimSpace(in.CaseID)
+		}
+		scope := domain.Scope{Kind: domain.ScopeKind(in.ScopeKind), GroupID: in.GroupID}
+		if scope.Kind == "" {
+			scope.Kind = domain.ScopeUncategorized
+		}
+		up, err := svc.PrepareEvidenceUpload(ctx, actor, records.PrepareEvidenceUploadInput{
+			RecordID:       recordID,
+			BaseRevisionID: in.BaseRevisionID,
+			Scope:          scope,
+			Role:           storage.Role(in.Role),
+			DerivedFromID:  in.DerivedFromID,
+			Filename:       in.Filename,
+			DeclaredMime:   in.MimeType,
+			ExpectedSHA256: in.ExpectedSHA256,
+		})
+		return nil, up, formatErr(err)
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
