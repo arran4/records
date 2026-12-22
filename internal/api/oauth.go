@@ -389,7 +389,9 @@ func (s *Server) renderConsentPage(w http.ResponseWriter, r *http.Request, actor
 		"ConsentProof": proof, "Stories": stories, "Scopes": scopeOpts,
 		"OfflineAvailable": slices.Contains(reqScopes, domain.ScopeOfflineAccess) && slices.Contains(client.GrantTypes, "refresh_token"),
 		"AllowUncatOption": client.AllowUncategorized, "Groups": groupOpts,
-		"AllowAllGroups": boundary.Mode == domain.GroupAccessAll, "Error": errMsg,
+		"AllowAllGroups":       boundary.Mode == domain.GroupAccessAll,
+		"SimplifiedDataAccess": boundary.Mode == domain.GroupAccessAll && client.AllowUncategorized,
+		"Error":                errMsg,
 	})
 }
 
@@ -546,6 +548,11 @@ func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 	allowUncat := r.FormValue("allow_uncategorized") == "true"
 	groupAccessMode := r.FormValue("group_access_mode")
 	groupIDs := r.Form["group_id"]
+	if r.FormValue("data_access") == "all" {
+		groupAccessMode = domain.GroupAccessAll
+		allowUncat = true
+		groupIDs = nil
+	}
 
 	code, err := s.svc.IssueOAuthAuthorizationCode(r.Context(), actor, records.IssueOAuthAuthCodeInput{
 		ClientID:            clientID,

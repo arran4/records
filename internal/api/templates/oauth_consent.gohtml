@@ -94,32 +94,43 @@
         </div>
       </details>
 
-      {{if .AllowUncatOption}}
-        <h2>Private Uncategorized access</h2>
+      {{if .SimplifiedDataAccess}}
+        <h2>Data access</h2>
         <div class="list">
           <label class="check">
-            <input type="checkbox" name="allow_uncategorized" value="true" >
-            <span>Allow the chosen permissions on my private Uncategorized records</span>
+            <input type="checkbox" name="data_access" value="all" checked>
+            <span><strong>Access all my groups, contacts and merchants</strong><br><small>Includes your own private Uncategorized records and groups you can access, within your account's visibility rights. Human-only and unreleased human-first records remain concealed.</small></span>
           </label>
         </div>
-      {{end}}
-
-      <h2>Group access</h2>
-      <div class="list" style="margin-bottom:6px">
-        <label class="check"><input type="radio" name="group_access_mode" value="none" checked> <span>No groups</span></label>
-        {{if .AllowAllGroups}}<label class="check"><input type="radio" name="group_access_mode" value="all"> <span>All my accessible groups</span></label>{{end}}
-        {{if .Groups}}<label class="check"><input type="radio" name="group_access_mode" value="selected"> <span>Only selected groups below</span></label>{{end}}
-      </div>
-      {{if .Groups}}
-      <div class="list">
-        {{range .Groups}}
-          <label class="check">
-            <input type="checkbox" name="group_id" value="{{.ID}}" disabled>
-            <span>{{.DisplayName}}</span>
-          </label>
+      {{else}}
+        {{if .AllowUncatOption}}
+          <h2>Private Uncategorized access</h2>
+          <div class="list">
+            <label class="check">
+              <input type="checkbox" name="allow_uncategorized" value="true">
+              <span>Allow the chosen permissions on my private Uncategorized records</span>
+            </label>
+          </div>
         {{end}}
-      </div>
-      {{else}}<p class="muted">No groups are available within this client's access ceiling.</p>{{end}}
+
+        <h2>Group access</h2>
+        <p class="muted" style="margin-bottom:6px">This existing client has a restricted access ceiling and cannot be silently expanded.</p>
+        <div class="list" style="margin-bottom:6px">
+          <label class="check"><input type="radio" name="group_access_mode" value="none" checked> <span>No groups</span></label>
+          {{if .AllowAllGroups}}<label class="check"><input type="radio" name="group_access_mode" value="all"> <span>All my accessible groups</span></label>{{end}}
+          {{if .Groups}}<label class="check"><input type="radio" name="group_access_mode" value="selected"> <span>Only selected groups below</span></label>{{end}}
+        </div>
+        {{if .Groups}}
+        <div class="list">
+          {{range .Groups}}
+            <label class="check">
+              <input type="checkbox" name="group_id" value="{{.ID}}" disabled>
+              <span>{{.DisplayName}}</span>
+            </label>
+          {{end}}
+        </div>
+        {{else}}<p class="muted">No groups are available within this client's access ceiling.</p>{{end}}
+      {{end}}
 
       <div class="actions">
         <button type="submit" name="action" value="deny" class="secondary">Deny</button>
@@ -128,6 +139,7 @@
     </form>
     <script>
       (function () {
+        {{if not .SimplifiedDataAccess}}
         function syncGroups() {
           var selected = document.querySelector('input[name="group_access_mode"]:checked');
           var enable = selected && selected.value === 'selected';
@@ -140,6 +152,7 @@
           el.addEventListener('change', syncGroups);
         });
         syncGroups();
+        {{end}}
         try {
           if (typeof BroadcastChannel === 'function') {
             var ch = new BroadcastChannel('records_auth');
