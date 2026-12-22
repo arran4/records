@@ -35,11 +35,23 @@ type CaptureCaseInput struct {
 	SeparateCases  bool                  `json:"separate_cases,omitempty"`
 	Model          string                `json:"model,omitempty"`
 	RawExtraction  map[string]any        `json:"raw_extraction,omitempty"`
+	Questions      []string              `json:"questions,omitempty"`
+	Comment        string                `json:"comment,omitempty"`
 }
 
 func (s *Records) CaptureCases(ctx context.Context, actor *domain.Actor, in CaptureCaseInput) ([]domain.Case, error) {
 	if err := requireScope(actor, domain.ScopeCasesCapture); err != nil {
 		return nil, err
+	}
+	in.Scope.GroupID = strings.TrimSpace(in.Scope.GroupID)
+	if in.Scope.GroupID != "" && in.Scope.Kind == "" {
+		return nil, domain.ValidationError("ambiguous_scope", "group_id was supplied without scope_kind='group'; specify scope_kind='group' or omit group_id for a private uncategorized record", nil)
+	}
+	if in.Scope.Kind == domain.ScopeUncategorized && in.Scope.GroupID != "" {
+		return nil, domain.ValidationError("conflicting_scope", "cannot specify group_id when scope_kind is 'uncategorized'", nil)
+	}
+	if in.Scope.Kind == domain.ScopeGroup && in.Scope.GroupID == "" {
+		return nil, domain.ValidationError("missing_group_id", "group_id is required when scope_kind is 'group'", nil)
 	}
 	if in.Scope.Kind == "" {
 		in.Scope.Kind = domain.ScopeUncategorized
@@ -272,7 +284,7 @@ func (s *Records) createSingleCase(ctx context.Context, actor *domain.Actor, in 
 			RawExtractionJson:       nullStr(rawJSON),
 			Model:                   in.Model,
 			SourceAttachmentIdsJson: encodeJSON(attIDs),
-			QuestionsJson:           "[]",
+			QuestionsJson:           encodeJSON(in.Questions),
 			ValidationJson:          encodeJSON(validation),
 			CreatedAt:               now,
 		}); err != nil {
@@ -295,7 +307,11 @@ func (s *Records) createSingleCase(ctx context.Context, actor *domain.Actor, in 
 			}
 		}
 
-		if err := s.appendEventTx(ctx, q, caseID, revID, "", actor, "captured", in.CaptureNote, map[string]any{
+		evComment := strings.TrimSpace(in.Comment)
+		if evComment == "" {
+			evComment = strings.TrimSpace(in.CaptureNote)
+		}
+		if err := s.appendEventTx(ctx, q, caseID, revID, "", actor, "captured", evComment, map[string]any{
 			"scope":           in.Scope,
 			"processing_mode": in.ProcessingMode,
 			"attachment_ids":  attIDs,

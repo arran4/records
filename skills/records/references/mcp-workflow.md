@@ -97,7 +97,7 @@ Local stdio servers (`records mcp`) accept `files[].path` (absolute) so the orig
 }
 ```
 
-The result lists each case with `attachments[].sha256`, `approval_state: "pending_review"` and `validation` (`discrepancies` need review; `warnings` are advisory completeness notes). Resending the same `idempotency_key` and payload returns the same case with `replayed: true`; this is not an exactly-once guarantee for concurrent duplicate calls.
+The result lists each record with `outcomes[].record_id`, `record_url`, `next_steps`, `attachments[].sha256`, `approval_state: "pending_review"` and `validation` (`discrepancies` need review; `warnings` are advisory completeness notes). Record-oriented tools (`records_capture_record`, `records_get_record`, `records_search_records`) accept `record_id` and coexist with compatibility aliases (`records_capture_case`, `records_get_case`, `records_search_cases`). Supplying `group_id` requires `scope_kind: "group"`; empty captures are rejected. Negative discount/adjustment lines use `kind: "discount"` or `"adjustment"`. Resending the same `idempotency_key` and payload returns the same record with `replayed: true`; this is not an exactly-once guarantee for concurrent duplicate calls.
 
 ## 6. Submitting a Proposal Example
 

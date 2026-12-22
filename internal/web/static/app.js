@@ -613,7 +613,7 @@ function renderUpload() {
 function renderDetail() {
   const c = state.activeCase;
   const f = state.draftFacts;
-  if (!c || !f) return `<div class="empty">No case selected.</div>`;
+  if (!c || !f) return `<div class="empty">No record selected.</div>`;
 
   const atts = c.attachments || [];
   const curAtt = atts[state.fileIndex] || atts[0];
@@ -623,7 +623,7 @@ function renderDetail() {
   const vendors = state.context.vendors || [];
   const cur = f.currency || 'AUD';
 
-  let previewHTML = '<div class="empty">No attachments on this case.</div>';
+  let previewHTML = '<div class="empty">No attachments on this record.</div>';
   if (curAtt) {
     const contentURL = `/api/v1/cases/${encodeURIComponent(c.id)}/attachments/${encodeURIComponent(curAtt.id)}/content`;
     if (curAtt.mime_type.startsWith('image/')) {
@@ -644,7 +644,7 @@ function renderDetail() {
 
   return `
     <div class="bread">
-      <button id="backBtn">← Back</button> / Case <code>${esc(c.id)}</code> · Rev <code>${esc(c.revision_id.slice(0, 8))}</code>
+      <button id="backBtn">← Back</button> / Record <code>${esc(c.id)}</code> · Rev <code>${esc(c.revision_id.slice(0, 8))}</code>
     </div>
     <div class="heading">
       <div>
@@ -2053,7 +2053,7 @@ document.addEventListener('change', async (e) => {
         scope: { kind: sk, group_id: gid || undefined },
       });
       await openCase(updated.id);
-      toast('Moved case scope');
+      toast('Moved record scope');
       return;
     }
     if (t.id === 'splitToggle') {
