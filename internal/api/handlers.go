@@ -1000,6 +1000,34 @@ func (s *Server) handleListAITasks(w http.ResponseWriter, r *http.Request, actor
 	writeJSON(w, http.StatusOK, map[string]any{"items": tasks})
 }
 
+func (s *Server) handleCreateInfoRequest(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var in records.CreateInformationRequestInput
+	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	res, err := s.svc.CreateInformationRequest(r.Context(), actor, r.PathValue("case_id"), in)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleResolveInfoRequest(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var in records.ResolveInformationRequestInput
+	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	res, err := s.svc.ResolveInformationRequest(r.Context(), actor, r.PathValue("case_id"), r.PathValue("request_id"), in)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleClaimAITask(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
 	var in records.ClaimAITaskInput
 	_ = decodeJSONBody(r, &in, 1<<20) // optional body

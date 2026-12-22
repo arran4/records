@@ -303,6 +303,21 @@ type SubmitProposalInput struct {
 	Comment               string             `json:"comment,omitempty" jsonschema:"Reviewer-facing explanation"`
 }
 
+type RequestInformationInput struct {
+	RecordID string `json:"record_id,omitempty" jsonschema:"Target record UUID"`
+	CaseID   string `json:"case_id,omitempty" jsonschema:"Deprecated alias for record_id"`
+	Question string `json:"question" jsonschema:"Missing information question or clarification needed"`
+	Blocking bool   `json:"blocking,omitempty" jsonschema:"True when this question blocks confident extraction or approval"`
+}
+
+type ResolveInformationInput struct {
+	RecordID       string `json:"record_id,omitempty" jsonschema:"Target record UUID"`
+	CaseID         string `json:"case_id,omitempty" jsonschema:"Deprecated alias for record_id"`
+	RequestID      string `json:"request_id" jsonschema:"Information request UUID"`
+	Resolve        bool   `json:"resolve" jsonschema:"True to mark resolved; false to reopen"`
+	ResolutionNote string `json:"resolution_note,omitempty" jsonschema:"Optional resolution answer or note"`
+}
+
 type AddCommentInput struct {
 	RecordID string `json:"record_id,omitempty" jsonschema:"Target record UUID"`
 	CaseID   string `json:"case_id,omitempty" jsonschema:"Deprecated alias for record_id"`
@@ -1144,6 +1159,44 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 			Comment:               in.Comment,
 		})
 		return nil, c, formatErr(err)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_request_information",
+		Description: "Add an explicit open missing-information question/request to a record without stranding queued AI work.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RequestInformationInput) (*mcp.CallToolResult, *domain.InformationRequest, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		rid, err := resolveRecordID(in.RecordID, in.CaseID, true)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		req, err := svc.CreateInformationRequest(ctx, actor, rid, records.CreateInformationRequestInput{
+			Question: in.Question,
+			Blocking: in.Blocking,
+		})
+		return nil, req, formatErr(err)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_resolve_information_request",
+		Description: "Resolve or reopen an explicit information request on a record.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ResolveInformationInput) (*mcp.CallToolResult, *domain.InformationRequest, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		rid, err := resolveRecordID(in.RecordID, in.CaseID, true)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		req, err := svc.ResolveInformationRequest(ctx, actor, rid, in.RequestID, records.ResolveInformationRequestInput{
+			Resolve:        in.Resolve,
+			ResolutionNote: in.ResolutionNote,
+		})
+		return nil, req, formatErr(err)
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{

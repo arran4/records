@@ -707,7 +707,7 @@ func (s *Records) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 		where = append(where, `c.in_human_triage = 1`)
 	case "human_review":
 		where = append(where, `c.in_human_review = 1`)
-	case "ai_processing":
+	case "ai_processing", "ai_queue":
 		where = append(where, `c.in_ai_processing = 1`)
 	case "needs_information":
 		where = append(where, `c.in_needs_info = 1`)
@@ -1186,8 +1186,68 @@ func (s *Records) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain
 		c.HasAIProposal = true
 	}
 	c.AIStatus = computeCaseAIStatus(&c)
+	c.AIEligible = c.ApprovalState != domain.StateArchived &&
+		(c.ProcessingMode == domain.ModeNormal || (c.ProcessingMode == domain.ModeHumanFirst && c.AIReleased))
+
+	if reqRows, rErr := q.ListInformationRequestsByCase(ctx, caseID); rErr == nil {
+		for _, rr := range reqRows {
+			ir := domain.InformationRequest{
+				ID:                rr.ID,
+				CaseID:            rr.CaseID,
+				Question:          rr.Question,
+				AuthorActorID:     rr.AuthorActorID,
+				AuthorKind:        rr.AuthorKind,
+				AuthorName:        rr.AuthorName,
+				Blocking:          rr.Blocking == 1,
+				Status:            rr.Status,
+				ResolutionNote:    rr.ResolutionNote,
+				ResolvedByActorID: rr.ResolvedByActorID,
+				ResolvedByName:    rr.ResolvedByName,
+				ResolvedAt:        rr.ResolvedAt,
+				CreatedAt:         rr.CreatedAt,
+				UpdatedAt:         rr.UpdatedAt,
+			}
+			if ir.Status == "open" {
+				c.OpenInfoRequestCount++
+			}
+			c.InformationRequests = append(c.InformationRequests, ir)
+		}
+	}
+	c.LifecycleStage = computeLifecycleStage(&c)
 
 	return &c, nil
+}
+
+func factsPopulated(f domain.RecordFacts) bool {
+	return strings.TrimSpace(f.VendorName) != "" ||
+		strings.TrimSpace(f.RecordDate) != "" ||
+		f.TotalMinor != nil ||
+		len(f.Lines) > 0
+}
+
+func computeLifecycleStage(c *domain.Case) string {
+	switch c.ApprovalState {
+	case domain.StateArchived:
+		return domain.LifecycleArchived
+	case domain.StateApproved:
+		if !c.HasPendingProposal {
+			return domain.LifecycleApproved
+		}
+	case domain.StateApprovedWithDiscrepancy:
+		if !c.HasPendingProposal {
+			return domain.LifecycleApprovedWithDiscrepancy
+		}
+	}
+	if c.PendingAITask != nil && c.PendingAITask.State == "leased" {
+		return domain.LifecycleProcessing
+	}
+	if (c.PendingAITask != nil && c.PendingAITask.State == "queued") || c.AIStatus == "queued" {
+		return domain.LifecycleAIQueued
+	}
+	if c.HasPendingProposal || c.HasAIProposal || factsPopulated(c.Facts) {
+		return domain.LifecycleReadyForReview
+	}
+	return domain.LifecycleAwaitingPopulation
 }
 
 func computeCaseAIStatus(c *domain.Case) string {

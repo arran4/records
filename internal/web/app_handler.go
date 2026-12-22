@@ -87,6 +87,8 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("POST /records/{id}/scope", h.handleRecordScopePost)
 	h.mux.HandleFunc("POST /records/{id}/processing-mode", h.handleRecordModePost)
 	h.mux.HandleFunc("POST /records/{id}/comments", h.handleRecordCommentPost)
+	h.mux.HandleFunc("POST /records/{id}/information-requests", h.handleRecordInfoRequestPost)
+	h.mux.HandleFunc("POST /records/{id}/information-requests/{req_id}", h.handleRecordInfoResolvePost)
 	h.mux.HandleFunc("POST /records/{id}/archive", h.handleRecordArchivePost)
 	h.mux.HandleFunc("GET /uncategorized", h.handleUncategorized)
 
@@ -544,6 +546,30 @@ func buildCopyAIPrompt(c *domain.Case) string {
 	return fmt.Sprintf("Process Records record %s: call records_prepare_record_processing with record_id=%q, inspect all attached evidence with records_read_attachment, extract merchant/date/totals/all legible line items in integer minor units, and submit a pending_review proposal with records_submit_proposal (do not approve or invent missing facts).", c.ID, c.ID)
 }
 
+func lifecycleLabel(stage string) string {
+	switch stage {
+	case domain.LifecycleAwaitingPopulation:
+		return "Awaiting population"
+	case domain.LifecycleAIQueued:
+		return "AI queued"
+	case domain.LifecycleProcessing:
+		return "Processing"
+	case domain.LifecycleReadyForReview:
+		return "Ready for review"
+	case domain.LifecycleApproved:
+		return "Approved"
+	case domain.LifecycleApprovedWithDiscrepancy:
+		return "Approved (discrepancy)"
+	case domain.LifecycleArchived:
+		return "Archived"
+	default:
+		if stage == "" {
+			return "Draft"
+		}
+		return strings.ReplaceAll(stage, "_", " ")
+	}
+}
+
 func toRecordRows(items []domain.Case) []RecordRowView {
 	rows := make([]RecordRowView, 0, len(items))
 	for _, c := range items {
@@ -585,6 +611,9 @@ func toRecordRows(items []domain.Case) []RecordRowView {
 			AmountDisplay:    amt,
 			ApprovalState:    string(c.ApprovalState),
 			ApprovalLabel:    strings.ReplaceAll(string(c.ApprovalState), "_", " "),
+			LifecycleStage:   c.LifecycleStage,
+			LifecycleLabel:   lifecycleLabel(c.LifecycleStage),
+			OpenInfoRequests: c.OpenInfoRequestCount,
 			QueueTags:        c.QueueMemberships,
 			AttachmentCount:  len(c.Attachments),
 			SplitEnabled:     c.Facts.SplitEnabled,
@@ -605,7 +634,7 @@ func buildQueueTabs(basePath string, extra url.Values, active string, counts dom
 		{"all_active", "All active", counts.AllActive},
 		{"human_triage", "Triage", counts.HumanTriage},
 		{"human_review", "Review", counts.HumanReview},
-		{"ai_processing", "AI processing", counts.AIProcessing},
+		{"ai_processing", "AI Queue", counts.AIProcessing},
 		{"needs_information", "Needs info", counts.NeedsInformation},
 		{"history", "History", counts.History},
 	}

@@ -465,6 +465,21 @@ func (s *Records) NeedsInformation(ctx context.Context, actor *domain.Actor, cas
 				return err
 			}
 		}
+		if comment := strings.TrimSpace(in.Comment); comment != "" {
+			if err := q.InsertInformationRequest(ctx, sqlc.InsertInformationRequestParams{
+				ID:            id.New(),
+				CaseID:        caseID,
+				Question:      comment,
+				AuthorActorID: actor.AccountID,
+				AuthorKind:    string(actor.Kind),
+				AuthorName:    actor.DisplayName,
+				Blocking:      0,
+				CreatedAt:     now,
+				UpdatedAt:     now,
+			}); err != nil {
+				return err
+			}
+		}
 		if err := s.appendEventTx(ctx, q, caseID, targetRevID, state.CurrentRevisionID, actor, "needs_information", in.Comment, nil, now); err != nil {
 			return err
 		}
