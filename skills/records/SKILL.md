@@ -33,8 +33,8 @@ When the user hands you receipt photos or documents and asks you to add them, do
 3. **Claim a task lease**: When working from `records_list_ai_tasks`, call `records_claim_ai_task` (`task_id` or `record_id`, optional `base_revision_id`) to acquire a time-bounded `lease_id` and read full record details, timeline history, and group context.
 4. **Read all case evidence**:
    - Inspect `attachments` on the case (`role: "original"` and `"preview"`).
-   - Fetch attachments up to 5 MiB using `records_read_attachment`.
-   - If an attachment exceeds 5 MiB (common for high-resolution phone photos or multi-page PDFs), inspect any derived `preview` attachment via MCP or download the exact original bytes via authenticated REST `GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content` using the same Bearer token.
+   - Fetch attachments using `records_read_attachment` (`mode`: `auto` default, `preview`, `download_url`, or `base64`). For JPEG/PNG images it returns a bounded native MCP `ImageContent` preview (≤512 KiB / ≤1600px, leaving the original untouched on disk) plus compact metadata and a short-lived read-only `download_url` for the verbatim original.
+   - Use `records_prepare_evidence_download` to mint a short-lived signed HTTPS download URL without exposing bearer tokens, or download the exact original bytes via authenticated REST `GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content` using the same Bearer token (for non-image attachments >5 MiB).
 5. **Account for human feedback & previous revisions**: Read `capture_note`, `history` comments (especially redo instructions), prior `revisions`, and active `rules`. Preserve existing human-edited fields unless a newer comment explicitly asks to revise them.
 6. **Extract structured facts**:
    - **Document kind & vendor**: Set `document_kind` (`receipt`, `invoice`, `message`, `document`, `other`), reuse canonical `vendor_id` / `vendor_location_id` when matching known merchants/branches, otherwise provide clean `vendor_name` / `vendor_location_name`.

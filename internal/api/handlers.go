@@ -866,6 +866,34 @@ func (s *Server) handleReadAttachment(w http.ResponseWriter, r *http.Request, ac
 	_, _ = io.Copy(w, f)
 }
 
+func (s *Server) handlePrepareDownload(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	dl, err := s.svc.PrepareEvidenceDownload(r.Context(), actor, r.PathValue("case_id"), r.PathValue("attachment_id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, dl)
+}
+
+// handleDownloadEvidence serves verbatim attachment bytes authorized solely by a
+// short-lived signed ?sig= token. Query parameters are never logged by requestLoggingMiddleware.
+func (s *Server) handleDownloadEvidence(w http.ResponseWriter, r *http.Request) {
+	sig := strings.TrimSpace(r.URL.Query().Get("sig"))
+	att, f, err := s.svc.OpenEvidenceDownload(r.Context(), r.PathValue("download_id"), sig)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	defer f.Close()
+
+	forceDownload := r.URL.Query().Get("download") == "1" || r.URL.Query().Get("download") == "true"
+	storage.SetContentHeaders(w, att.MimeType, att.Name, forceDownload)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("ETag", `"`+att.SHA256+`"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, f)
+}
+
 func (s *Server) handleAddComment(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
 	var in struct {
 		Comment string `json:"comment"`

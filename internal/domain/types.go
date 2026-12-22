@@ -445,6 +445,21 @@ type EvidenceUpload struct {
 	CreatedAt      string   `json:"created_at"`
 }
 
+// EvidenceDownload represents a short-lived, read-only signed HTTP download link for one attachment.
+type EvidenceDownload struct {
+	DownloadID   string `json:"download_id"`
+	RecordID     string `json:"record_id"`
+	AttachmentID string `json:"attachment_id"`
+	Role         string `json:"role"`
+	Filename     string `json:"filename"`
+	MimeType     string `json:"mime_type"`
+	SizeBytes    int64  `json:"size_bytes"`
+	SHA256       string `json:"sha256"`
+	DownloadURL  string `json:"download_url"`
+	ExpiresAt    string `json:"expires_at"`
+	CreatedAt    string `json:"created_at"`
+}
+
 type CaseRevision struct {
 	ID                  string           `json:"id"`
 	CaseID              string           `json:"case_id"`

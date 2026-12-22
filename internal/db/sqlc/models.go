@@ -193,6 +193,17 @@ type CredentialRotation struct {
 	CreatedAt      string
 }
 
+type EvidenceDownload struct {
+	ID                 string
+	OwnerAccountID     string
+	CreatedByActorKind string
+	CaseID             string
+	AttachmentID       string
+	TokenHash          string
+	ExpiresAt          string
+	CreatedAt          string
+}
+
 type EvidenceUpload struct {
 	ID                 string
 	OwnerAccountID     string
