@@ -56,6 +56,7 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 		report.BlockingErrors = append(report.BlockingErrors, "discount_minor cannot be negative")
 	}
 
+	facts.Title = strings.TrimSpace(facts.Title)
 	facts.Labels = cleanStrings(facts.Labels)
 
 	switch facts.Itemisation {
@@ -84,7 +85,17 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 		}
 		lineIDs[ln.ID] = true
 
-		if strings.TrimSpace(ln.Description) == "" {
+		ln.Description = strings.TrimSpace(ln.Description)
+		ln.ObservedDescription = strings.TrimSpace(ln.ObservedDescription)
+		ln.NormalizedName = strings.TrimSpace(ln.NormalizedName)
+		if ln.Description == "" {
+			if ln.NormalizedName != "" {
+				ln.Description = ln.NormalizedName
+			} else if ln.ObservedDescription != "" {
+				ln.Description = ln.ObservedDescription
+			}
+		}
+		if ln.Description == "" {
 			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %d is missing description", i+1))
 		}
 		switch ln.Kind {

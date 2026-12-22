@@ -42,13 +42,19 @@ type RecordRowView struct {
 	ID               string
 	URL              string
 	Title            string
+	MerchantLocation string
 	Subtitle         string
 	ScopeDisplayName string
 	DocumentKind     string
 	RecordDate       string
+	CreatedDate      string
+	ApprovedDate     string
 	AmountDisplay    string
 	ApprovalState    string
 	ApprovalLabel    string
+	LifecycleStage   string
+	LifecycleLabel   string
+	OpenInfoRequests int
 	QueueTags        []string
 	AttachmentCount  int
 	SplitEnabled     bool
@@ -70,7 +76,10 @@ type AuthView struct {
 type InboxView struct {
 	ActiveQueue string
 	Query       string
+	SortBy      string
+	SortDir     string
 	SearchURL   string
+	RefreshURL  string
 	Tabs        []TabItem
 	Rows        []RecordRowView
 	NextURL     string
@@ -82,8 +91,13 @@ type RecordsView struct {
 	Query        string
 	DocumentKind string
 	Split        string
+	Labels       string
+	LabelMatch   string
+	SortBy       string
+	SortDir      string
 	Warranty     bool
 	SearchURL    string
+	RefreshURL   string
 	ResetURL     string
 	Rows         []RecordRowView
 	NextURL      string
@@ -160,12 +174,14 @@ type SplitGroupOption struct {
 
 // LineItemView represents one editable line item in record review.
 type LineItemView struct {
-	Index      int
-	ID         string
-	Kind       string
-	Desc       string
-	Qty        string
-	TotalInput string
+	Index               int
+	ID                  string
+	Kind                string
+	Desc                string
+	ObservedDescription string
+	NormalizedName      string
+	Qty                 string
+	TotalInput          string
 }
 
 // FundingRowView represents one merchant payment/funding row.
@@ -235,19 +251,52 @@ type ReviewActionsView struct {
 	CanRejectProposal bool
 }
 
+// ProvenanceView summarizes server-observed capture or processing origin.
+type ProvenanceView struct {
+	Channel           string
+	ActorName         string
+	ActorKind         string
+	ClientName        string
+	ObservedAt        string
+	SelfReportedModel string
+}
+
+// InfoRequestView represents one explicit information request on a record.
+type InfoRequestView struct {
+	ID             string
+	Question       string
+	AuthorName     string
+	AuthorKind     string
+	Blocking       bool
+	Status         string
+	ResolutionNote string
+	ResolvedByName string
+	CreatedAt      string
+	IsOpen         bool
+}
+
 // RecordDetailView drives /records/{id}, /records/{id}/review, and /records/{id}/evidence.
 type RecordDetailView struct {
 	ID                         string
 	RevisionID                 string
 	RevisionShort              string
 	Title                      string
+	TitleInput                 string
+	MerchantLocation           string
+	CaptureProvenance          *ProvenanceView
+	LastProcessingProvenance   *ProvenanceView
 	ScopeKind                  string
 	ScopeGroupID               string
 	ScopeValue                 string
 	ScopeDisplayName           string
 	ProcessingMode             string
+	AIEligible                 bool
 	ApprovalState              string
 	ApprovalLabel              string
+	LifecycleStage             string
+	LifecycleLabel             string
+	OpenInfoRequestCount       int
+	InformationRequests        []InfoRequestView
 	QueueTags                  []string
 	CaptureNote                string
 	AttachMode                 bool

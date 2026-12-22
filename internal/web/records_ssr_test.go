@@ -377,6 +377,240 @@ func TestCopyAIPromptControl_DetailAndQueueViews(t *testing.T) {
 	}
 }
 
+func TestTitlesItemNamesAndProvenanceSSR(t *testing.T) {
+	ctx := context.Background()
+	svc, ts := newSSRTestServer(t)
+
+	aliceAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		DisplayName: "Alice",
+		Email:       "alice@example.test",
+		Password:    "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := &domain.Actor{Kind: domain.ActorHuman, AccountID: aliceAcc.ID, DisplayName: aliceAcc.DisplayName, Email: aliceAcc.Email, IsAdmin: true}
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectHTTPClient(jar)
+	loginSSR(t, hc, ts.URL, "alice@example.test", "password123")
+
+	tot := int64(1850)
+	capRes, err := svc.CaptureCases(records.WithProvenance(ctx, domain.Provenance{Channel: "web"}), alice, records.CaptureCaseInput{
+		ProcessingMode: domain.ModeNormal,
+		Facts: &domain.RecordFacts{
+			Title:              "Wednesday lunch",
+			DocumentKind:       domain.KindReceipt,
+			VendorName:         "Subway",
+			VendorLocationName: "Central",
+			RecordDate:         "2026-12-16",
+			Currency:           "AUD",
+			TotalMinor:         &tot,
+			Itemisation:        "complete",
+			PaymentStatus:      domain.PaymentPaid,
+			Funding:            []domain.Contribution{{Payer: domain.PartyRef{Kind: domain.PartyMember, ID: aliceAcc.ID}, AmountMinor: &tot, Provenance: "explicit"}},
+			Lines: []domain.LineItem{{
+				ObservedDescription: "FTL ITL BMT",
+				NormalizedName:      "Footlong Italian BMT",
+				Quantity:            "1",
+				LineTotalMinor:      &tot,
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rid := capRes[0].ID
+
+	getPage := func(u string) string {
+		t.Helper()
+		resp, err := hc.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d", u, resp.StatusCode)
+		}
+		return string(b)
+	}
+
+	inboxBody := getPage(ts.URL + "/inbox")
+	for _, want := range []string{"Merchant / Location", "Wednesday lunch", "Subway — Central"} {
+		if !strings.Contains(inboxBody, want) {
+			t.Fatalf("inbox missing %q", want)
+		}
+	}
+
+	detailBody := getPage(ts.URL + "/records/" + rid)
+	for _, want := range []string{"Wednesday lunch", "name=\"title\"", "FTL ITL BMT", "Footlong Italian BMT", "Provenance:", "Captured via <b>web</b>"} {
+		if !strings.Contains(detailBody, want) {
+			t.Fatalf("record detail missing %q", want)
+		}
+	}
+}
+
+func TestWorkflowLifecycleAIQueueAndInfoRequests(t *testing.T) {
+	ctx := context.Background()
+	svc, ts := newSSRTestServer(t)
+
+	aliceAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		DisplayName: "Alice",
+		Email:       "alice@example.test",
+		Password:    "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := &domain.Actor{Kind: domain.ActorHuman, AccountID: aliceAcc.ID, DisplayName: aliceAcc.DisplayName, Email: aliceAcc.Email, IsAdmin: true}
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectHTTPClient(jar)
+	loginSSR(t, hc, ts.URL, "alice@example.test", "password123")
+
+	capRes, err := svc.CaptureCases(ctx, alice, records.CaptureCaseInput{
+		ProcessingMode: domain.ModeNormal,
+		CaptureNote:    "Bakery receipt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rid := capRes[0].ID
+
+	getPage := func(u string) string {
+		t.Helper()
+		resp, err := hc.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d", u, resp.StatusCode)
+		}
+		return string(b)
+	}
+
+	inboxBody := getPage(ts.URL + "/inbox")
+	if !strings.Contains(inboxBody, "AI Queue") || !strings.Contains(inboxBody, "AI queued") {
+		t.Fatalf("expected AI Queue tab label and AI queued lifecycle badge on /inbox")
+	}
+
+	detailBody := getPage(ts.URL + "/records/" + rid)
+	if !strings.Contains(detailBody, "AI: <b>Eligible</b>") || !strings.Contains(detailBody, "AI queued") {
+		t.Fatalf("expected AI eligibility and lifecycle stage on record detail")
+	}
+	csrf := html.UnescapeString(extractHidden(t, detailBody, "csrf_token"))
+
+	addResp, err := hc.PostForm(ts.URL+"/records/"+rid+"/information-requests", url.Values{
+		"csrf_token": {csrf},
+		"question":   {"Need itemized tax breakdown"},
+		"blocking":   {"true"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = addResp.Body.Close()
+	if addResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("POST info request = %d, want 303", addResp.StatusCode)
+	}
+
+	afterAdd, err := svc.GetCase(ctx, alice, rid)
+	if err != nil || len(afterAdd.InformationRequests) != 1 || afterAdd.PendingAITask == nil {
+		t.Fatalf("expected 1 info request and preserved queued AI task, got err=%v reqs=%d task=%+v", err, len(afterAdd.InformationRequests), afterAdd.PendingAITask)
+	}
+	reqID := afterAdd.InformationRequests[0].ID
+
+	detailWithQ := getPage(ts.URL + "/records/" + rid)
+	if !strings.Contains(detailWithQ, "Need itemized tax breakdown") || !strings.Contains(detailWithQ, "Blocking") {
+		t.Fatalf("expected open blocking question rendered on record detail")
+	}
+
+	resResp, err := hc.PostForm(ts.URL+"/records/"+rid+"/information-requests/"+reqID, url.Values{
+		"csrf_token":      {csrf},
+		"action":          {"resolve"},
+		"resolution_note": {"Tax is $1.20"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resResp.Body.Close()
+	afterRes, _ := svc.GetCase(ctx, alice, rid)
+	if afterRes.OpenInfoRequestCount != 0 {
+		t.Fatalf("expected resolved info request, got open=%d", afterRes.OpenInfoRequestCount)
+	}
+}
+
+func TestRefreshSortAndLabelsSSR(t *testing.T) {
+	ctx := context.Background()
+	svc, ts := newSSRTestServer(t)
+
+	aliceAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		DisplayName: "Alice",
+		Email:       "alice@example.test",
+		Password:    "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := &domain.Actor{Kind: domain.ActorHuman, AccountID: aliceAcc.ID, DisplayName: aliceAcc.DisplayName, Email: aliceAcc.Email, IsAdmin: true}
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectHTTPClient(jar)
+	loginSSR(t, hc, ts.URL, "alice@example.test", "password123")
+
+	tot := int64(500)
+	cRes, err := svc.CaptureCases(ctx, alice, records.CaptureCaseInput{
+		ProcessingMode: domain.ModeHumanOnly,
+		Facts: &domain.RecordFacts{
+			DocumentKind:  domain.KindReceipt,
+			VendorName:    "Labelled Cafe",
+			RecordDate:    "2026-12-01",
+			Currency:      "AUD",
+			TotalMinor:    &tot,
+			Itemisation:   "summary_only",
+			PaymentStatus: domain.PaymentPaid,
+			Labels:        []string{"redo", "coffee"},
+			Funding:       []domain.Contribution{{Payer: domain.PartyRef{Kind: domain.PartyMember, ID: aliceAcc.ID}, AmountMinor: &tot, Provenance: "explicit"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ApproveRevision(ctx, alice, cRes[0].ID, records.ApproveInput{BaseRevisionID: cRes[0].RevisionID}); err != nil {
+		t.Fatal(err)
+	}
+
+	getPage := func(u string) string {
+		t.Helper()
+		resp, err := hc.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d", u, resp.StatusCode)
+		}
+		return string(b)
+	}
+
+	recBody := getPage(ts.URL + "/records?labels=redo&label_match=all&sort_by=approved_at&sort_dir=asc")
+	for _, want := range []string{"Refresh", "Labelled Cafe", "value=\"redo\"", "Approved ", "name=\"sort_by\""} {
+		if !strings.Contains(recBody, want) {
+			t.Fatalf("/records missing %q", want)
+		}
+	}
+	inboxBody := getPage(ts.URL + "/inbox?sort_by=created_at&sort_dir=desc")
+	for _, want := range []string{"Refresh", "Sort: Upload date", "name=\"sort_dir\""} {
+		if !strings.Contains(inboxBody, want) {
+			t.Fatalf("/inbox missing %q", want)
+		}
+	}
+	detailBody := getPage(ts.URL + "/records/" + cRes[0].ID)
+	if !strings.Contains(detailBody, ">Refresh</a>") {
+		t.Fatalf("/records/{id} missing GET Refresh control")
+	}
+}
+
 func TestEvidenceRetakesAndDerivedRotateSSR(t *testing.T) {
 	ctx := context.Background()
 	svc, ts := newSSRTestServer(t)

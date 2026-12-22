@@ -670,10 +670,19 @@ func TestInboxFallbackThenAgentProcesses(t *testing.T) {
 	claim := callToolJSON(t, s, "records_claim_ai_task", map[string]any{"task_id": tasks[0].(map[string]any)["task"].(map[string]any)["id"]})
 	cs := claim["case"].(map[string]any)
 	att := cs["attachments"].([]any)[0].(map[string]any)
-	read := callToolJSON(t, s, "records_read_attachment", map[string]any{"case_id": cs["id"], "attachment_id": att["id"]})
-	got, err := base64.StdEncoding.DecodeString(read["content_base64"].(string))
-	if err != nil || !bytes.Equal(got, raw) {
-		t.Fatal("agent did not receive the original image bytes")
+	readRes, err := s.CallTool(t.Context(), &mcp.CallToolParams{Name: "records_read_attachment", Arguments: map[string]any{"case_id": cs["id"], "attachment_id": att["id"]}})
+	if err != nil || readRes.IsError {
+		t.Fatalf("records_read_attachment failed: %v %+v", err, readRes)
+	}
+	if readRes.StructuredContent != nil {
+		t.Fatalf("expected nil StructuredContent to avoid 2x payload duplication, got %T", readRes.StructuredContent)
+	}
+	if len(readRes.Content) != 2 {
+		t.Fatalf("expected text metadata + native ImageContent, got %d blocks", len(readRes.Content))
+	}
+	imgContent, ok := readRes.Content[1].(*mcp.ImageContent)
+	if !ok || !bytes.Equal(imgContent.Data, raw) {
+		t.Fatal("agent did not receive the original image bytes via native ImageContent")
 	}
 	callToolJSON(t, s, "records_submit_proposal", map[string]any{
 		"case_id": cs["id"], "base_revision_id": cs["revision_id"], "lease_id": claim["task"].(map[string]any)["lease_id"],

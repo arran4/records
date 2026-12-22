@@ -485,6 +485,9 @@ func (s *Server) handleListCases(w http.ResponseWriter, r *http.Request, actor *
 		b := false
 		splitPtr = &b
 	}
+	var labels []string
+	labels = append(labels, q["labels"]...)
+	labels = append(labels, q["label"]...)
 	res, err := s.svc.ListCases(r.Context(), actor, records.ListCasesFilter{
 		View:             q.Get("view"),
 		GroupID:          q.Get("group_id"),
@@ -495,11 +498,14 @@ func (s *Server) handleListCases(w http.ResponseWriter, r *http.Request, actor *
 		HasWarranty:      q.Get("warranty") == "true" || q.Get("warranty") == "1",
 		VendorID:         q.Get("vendor_id"),
 		VendorLocationID: q.Get("vendor_location_id"),
-		Label:            q.Get("label"),
+		Labels:           labels,
+		LabelMatch:       q.Get("label_match"),
 		Currency:         q.Get("currency"),
 		DateFrom:         q.Get("date_from"),
 		DateTo:           q.Get("date_to"),
 		Query:            q.Get("q"),
+		SortBy:           q.Get("sort_by"),
+		SortDir:          q.Get("sort_dir"),
 		Cursor:           q.Get("cursor"),
 		Limit:            limit,
 	})
@@ -891,6 +897,34 @@ func (s *Server) handleReadAttachment(w http.ResponseWriter, r *http.Request, ac
 	_, _ = io.Copy(w, f)
 }
 
+func (s *Server) handlePrepareDownload(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	dl, err := s.svc.PrepareEvidenceDownload(r.Context(), actor, r.PathValue("case_id"), r.PathValue("attachment_id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, dl)
+}
+
+// handleDownloadEvidence serves verbatim attachment bytes authorized solely by a
+// short-lived signed ?sig= token. Query parameters are never logged by requestLoggingMiddleware.
+func (s *Server) handleDownloadEvidence(w http.ResponseWriter, r *http.Request) {
+	sig := strings.TrimSpace(r.URL.Query().Get("sig"))
+	att, f, err := s.svc.OpenEvidenceDownload(r.Context(), r.PathValue("download_id"), sig)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	defer f.Close()
+
+	forceDownload := r.URL.Query().Get("download") == "1" || r.URL.Query().Get("download") == "true"
+	storage.SetContentHeaders(w, att.MimeType, att.Name, forceDownload)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("ETag", `"`+att.SHA256+`"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, f)
+}
+
 func (s *Server) handleAddComment(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
 	var in struct {
 		Comment string `json:"comment"`
@@ -1023,6 +1057,48 @@ func (s *Server) handleListAITasks(w http.ResponseWriter, r *http.Request, actor
 		tasks = []records.AITaskView{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": tasks})
+}
+
+func (s *Server) handleBatchReprocess(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var in records.BatchReprocessInput
+	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	res, err := s.svc.BatchReprocessRecords(r.Context(), actor, in)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleCreateInfoRequest(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var in records.CreateInformationRequestInput
+	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	res, err := s.svc.CreateInformationRequest(r.Context(), actor, r.PathValue("case_id"), in)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleResolveInfoRequest(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var in records.ResolveInformationRequestInput
+	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	res, err := s.svc.ResolveInformationRequest(r.Context(), actor, r.PathValue("case_id"), r.PathValue("request_id"), in)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleClaimAITask(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {

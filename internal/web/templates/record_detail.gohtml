@@ -7,11 +7,12 @@
 <div class="heading">
   <div>
     <h1>{{$d.Title}}</h1>
-    <p>{{$d.ScopeDisplayName}} · Mode: <b>{{$d.ProcessingMode}}</b> · {{len $d.Attachments}} attachment(s)</p>
+    <p>{{$d.ScopeDisplayName}} · Mode: <b>{{$d.ProcessingMode}}</b> · AI: <b>{{if $d.AIEligible}}Eligible{{else}}Hidden from AI{{end}}</b> · {{len $d.Attachments}} attachment(s)</p>
   </div>
   <div>
-    <span class="tag {{$d.ApprovalState}}">{{$d.ApprovalLabel}}</span>
-    {{range $d.QueueTags}} <span class="tag {{.}}">{{.}}</span>{{end}}
+    <a href="/records/{{$d.ID}}" data-fragment class="btn" style="margin-right:8px">Refresh</a>
+    <span class="tag {{$d.LifecycleStage}}">{{$d.LifecycleLabel}}</span>
+    {{if gt $d.OpenInfoRequestCount 0}}<span class="tag warn">{{$d.OpenInfoRequestCount}} open question(s)</span>{{end}}
   </div>
 </div>
 
@@ -157,6 +158,59 @@
         </details>
       </div>
       {{end}}
+      {{if or $d.CaptureProvenance $d.LastProcessingProvenance}}
+      <div class="pad stack" style="border-top:1px solid var(--line);gap:4px">
+        <small><b>Provenance:</b></small>
+        {{if $d.CaptureProvenance}}
+        <small class="muted">Captured via <b>{{$d.CaptureProvenance.Channel}}</b>{{if $d.CaptureProvenance.ClientName}} ({{$d.CaptureProvenance.ClientName}}){{end}} · {{$d.CaptureProvenance.ActorName}} ({{$d.CaptureProvenance.ActorKind}}) · {{$d.CaptureProvenance.ObservedAt}}</small>
+        {{end}}
+        {{if $d.LastProcessingProvenance}}
+        <small class="muted">Last processed via <b>{{$d.LastProcessingProvenance.Channel}}</b>{{if $d.LastProcessingProvenance.ClientName}} ({{$d.LastProcessingProvenance.ClientName}}){{end}} · {{$d.LastProcessingProvenance.ActorName}} ({{$d.LastProcessingProvenance.ActorKind}}) · {{$d.LastProcessingProvenance.ObservedAt}}{{if $d.LastProcessingProvenance.SelfReportedModel}} · model (self-reported): <code>{{$d.LastProcessingProvenance.SelfReportedModel}}</code>{{end}}</small>
+        {{end}}
+      </div>
+      {{end}}
+    </div>
+
+    <div class="card pad stack">
+      <div class="row"><h2>Information requests</h2><small>{{$d.OpenInfoRequestCount}} open / {{len $d.InformationRequests}} total</small></div>
+      {{if $d.InformationRequests}}
+      <div class="stack">
+        {{range $d.InformationRequests}}
+        <div class="rule stack" style="gap:6px">
+          <div class="row wrap" style="justify-content:space-between;gap:6px">
+            <div>
+              <span class="tag {{if .IsOpen}}warn{{else}}approved{{end}}">{{if .IsOpen}}Open{{else}}Resolved{{end}}</span>
+              {{if .Blocking}}<span class="tag danger">Blocking</span>{{end}}
+              <strong>{{.Question}}</strong>
+            </div>
+            <small class="muted">{{.AuthorName}} ({{.AuthorKind}}) · {{.CreatedAt}}</small>
+          </div>
+          {{if and (not .IsOpen) .ResolutionNote}}<div class="muted">Answer: {{.ResolutionNote}}</div>{{end}}
+          <form method="post" action="/records/{{$d.ID}}/information-requests/{{.ID}}" class="row wrap" style="margin:0;gap:6px">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            {{if .IsOpen}}
+            <input type="hidden" name="action" value="resolve">
+            <input class="small-input" style="flex:1;min-width:160px" name="resolution_note" placeholder="Optional answer or note...">
+            <button type="submit">Resolve</button>
+            {{else}}
+            <input type="hidden" name="action" value="reopen">
+            <button type="submit">Reopen</button>
+            {{end}}
+          </form>
+        </div>
+        {{end}}
+      </div>
+      {{else}}
+      <p class="muted">No open information requests. Adding a question never cancels queued AI work.</p>
+      {{end}}
+      <form method="post" action="/records/{{$d.ID}}/information-requests" class="stack" style="border-top:1px solid var(--line);padding-top:8px">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <label class="field">Request missing information<input name="question" required placeholder="e.g. Confirm whether this receipt is reimbursable..."></label>
+        <div class="row wrap" style="justify-content:space-between;align-items:center">
+          <label class="row" style="gap:6px"><input type="checkbox" name="blocking" value="true"> Blocking question</label>
+          <button type="submit">+ Add question</button>
+        </div>
+      </form>
     </div>
 
     <form method="post" action="/records/{{$d.ID}}/draft" data-fragment class="stack">
@@ -167,6 +221,7 @@
       <div class="card">
         <div class="section"><h2>Record details</h2></div>
         <div class="pad fields">
+          <label class="field" style="grid-column:1 / -1">Record title<input name="title" value="{{$d.TitleInput}}" placeholder="Concise descriptive summary (e.g. Friday weekly groceries)"></label>
           <label class="field">Document kind
             <select name="document_kind">
               <option value="receipt"{{if eq $d.DocumentKind "receipt"}} selected{{end}}>receipt</option>
@@ -218,9 +273,11 @@
               <option value="discount"{{if eq .Kind "discount"}} selected{{end}}>discount</option>
               <option value="adjustment"{{if eq .Kind "adjustment"}} selected{{end}}>adjustment</option>
             </select>
-            <input class="small-input" style="flex:2;min-width:160px" name="line_desc" value="{{.Desc}}" placeholder="Item description">
-            <input class="small-input" style="width:70px" name="line_qty" value="{{.Qty}}" placeholder="Qty">
-            <input class="small-input" style="width:110px" name="line_total" value="{{.TotalInput}}" placeholder="0.00">
+            <input class="small-input" style="flex:2;min-width:140px" name="line_desc" value="{{.Desc}}" placeholder="Item description">
+            <input class="small-input" style="flex:1;min-width:120px" name="line_normalized" value="{{.NormalizedName}}" placeholder="Normalized name">
+            <input class="small-input" style="flex:1;min-width:120px" name="line_observed" value="{{.ObservedDescription}}" placeholder="Verbatim receipt text">
+            <input class="small-input" style="width:65px" name="line_qty" value="{{.Qty}}" placeholder="Qty">
+            <input class="small-input" style="width:100px" name="line_total" value="{{.TotalInput}}" placeholder="0.00">
             <button type="submit" name="submit_action" value="remove_line:{{.Index}}" title="Remove line">×</button>
           </div>
           {{end}}

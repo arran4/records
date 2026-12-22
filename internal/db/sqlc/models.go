@@ -146,6 +146,23 @@ type CaseEvent struct {
 	CreatedAt        string
 }
 
+type CaseInformationRequest struct {
+	ID                string
+	CaseID            string
+	Question          string
+	AuthorActorID     string
+	AuthorKind        string
+	AuthorName        string
+	Blocking          int64
+	Status            string
+	ResolutionNote    string
+	ResolvedByActorID sql.NullString
+	ResolvedByName    string
+	ResolvedAt        sql.NullString
+	CreatedAt         string
+	UpdatedAt         string
+}
+
 type CaseRevision struct {
 	ID                      string
 	CaseID                  string
@@ -195,6 +212,17 @@ type CredentialRotation struct {
 	ActorAccountID sql.NullString
 	GrantsRevoked  int64
 	CreatedAt      string
+}
+
+type EvidenceDownload struct {
+	ID                 string
+	OwnerAccountID     string
+	CreatedByActorKind string
+	CaseID             string
+	AttachmentID       string
+	TokenHash          string
+	ExpiresAt          string
+	CreatedAt          string
 }
 
 type EvidenceUpload struct {
