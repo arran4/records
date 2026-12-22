@@ -448,6 +448,21 @@ type EvidenceUpload struct {
 	CreatedAt      string   `json:"created_at"`
 }
 
+// EvidenceDownload represents a short-lived, read-only signed HTTP download link for one attachment.
+type EvidenceDownload struct {
+	DownloadID   string `json:"download_id"`
+	RecordID     string `json:"record_id"`
+	AttachmentID string `json:"attachment_id"`
+	Role         string `json:"role"`
+	Filename     string `json:"filename"`
+	MimeType     string `json:"mime_type"`
+	SizeBytes    int64  `json:"size_bytes"`
+	SHA256       string `json:"sha256"`
+	DownloadURL  string `json:"download_url"`
+	ExpiresAt    string `json:"expires_at"`
+	CreatedAt    string `json:"created_at"`
+}
+
 type CaseRevision struct {
 	ID                  string           `json:"id"`
 	CaseID              string           `json:"case_id"`
@@ -511,35 +526,68 @@ type Provenance struct {
 	SelfReportedModel string `json:"self_reported_model,omitempty"`
 }
 
+// LifecycleStage is the single clear primary status shown for a record (#75).
+const (
+	LifecycleAwaitingPopulation      = "awaiting_population"
+	LifecycleAIQueued                = "ai_queued"
+	LifecycleProcessing              = "processing"
+	LifecycleReadyForReview          = "ready_for_review"
+	LifecycleApproved                = "approved"
+	LifecycleApprovedWithDiscrepancy = "approved_with_discrepancy"
+	LifecycleArchived                = "archived"
+)
+
+// InformationRequest represents an explicit missing-information question/note on a record.
+type InformationRequest struct {
+	ID                string `json:"id"`
+	CaseID            string `json:"case_id"`
+	Question          string `json:"question"`
+	AuthorActorID     string `json:"author_actor_id"`
+	AuthorKind        string `json:"author_kind"`
+	AuthorName        string `json:"author_name"`
+	Blocking          bool   `json:"blocking"`
+	Status            string `json:"status"` // open | resolved
+	ResolutionNote    string `json:"resolution_note,omitempty"`
+	ResolvedByActorID string `json:"resolved_by_actor_id,omitempty"`
+	ResolvedByName    string `json:"resolved_by_name,omitempty"`
+	ResolvedAt        string `json:"resolved_at,omitempty"`
+	CreatedAt         string `json:"created_at"`
+	UpdatedAt         string `json:"updated_at"`
+}
+
 type Case struct {
-	ID                       string           `json:"id"`
-	OwnerAccountID           string           `json:"owner_account_id"`
-	Scope                    Scope            `json:"scope"`
-	ScopeDisplayName         string           `json:"scope_display_name"`
-	RevisionID               string           `json:"revision_id"`
-	ApprovedRevisionID       string           `json:"approved_revision_id,omitempty"`
-	ProcessingMode           ProcessingMode   `json:"processing_mode"`
-	ApprovalState            ApprovalState    `json:"approval_state"`
-	HasPendingProposal       bool             `json:"has_pending_proposal"`
-	HasAIProposal            bool             `json:"has_ai_proposal"`
-	AIStatus                 string           `json:"ai_status"`
-	QueueMemberships         []string         `json:"queue_memberships"`
-	AIReleased               bool             `json:"ai_released"`
-	CaptureNote              string           `json:"capture_note,omitempty"`
-	CaptureProvenance        *Provenance      `json:"capture_provenance,omitempty"`
-	LastProcessingProvenance *Provenance      `json:"last_processing_provenance,omitempty"`
-	FinancialUnresolved      bool             `json:"financial_unresolved"`
-	Discrepancies            []Discrepancy    `json:"discrepancies,omitempty"`
-	Validation               ValidationReport `json:"validation"`
-	Attachments              []Attachment     `json:"attachments"`
-	Facts                    RecordFacts      `json:"facts"`
-	LinkedAssets             []Asset          `json:"linked_assets,omitempty"`
-	PendingAITask            *AITask          `json:"pending_ai_task,omitempty"`
-	SuggestedScope           *Scope           `json:"suggested_scope,omitempty"`
-	Questions                []string         `json:"questions,omitempty"`
-	OriginInstanceID         string           `json:"origin_instance_id"`
-	CreatedAt                string           `json:"created_at"`
-	UpdatedAt                string           `json:"updated_at"`
+	ID                       string               `json:"id"`
+	OwnerAccountID           string               `json:"owner_account_id"`
+	Scope                    Scope                `json:"scope"`
+	ScopeDisplayName         string               `json:"scope_display_name"`
+	RevisionID               string               `json:"revision_id"`
+	ApprovedRevisionID       string               `json:"approved_revision_id,omitempty"`
+	ProcessingMode           ProcessingMode       `json:"processing_mode"`
+	ApprovalState            ApprovalState        `json:"approval_state"`
+	LifecycleStage           string               `json:"lifecycle_stage"`
+	AIEligible               bool                 `json:"ai_eligible"`
+	HasPendingProposal       bool                 `json:"has_pending_proposal"`
+	HasAIProposal            bool                 `json:"has_ai_proposal"`
+	AIStatus                 string               `json:"ai_status"`
+	QueueMemberships         []string             `json:"queue_memberships"`
+	AIReleased               bool                 `json:"ai_released"`
+	CaptureNote              string               `json:"capture_note,omitempty"`
+	CaptureProvenance        *Provenance          `json:"capture_provenance,omitempty"`
+	LastProcessingProvenance *Provenance          `json:"last_processing_provenance,omitempty"`
+	FinancialUnresolved      bool                 `json:"financial_unresolved"`
+	Discrepancies            []Discrepancy        `json:"discrepancies,omitempty"`
+	Validation               ValidationReport     `json:"validation"`
+	Attachments              []Attachment         `json:"attachments"`
+	Facts                    RecordFacts          `json:"facts"`
+	LinkedAssets             []Asset              `json:"linked_assets,omitempty"`
+	PendingAITask            *AITask              `json:"pending_ai_task,omitempty"`
+	InformationRequests      []InformationRequest `json:"information_requests,omitempty"`
+	OpenInfoRequestCount     int                  `json:"open_info_request_count"`
+	SuggestedScope           *Scope               `json:"suggested_scope,omitempty"`
+	Questions                []string             `json:"questions,omitempty"`
+	OriginInstanceID         string               `json:"origin_instance_id"`
+	CreatedAt                string               `json:"created_at"`
+	UpdatedAt                string               `json:"updated_at"`
 }
 
 type QueueCounts struct {

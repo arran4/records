@@ -509,8 +509,13 @@ func (h *appHandler) renderRecordDetail(
 			ScopeValue:                 scopeVal,
 			ScopeDisplayName:           c.ScopeDisplayName,
 			ProcessingMode:             string(c.ProcessingMode),
+			AIEligible:                 c.AIEligible,
 			ApprovalState:              string(c.ApprovalState),
 			ApprovalLabel:              strings.ReplaceAll(string(c.ApprovalState), "_", " "),
+			LifecycleStage:             c.LifecycleStage,
+			LifecycleLabel:             lifecycleLabel(c.LifecycleStage),
+			OpenInfoRequestCount:       c.OpenInfoRequestCount,
+			InformationRequests:        buildInfoRequestViews(c.InformationRequests),
 			QueueTags:                  c.QueueMemberships,
 			CaptureNote:                c.CaptureNote,
 			AttachMode:                 attachMode,
@@ -1101,6 +1106,79 @@ func (h *appHandler) handleRecordCommentPost(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape("Comment added"), http.StatusSeeOther)
+}
+
+func buildInfoRequestViews(reqs []domain.InformationRequest) []InfoRequestView {
+	out := make([]InfoRequestView, 0, len(reqs))
+	for _, ir := range reqs {
+		ts := ir.CreatedAt
+		if len(ts) >= 19 {
+			ts = strings.Replace(ts[:19], "T", " ", 1)
+		}
+		out = append(out, InfoRequestView{
+			ID:             ir.ID,
+			Question:       ir.Question,
+			AuthorName:     ir.AuthorName,
+			AuthorKind:     ir.AuthorKind,
+			Blocking:       ir.Blocking,
+			Status:         ir.Status,
+			ResolutionNote: ir.ResolutionNote,
+			ResolvedByName: ir.ResolvedByName,
+			CreatedAt:      ts,
+			IsOpen:         ir.Status == "open",
+		})
+	}
+	return out
+}
+
+func (h *appHandler) handleRecordInfoRequestPost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	_ = r.ParseForm()
+	if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	rid := r.PathValue("id")
+	if _, err := h.svc.CreateInformationRequest(r.Context(), actor, rid, records.CreateInformationRequestInput{
+		Question: r.FormValue("question"),
+		Blocking: r.FormValue("blocking") == "true" || r.FormValue("blocking") == "on",
+	}); err != nil {
+		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape("Information request added"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleRecordInfoResolvePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	_ = r.ParseForm()
+	if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	rid := r.PathValue("id")
+	reqID := r.PathValue("req_id")
+	resolve := r.FormValue("action") != "reopen"
+	if _, err := h.svc.ResolveInformationRequest(r.Context(), actor, rid, reqID, records.ResolveInformationRequestInput{
+		Resolve:        resolve,
+		ResolutionNote: r.FormValue("resolution_note"),
+	}); err != nil {
+		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	msg := "Information request resolved"
+	if !resolve {
+		msg = "Information request reopened"
+	}
+	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape(msg), http.StatusSeeOther)
 }
 
 func (h *appHandler) handleRecordArchivePost(w http.ResponseWriter, r *http.Request) {

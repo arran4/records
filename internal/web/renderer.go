@@ -50,6 +50,9 @@ type RecordRowView struct {
 	AmountDisplay    string
 	ApprovalState    string
 	ApprovalLabel    string
+	LifecycleStage   string
+	LifecycleLabel   string
+	OpenInfoRequests int
 	QueueTags        []string
 	AttachmentCount  int
 	SplitEnabled     bool
@@ -242,6 +245,20 @@ type ProvenanceView struct {
 	SelfReportedModel string
 }
 
+// InfoRequestView represents one explicit information request on a record.
+type InfoRequestView struct {
+	ID             string
+	Question       string
+	AuthorName     string
+	AuthorKind     string
+	Blocking       bool
+	Status         string
+	ResolutionNote string
+	ResolvedByName string
+	CreatedAt      string
+	IsOpen         bool
+}
+
 // RecordDetailView drives /records/{id}, /records/{id}/review, and /records/{id}/evidence.
 type RecordDetailView struct {
 	ID                         string
@@ -257,8 +274,13 @@ type RecordDetailView struct {
 	ScopeValue                 string
 	ScopeDisplayName           string
 	ProcessingMode             string
+	AIEligible                 bool
 	ApprovalState              string
 	ApprovalLabel              string
+	LifecycleStage             string
+	LifecycleLabel             string
+	OpenInfoRequestCount       int
+	InformationRequests        []InfoRequestView
 	QueueTags                  []string
 	CaptureNote                string
 	AttachMode                 bool

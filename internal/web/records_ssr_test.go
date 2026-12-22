@@ -446,3 +446,93 @@ func TestTitlesItemNamesAndProvenanceSSR(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkflowLifecycleAIQueueAndInfoRequests(t *testing.T) {
+	ctx := context.Background()
+	svc, ts := newSSRTestServer(t)
+
+	aliceAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		DisplayName: "Alice",
+		Email:       "alice@example.test",
+		Password:    "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := &domain.Actor{Kind: domain.ActorHuman, AccountID: aliceAcc.ID, DisplayName: aliceAcc.DisplayName, Email: aliceAcc.Email, IsAdmin: true}
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectHTTPClient(jar)
+	loginSSR(t, hc, ts.URL, "alice@example.test", "password123")
+
+	capRes, err := svc.CaptureCases(ctx, alice, records.CaptureCaseInput{
+		ProcessingMode: domain.ModeNormal,
+		CaptureNote:    "Bakery receipt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rid := capRes[0].ID
+
+	getPage := func(u string) string {
+		t.Helper()
+		resp, err := hc.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d", u, resp.StatusCode)
+		}
+		return string(b)
+	}
+
+	inboxBody := getPage(ts.URL + "/inbox")
+	if !strings.Contains(inboxBody, "AI Queue") || !strings.Contains(inboxBody, "AI queued") {
+		t.Fatalf("expected AI Queue tab label and AI queued lifecycle badge on /inbox")
+	}
+
+	detailBody := getPage(ts.URL + "/records/" + rid)
+	if !strings.Contains(detailBody, "AI: <b>Eligible</b>") || !strings.Contains(detailBody, "AI queued") {
+		t.Fatalf("expected AI eligibility and lifecycle stage on record detail")
+	}
+	csrf := html.UnescapeString(extractHidden(t, detailBody, "csrf_token"))
+
+	addResp, err := hc.PostForm(ts.URL+"/records/"+rid+"/information-requests", url.Values{
+		"csrf_token": {csrf},
+		"question":   {"Need itemized tax breakdown"},
+		"blocking":   {"true"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = addResp.Body.Close()
+	if addResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("POST info request = %d, want 303", addResp.StatusCode)
+	}
+
+	afterAdd, err := svc.GetCase(ctx, alice, rid)
+	if err != nil || len(afterAdd.InformationRequests) != 1 || afterAdd.PendingAITask == nil {
+		t.Fatalf("expected 1 info request and preserved queued AI task, got err=%v reqs=%d task=%+v", err, len(afterAdd.InformationRequests), afterAdd.PendingAITask)
+	}
+	reqID := afterAdd.InformationRequests[0].ID
+
+	detailWithQ := getPage(ts.URL + "/records/" + rid)
+	if !strings.Contains(detailWithQ, "Need itemized tax breakdown") || !strings.Contains(detailWithQ, "Blocking") {
+		t.Fatalf("expected open blocking question rendered on record detail")
+	}
+
+	resResp, err := hc.PostForm(ts.URL+"/records/"+rid+"/information-requests/"+reqID, url.Values{
+		"csrf_token":      {csrf},
+		"action":          {"resolve"},
+		"resolution_note": {"Tax is $1.20"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resResp.Body.Close()
+	afterRes, _ := svc.GetCase(ctx, alice, rid)
+	if afterRes.OpenInfoRequestCount != 0 {
+		t.Fatalf("expected resolved info request, got open=%d", afterRes.OpenInfoRequestCount)
+	}
+}
