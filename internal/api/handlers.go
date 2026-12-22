@@ -423,7 +423,12 @@ func (s *Server) handleCreateVendorLocation(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleListNotes(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
-	notes, err := s.svc.ListNotes(r.Context(), actor, r.URL.Query().Get("group_id"))
+	q := r.URL.Query()
+	notes, err := s.svc.ListNotesFiltered(r.Context(), actor, records.ListNotesFilter{
+		GroupID:     q.Get("group_id"),
+		ContextKind: q.Get("context_kind"),
+		TargetID:    q.Get("target_id"),
+	})
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -432,6 +437,15 @@ func (s *Server) handleListNotes(w http.ResponseWriter, r *http.Request, actor *
 		notes = []domain.ContextNote{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": notes})
+}
+
+func (s *Server) handleGetNote(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	n, err := s.svc.GetNote(r.Context(), actor, r.PathValue("id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, n)
 }
 
 func (s *Server) handleUpsertNote(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {

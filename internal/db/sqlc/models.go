@@ -203,6 +203,20 @@ type ContextNote struct {
 	UpdatedByActorID string
 	CreatedAt        string
 	UpdatedAt        string
+	ContextKind      string
+	TargetID         string
+	CurrentVersion   int64
+}
+
+type ContextNoteVersion struct {
+	ID            string
+	NoteID        string
+	Version       int64
+	Title         string
+	Body          string
+	AuthorActorID string
+	AuthorName    string
+	CreatedAt     string
 }
 
 type CredentialRotation struct {

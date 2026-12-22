@@ -231,15 +231,30 @@ type Vendor struct {
 	UpdatedAt      string           `json:"updated_at"`
 }
 
+type ContextNoteVersion struct {
+	ID            string `json:"id"`
+	NoteID        string `json:"note_id"`
+	Version       int64  `json:"version"`
+	Title         string `json:"title"`
+	Body          string `json:"body"`
+	AuthorActorID string `json:"author_actor_id"`
+	AuthorName    string `json:"author_name,omitempty"`
+	CreatedAt     string `json:"created_at"`
+}
+
 type ContextNote struct {
-	ID             string  `json:"id"`
-	ScopeKind      string  `json:"scope_kind"` // account | group
-	OwnerAccountID string  `json:"owner_account_id"`
-	GroupID        *string `json:"group_id,omitempty"`
-	Title          string  `json:"title"`
-	Body           string  `json:"body"`
-	CreatedAt      string  `json:"created_at"`
-	UpdatedAt      string  `json:"updated_at"`
+	ID             string               `json:"id"`
+	ScopeKind      string               `json:"scope_kind"`             // account | group (legacy visibility container)
+	ContextKind    string               `json:"context_kind,omitempty"` // account | group | vendor | record | queue
+	TargetID       string               `json:"target_id,omitempty"`    // group_id | vendor_id | record_id
+	OwnerAccountID string               `json:"owner_account_id"`
+	GroupID        *string              `json:"group_id,omitempty"`
+	Title          string               `json:"title"`
+	Body           string               `json:"body"`
+	CurrentVersion int64                `json:"current_version"`
+	Versions       []ContextNoteVersion `json:"versions,omitempty"`
+	CreatedAt      string               `json:"created_at"`
+	UpdatedAt      string               `json:"updated_at"`
 }
 
 type StandingRule struct {

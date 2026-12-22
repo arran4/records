@@ -457,6 +457,29 @@
         <div><button type="submit">Add comment</button></div>
       </form>
       <details>
+        <summary>Contextual instructions &amp; notes ({{len $d.ContextualNotes}})</summary>
+        <div class="stack" style="margin-top:8px">
+          <small class="muted">Persistent versioned guidance for humans and AI (precedence: record &gt; vendor &gt; group &gt; queue &gt; account). Separate from timeline comments and one-off batch instructions.</small>
+          {{range $d.ContextualNotes}}
+          <div class="rule">
+            <div class="row wrap"><strong>{{.Title}}</strong> <span class="tag">{{.ContextKind}}</span> <small>v{{.CurrentVersion}}</small></div>
+            <div>{{.Body}}</div>
+          </div>
+          {{else}}
+          <small class="muted">No contextual notes apply to this record yet.</small>
+          {{end}}
+          <form method="post" action="/notes/save" class="stack">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <input type="hidden" name="context_kind" value="record">
+            <input type="hidden" name="target_id" value="{{$d.ID}}">
+            <input type="hidden" name="return_to" value="/records/{{$d.ID}}">
+            <label class="field">Title<input type="text" name="title" placeholder="Record instruction title"></label>
+            <label class="field">Body<textarea name="body" rows="2" required placeholder="Add a versioned note for this record..."></textarea></label>
+            <div><button type="submit">Save record note</button></div>
+          </form>
+        </div>
+      </details>
+      <details>
         <summary>Immutable revisions ({{len $d.Revisions}})</summary>
         <div class="stack" style="margin-top:8px">
           {{range $d.Revisions}}

@@ -178,9 +178,13 @@ func TestUpgradePopulatedV1ToLatestAllMigrations(t *testing.T) {
 		_ = rawDB.Close()
 		t.Fatal(err)
 	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO context_notes (id, scope_kind, owner_account_id, title, body, updated_by_actor_id, created_at, updated_at) VALUES ('note1','account','a1','Legacy Note','Keep receipts','a1','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z')`); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
 	_ = rawDB.Close()
 
-	// Full upgrade through 00010.
+	// Full upgrade through latest (00011).
 	upgraded, err := Open(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("Open(latest) failed: %v", err)
@@ -213,5 +217,13 @@ func TestUpgradePopulatedV1ToLatestAllMigrations(t *testing.T) {
 		CreatedByTokenID: "tok1",
 	}); err != nil {
 		t.Fatalf("evidence_downloads revocation post-upgrade failed: %v", err)
+	}
+	noteRow, err := uq.GetContextNoteByID(ctx, "note1")
+	if err != nil || noteRow.ContextKind != "account" || noteRow.CurrentVersion != 1 {
+		t.Fatalf("legacy context_note upgrade mismatch: %+v err=%v", noteRow, err)
+	}
+	vers, err := uq.ListContextNoteVersions(ctx, "note1")
+	if err != nil || len(vers) != 1 || vers[0].Version != 1 || vers[0].Body != "Keep receipts" {
+		t.Fatalf("legacy context_note_versions backfill mismatch: %+v err=%v", vers, err)
 	}
 }

@@ -497,6 +497,10 @@ func (h *appHandler) renderRecordDetail(
 		scopeVal = "group:" + c.Scope.GroupID
 	}
 
+	var ctxNotes []ContextualNoteView
+	if notes, nErr := h.svc.ResolveContextualNotes(r.Context(), actor, string(c.Scope.Kind), c.Scope.GroupID, facts.VendorID, c.ID, true); nErr == nil {
+		ctxNotes = toContextualNoteViews(notes)
+	}
 	actions := deriveReviewActionsView(c, len(valReport.Discrepancies) > 0)
 	data := PageData{
 		Title:     title,
@@ -571,6 +575,7 @@ func (h *appHandler) renderRecordDetail(
 			Events:                     events,
 			Revisions:                  revViews,
 			Actions:                    actions,
+			ContextualNotes:            ctxNotes,
 			CopyAIPrompt:               buildCopyAIPrompt(c),
 		},
 	}

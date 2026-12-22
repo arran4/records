@@ -120,6 +120,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/vendors/{vendor_id}/locations", s.withAuth(s.handleCreateVendorLocation))
 
 	s.mux.HandleFunc("GET /api/v1/notes", s.withAuth(s.handleListNotes))
+	s.mux.HandleFunc("GET /api/v1/notes/{id}", s.withAuth(s.handleGetNote))
 	s.mux.HandleFunc("POST /api/v1/notes", s.withAuth(s.handleUpsertNote))
 	s.mux.HandleFunc("GET /api/v1/rules", s.withAuth(s.handleListRules))
 	s.mux.HandleFunc("POST /api/v1/rules", s.withAuth(s.handleUpsertRule))

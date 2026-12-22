@@ -342,6 +342,7 @@ type SubmitProposalInput struct {
 	Facts                 domain.RecordFacts `json:"facts" jsonschema:"Structured extraction, line items, funding, allocations, and asset proposals"`
 	Model                 string             `json:"model,omitempty" jsonschema:"Model identifier"`
 	SourceAttachmentIDs   []string           `json:"source_attachment_ids,omitempty" jsonschema:"Attachment UUIDs inspected"`
+	SourceNoteVersions    []string           `json:"source_note_versions,omitempty" jsonschema:"Optional contextual note version references applied (e.g. ['note_id@v2'])"`
 	RawExtraction         map[string]any     `json:"raw_extraction,omitempty" jsonschema:"Raw provenance metadata"`
 	Questions             []string           `json:"questions,omitempty" jsonschema:"Unresolved questions for human reviewer"`
 	Comment               string             `json:"comment,omitempty" jsonschema:"Reviewer-facing explanation"`
@@ -366,6 +367,16 @@ type AddCommentInput struct {
 	RecordID string `json:"record_id,omitempty" jsonschema:"Target record UUID"`
 	CaseID   string `json:"case_id,omitempty" jsonschema:"Deprecated alias for record_id"`
 	Comment  string `json:"comment" jsonschema:"Comment text"`
+}
+
+type ListNotesInput struct {
+	GroupID     string `json:"group_id,omitempty" jsonschema:"Optional group UUID filter"`
+	ContextKind string `json:"context_kind,omitempty" jsonschema:"Optional context scope filter: account, group, vendor, record, or queue"`
+	TargetID    string `json:"target_id,omitempty" jsonschema:"Optional target UUID (record_id, vendor_id, or group_id)"`
+}
+
+type GetNoteInput struct {
+	NoteID string `json:"note_id" jsonschema:"Contextual note UUID"`
 }
 
 type ListAssetsInput struct {
@@ -625,7 +636,7 @@ func logEvidenceIngest(ctx context.Context, tool, result, reason string, fileCou
 func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_get_context",
-		Description: "Fetch authorized groups, contacts, vendors, branches, context notes, and standing rules.",
+		Description: "Fetch authorized groups, contacts, vendors, branches, applicable versioned contextual notes (record > vendor > group > queue > account), and standing rules.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in GetContextInput) (*mcp.CallToolResult, *domain.ContextPayload, error) {
 		actor, err := requireActor(ctx)
 		if err != nil {
@@ -1349,6 +1360,40 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_list_notes",
+		Description: "List visible versioned contextual notes filtered by group_id, context_kind (account, group, vendor, record, queue), or target_id.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ListNotesInput) (*mcp.CallToolResult, map[string]any, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		notes, err := svc.ListNotesFiltered(ctx, actor, records.ListNotesFilter{
+			GroupID:     in.GroupID,
+			ContextKind: in.ContextKind,
+			TargetID:    in.TargetID,
+		})
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		if notes == nil {
+			notes = []domain.ContextNote{}
+		}
+		return nil, map[string]any{"items": notes}, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_get_note",
+		Description: "Get a visible contextual note with its immutable version history by note_id.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in GetNoteInput) (*mcp.CallToolResult, *domain.ContextNote, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		n, err := svc.GetNote(ctx, actor, in.NoteID)
+		return nil, n, formatErr(err)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_submit_proposal",
 		Description: "Submit extracted or corrected facts (including all legible lines and itemisation completeness) as a pending_review proposal against the record's current revision_id. Splitting is independent of filing scope: leave split_enabled=false unless explicitly requested, and use facts.proposed_contacts for new contacts (created only on human approval). A lease is only needed for claimed queue tasks. It never approves; humans approve separately.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SubmitProposalInput) (*mcp.CallToolResult, *domain.Case, error) {
@@ -1368,6 +1413,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 			Facts:                 in.Facts,
 			Model:                 in.Model,
 			SourceAttachmentIDs:   in.SourceAttachmentIDs,
+			SourceNoteVersions:    in.SourceNoteVersions,
 			RawExtraction:         in.RawExtraction,
 			Questions:             in.Questions,
 			Comment:               in.Comment,
