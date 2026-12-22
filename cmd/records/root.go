@@ -153,6 +153,12 @@ func NewRootWithOptions(name, version, commit, date string, opts RootOptions) (*
 	c.FlagSet.Usage = c.Usage
 
 	{
+		subCmd := NewLazyCommand(func() Cmd { return c.NewBackup() })
+		c.Commands["backup"] = subCmd
+
+	}
+
+	{
 		subCmd := NewLazyCommand(func() Cmd { return c.NewBootstrap() })
 		c.Commands["bootstrap"] = subCmd
 

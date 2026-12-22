@@ -633,10 +633,33 @@ func (s *Server) handleCaptureCases(w http.ResponseWriter, r *http.Request, acto
 		if err != nil {
 			return nil, err
 		}
+		var shas []string
+		for _, c := range created {
+			for _, a := range c.Attachments {
+				shas = append(shas, a.SHA256)
+			}
+		}
+		var dupes []domain.PotentialDuplicate
+		if len(created) > 0 {
+			dupes, _ = s.svc.FindPotentialDuplicates(r.Context(), actor, created[0].ID, &created[0].Facts, shas)
+		}
 		if len(created) == 1 && !in.SeparateCases {
+			if len(dupes) == 0 {
+				return created[0], nil
+			}
+			raw, _ := json.Marshal(created[0])
+			var obj map[string]any
+			if err := json.Unmarshal(raw, &obj); err == nil {
+				obj["potential_duplicates"] = dupes
+				return obj, nil
+			}
 			return created[0], nil
 		}
-		return map[string]any{"items": created}, nil
+		resp := map[string]any{"items": created}
+		if len(dupes) > 0 {
+			resp["potential_duplicates"] = dupes
+		}
+		return resp, nil
 	})
 }
 

@@ -350,11 +350,21 @@ type RecordDetailView struct {
 	TotalDisplay               string
 	WholeAllocations           []AllocationRowView
 	Validation                 ValidationView
+	PotentialDuplicates        []DuplicateRowView
 	Events                     []EventView
 	Revisions                  []RevisionView
 	Actions                    ReviewActionsView
 	ContextualNotes            []ContextualNoteView
 	CopyAIPrompt               string
+}
+
+// DuplicateRowView renders a non-destructive potential duplicate banner item.
+type DuplicateRowView struct {
+	RecordID         string
+	URL              string
+	Title            string
+	Reason           string
+	ScopeDisplayName string
 }
 
 // AssetRowView formats one inventory/warranty asset.

@@ -5,6 +5,11 @@ Self-hosted, agent-first purchase, expense, and warranty manager.
 
 Subcommands:
 {{ $maxSize := 9 }}{{ if .Recursive }}{{ $maxSize = 26 }}{{ end }}
+    {{formatHelpRow $maxSize "backup" ""}}
+{{- if .Recursive}}
+    {{formatHelpRow $maxSize "backup create" "Create a consistent online SQLite backup and referenced blob archive with SHA-256 manifest."}}
+    {{formatHelpRow $maxSize "backup restore" "Verify checksums and restore a backup archive into a fresh empty data directory."}}
+{{- end}}
     {{formatHelpRow $maxSize "bootstrap" "Create the initial admin account, self-contact, and Personal group."}}
     {{formatHelpRow $maxSize "config" "Print effective runtime configuration with secrets redacted."}}
     {{formatHelpRow $maxSize "mcp" "Run an authenticated stdio MCP server over stdin/stdout."}}

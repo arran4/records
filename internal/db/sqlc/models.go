@@ -298,6 +298,8 @@ type IdempotencyKey struct {
 	StatusCode   int64
 	ResponseJson string
 	CreatedAt    string
+	Status       string
+	UpdatedAt    string
 }
 
 type InstanceMetum struct {
