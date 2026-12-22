@@ -222,17 +222,18 @@ type PrepareEvidenceUploadInput struct {
 }
 
 type UploadAttachmentInput struct {
-	RecordID       string `json:"record_id,omitempty" jsonschema:"Target record UUID"`
-	CaseID         string `json:"case_id,omitempty" jsonschema:"Deprecated alias for record_id"`
-	BaseRevisionID string `json:"base_revision_id,omitempty" jsonschema:"Optional optimistic base revision UUID"`
-	Role           string `json:"role,omitempty" jsonschema:"original or preview (default original)"`
-	DerivedFromID  string `json:"derived_from_id,omitempty" jsonschema:"Original attachment UUID when role=preview"`
-	Filename       string `json:"filename,omitempty" jsonschema:"Display filename (required unless path is given)"`
-	MimeType       string `json:"mime_type,omitempty" jsonschema:"MIME type of the file (for example image/jpeg, image/png, application/pdf)"`
-	ContentBase64  string `json:"content_base64,omitempty" jsonschema:"Exact raw file bytes encoded as standard base64 (never OCR-reconstruct, redraw, or fabricate bytes)"`
-	Text           string `json:"text,omitempty" jsonschema:"UTF-8 text content when not using content_base64"`
-	Path           string `json:"path,omitempty" jsonschema:"Absolute local file path (local stdio server only)"`
-	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Client-generated unique key for sequential retry replay (not atomic across concurrent calls); resending the same key and payload returns the existing attachment instead of creating a duplicate"`
+	RecordID               string `json:"record_id,omitempty" jsonschema:"Target record UUID"`
+	CaseID                 string `json:"case_id,omitempty" jsonschema:"Deprecated alias for record_id"`
+	BaseRevisionID         string `json:"base_revision_id,omitempty" jsonschema:"Optional optimistic base revision UUID"`
+	Role                   string `json:"role,omitempty" jsonschema:"original or preview (default original)"`
+	DerivedFromID          string `json:"derived_from_id,omitempty" jsonschema:"Original attachment UUID when role=preview"`
+	SupersedesAttachmentID string `json:"supersedes_attachment_id,omitempty" jsonschema:"Existing original attachment UUID when uploading an improved photo retake"`
+	Filename               string `json:"filename,omitempty" jsonschema:"Display filename (required unless path is given)"`
+	MimeType               string `json:"mime_type,omitempty" jsonschema:"MIME type of the file (for example image/jpeg, image/png, application/pdf)"`
+	ContentBase64          string `json:"content_base64,omitempty" jsonschema:"Exact raw file bytes encoded as standard base64 (never OCR-reconstruct, redraw, or fabricate bytes)"`
+	Text                   string `json:"text,omitempty" jsonschema:"UTF-8 text content when not using content_base64"`
+	Path                   string `json:"path,omitempty" jsonschema:"Absolute local file path (local stdio server only)"`
+	IdempotencyKey         string `json:"idempotency_key,omitempty" jsonschema:"Client-generated unique key for sequential retry replay (not atomic across concurrent calls); resending the same key and payload returns the existing attachment instead of creating a duplicate"`
 }
 
 type ListAITasksInput struct {
@@ -941,14 +942,15 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 		}
 
 		att, err := svc.AttachFile(ctx, actor, records.AttachFileInput{
-			CaseID:         in.CaseID,
-			BaseRevisionID: in.BaseRevisionID,
-			Role:           role,
-			DerivedFromID:  in.DerivedFromID,
-			Filename:       name,
-			DeclaredMime:   in.MimeType,
-			Source:         "mcp",
-			Reader:         rd,
+			CaseID:                 in.CaseID,
+			BaseRevisionID:         in.BaseRevisionID,
+			Role:                   role,
+			DerivedFromID:          in.DerivedFromID,
+			SupersedesAttachmentID: in.SupersedesAttachmentID,
+			Filename:               name,
+			DeclaredMime:           in.MimeType,
+			Source:                 "mcp",
+			Reader:                 rd,
 		})
 		if err != nil {
 			logEvidenceIngest(ctx, "records_upload_attachment", "rejected", ingestRejectionReason(err, "attach_error"), 1, sourceKind, string(role), expectOrig, "rejected", 0)
@@ -965,6 +967,43 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 		}
 		logEvidenceIngest(ctx, "records_upload_attachment", "ok", "", 1, sourceKind, string(role), expectOrig, evStatus, att.SizeBytes)
 		return nil, att, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_select_preferred_attachment",
+		Description: "Mark an existing original attachment as the preferred version in its evidence slot without deleting older originals.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ReadAttachmentInput) (*mcp.CallToolResult, *domain.Attachment, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		rid, err := resolveRecordID(in.RecordID, in.CaseID, true)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		att, err := svc.SelectPreferredAttachment(ctx, actor, rid, in.AttachmentID)
+		return nil, att, formatErr(err)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_create_derived_preview",
+		Description: "Create a non-destructive rotated/cropped derived preview (role=preview) from an original JPEG/PNG attachment without modifying original bytes.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+		RecordID     string `json:"record_id,omitempty" jsonschema:"Record UUID"`
+		CaseID       string `json:"case_id,omitempty" jsonschema:"Deprecated alias for record_id"`
+		AttachmentID string `json:"attachment_id" jsonschema:"Source original attachment UUID"`
+		records.DerivedImageTransformInput
+	}) (*mcp.CallToolResult, *domain.Attachment, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		rid, err := resolveRecordID(in.RecordID, in.CaseID, true)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		att, err := svc.CreateDerivedImagePreview(ctx, actor, rid, in.AttachmentID, in.DerivedImageTransformInput)
+		return nil, att, formatErr(err)
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{

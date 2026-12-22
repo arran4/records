@@ -407,17 +407,21 @@ type ValidationReport struct {
 }
 
 type Attachment struct {
-	ID                string `json:"id"`
-	CaseID            string `json:"case_id"`
-	Role              string `json:"role"` // original | preview
-	DerivedFromID     string `json:"derived_from_id,omitempty"`
-	Name              string `json:"name"`
-	MimeType          string `json:"mime_type"`
-	SizeBytes         int64  `json:"size_bytes"`
-	SHA256            string `json:"sha256"`
-	Source            string `json:"source"`
-	UploadedByActorID string `json:"uploaded_by_actor_id"`
-	CreatedAt         string `json:"created_at"`
+	ID                     string         `json:"id"`
+	CaseID                 string         `json:"case_id"`
+	Role                   string         `json:"role"` // original | preview
+	DerivedFromID          string         `json:"derived_from_id,omitempty"`
+	EvidenceGroupID        string         `json:"evidence_group_id,omitempty"`
+	SupersedesAttachmentID string         `json:"supersedes_attachment_id,omitempty"`
+	IsPreferred            bool           `json:"is_preferred"`
+	Transform              map[string]any `json:"transform,omitempty"`
+	Name                   string         `json:"name"`
+	MimeType               string         `json:"mime_type"`
+	SizeBytes              int64          `json:"size_bytes"`
+	SHA256                 string         `json:"sha256"`
+	Source                 string         `json:"source"`
+	UploadedByActorID      string         `json:"uploaded_by_actor_id"`
+	CreatedAt              string         `json:"created_at"`
 }
 
 // EvidenceUpload represents a short-lived scoped upload target for direct binary PUT or multipart POST.

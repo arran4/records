@@ -312,17 +312,21 @@ func (s *Records) createSingleCase(ctx context.Context, actor *domain.Actor, in 
 				}
 			}
 			if err := q.InsertAttachment(ctx, sqlc.InsertAttachmentParams{
-				ID:                attID,
-				CaseID:            caseID,
-				Role:              string(f.role),
-				DerivedFromID:     nullStr(f.derivedFrom),
-				DisplayName:       f.blob.DisplayName,
-				MimeType:          f.blob.MimeType,
-				SizeBytes:         f.blob.SizeBytes,
-				Sha256:            f.blob.SHA256,
-				Source:            f.source,
-				UploadedByActorID: actor.AccountID,
-				CreatedAt:         now,
+				ID:                     attID,
+				CaseID:                 caseID,
+				Role:                   string(f.role),
+				DerivedFromID:          nullStr(f.derivedFrom),
+				EvidenceGroupID:        attID,
+				SupersedesAttachmentID: sql.NullString{},
+				IsPreferred:            1,
+				TransformJson:          "",
+				DisplayName:            f.blob.DisplayName,
+				MimeType:               f.blob.MimeType,
+				SizeBytes:              f.blob.SizeBytes,
+				Sha256:                 f.blob.SHA256,
+				Source:                 f.source,
+				UploadedByActorID:      actor.AccountID,
+				CreatedAt:              now,
 			}); err != nil {
 				return fmt.Errorf("insert attachment: %w", err)
 			}
@@ -402,14 +406,16 @@ func (s *Records) createSingleCase(ctx context.Context, actor *domain.Actor, in 
 }
 
 type AttachFileInput struct {
-	CaseID         string
-	BaseRevisionID string
-	Role           storage.Role
-	DerivedFromID  string
-	Filename       string
-	DeclaredMime   string
-	Source         string
-	Reader         io.Reader
+	CaseID                 string
+	BaseRevisionID         string
+	Role                   storage.Role
+	DerivedFromID          string
+	SupersedesAttachmentID string
+	Transform              map[string]any
+	Filename               string
+	DeclaredMime           string
+	Source                 string
+	Reader                 io.Reader
 }
 
 func classifyBlobSaveError(err error) error {
@@ -457,6 +463,26 @@ func (s *Records) AttachFile(ctx context.Context, actor *domain.Actor, in Attach
 		}
 	}
 
+	supersedesID := strings.TrimSpace(in.SupersedesAttachmentID)
+	if supersedesID != "" {
+		if in.Role != storage.RoleOriginal {
+			return nil, domain.ValidationError("retake_must_be_original", "retakes superseding an original must have role=original", nil)
+		}
+		targetRow, tErr := s.q.GetAttachmentByIDAndCase(ctx, sqlc.GetAttachmentByIDAndCaseParams{
+			ID:     supersedesID,
+			CaseID: in.CaseID,
+		})
+		if errors.Is(tErr, sql.ErrNoRows) {
+			return nil, domain.ValidationError("invalid_supersedes", "supersedes_attachment_id does not belong to this record", nil)
+		}
+		if tErr != nil {
+			return nil, tErr
+		}
+		if targetRow.Role != string(storage.RoleOriginal) {
+			return nil, domain.ValidationError("invalid_supersedes", "supersedes_attachment_id must reference an original attachment", nil)
+		}
+	}
+
 	sb, err := s.blobs.Save(in.Role, in.Filename, in.DeclaredMime, in.Reader)
 	if err != nil {
 		return nil, classifyBlobSaveError(err)
@@ -492,18 +518,61 @@ func (s *Records) AttachFile(ctx context.Context, actor *domain.Actor, in Attach
 		now := nowUTC()
 		attID := id.New()
 		src := nonEmptyStr(in.Source, "upload")
+		evGroupID := attID
+		evType := "attachment_added"
+		if supersedesID != "" {
+			targetRow, tErr := q.GetAttachmentByIDAndCase(ctx, sqlc.GetAttachmentByIDAndCaseParams{
+				ID:     supersedesID,
+				CaseID: in.CaseID,
+			})
+			if errors.Is(tErr, sql.ErrNoRows) {
+				return domain.ValidationError("invalid_supersedes", "supersedes_attachment_id does not belong to this record", nil)
+			}
+			if tErr != nil {
+				return tErr
+			}
+			if targetRow.Role != string(storage.RoleOriginal) {
+				return domain.ValidationError("invalid_supersedes", "supersedes_attachment_id must reference an original attachment", nil)
+			}
+			evGroupID = targetRow.EvidenceGroupID
+			if evGroupID == "" {
+				evGroupID = targetRow.ID
+				if err := q.SetAttachmentEvidenceGroup(ctx, sqlc.SetAttachmentEvidenceGroupParams{
+					EvidenceGroupID: evGroupID,
+					CaseID:          in.CaseID,
+					ID:              targetRow.ID,
+				}); err != nil {
+					return err
+				}
+			}
+			if err := q.ClearPreferredInEvidenceGroup(ctx, sqlc.ClearPreferredInEvidenceGroupParams{
+				CaseID:          in.CaseID,
+				EvidenceGroupID: evGroupID,
+			}); err != nil {
+				return err
+			}
+			evType = "attachment_retaken"
+		}
+		transformJSON := ""
+		if len(in.Transform) > 0 {
+			transformJSON = encodeJSON(in.Transform)
+		}
 		if err := q.InsertAttachment(ctx, sqlc.InsertAttachmentParams{
-			ID:                attID,
-			CaseID:            in.CaseID,
-			Role:              string(in.Role),
-			DerivedFromID:     nullStr(in.DerivedFromID),
-			DisplayName:       sb.DisplayName,
-			MimeType:          sb.MimeType,
-			SizeBytes:         sb.SizeBytes,
-			Sha256:            sb.SHA256,
-			Source:            src,
-			UploadedByActorID: actor.AccountID,
-			CreatedAt:         now,
+			ID:                     attID,
+			CaseID:                 in.CaseID,
+			Role:                   string(in.Role),
+			DerivedFromID:          nullStr(in.DerivedFromID),
+			EvidenceGroupID:        evGroupID,
+			SupersedesAttachmentID: nullStr(supersedesID),
+			IsPreferred:            1,
+			TransformJson:          transformJSON,
+			DisplayName:            sb.DisplayName,
+			MimeType:               sb.MimeType,
+			SizeBytes:              sb.SizeBytes,
+			Sha256:                 sb.SHA256,
+			Source:                 src,
+			UploadedByActorID:      actor.AccountID,
+			CreatedAt:              now,
 		}); err != nil {
 			return fmt.Errorf("insert attachment: %w", err)
 		}
@@ -513,27 +582,26 @@ func (s *Records) AttachFile(ctx context.Context, actor *domain.Actor, in Attach
 		}); err != nil {
 			return err
 		}
-		if err := s.appendEventTx(ctx, q, in.CaseID, currentRev, "", actor, "attachment_added", "", map[string]any{
-			"attachment_id": attID,
-			"role":          in.Role,
-			"name":          sb.DisplayName,
-			"sha256":        sb.SHA256,
-		}, now); err != nil {
+		evPayload := map[string]any{
+			"attachment_id":     attID,
+			"evidence_group_id": evGroupID,
+			"role":              in.Role,
+			"name":              sb.DisplayName,
+			"sha256":            sb.SHA256,
+		}
+		if supersedesID != "" {
+			evPayload["supersedes_attachment_id"] = supersedesID
+		}
+		if err := s.appendEventTx(ctx, q, in.CaseID, currentRev, "", actor, evType, "", evPayload, now); err != nil {
 			return err
 		}
-		att = &domain.Attachment{
-			ID:                attID,
-			CaseID:            in.CaseID,
-			Role:              string(in.Role),
-			DerivedFromID:     in.DerivedFromID,
-			Name:              sb.DisplayName,
-			MimeType:          sb.MimeType,
-			SizeBytes:         sb.SizeBytes,
-			SHA256:            sb.SHA256,
-			Source:            src,
-			UploadedByActorID: actor.AccountID,
-			CreatedAt:         now,
-		}
+		built := attachmentFromRow(
+			attID, in.CaseID, string(in.Role), in.DerivedFromID,
+			evGroupID, supersedesID, 1, transformJSON,
+			sb.DisplayName, sb.MimeType, sb.SizeBytes, sb.SHA256,
+			src, actor.AccountID, now,
+		)
+		att = &built
 		return nil
 	})
 	if err != nil {
@@ -566,19 +634,12 @@ func (s *Records) OpenAttachment(ctx context.Context, actor *domain.Actor, caseI
 	if err != nil {
 		return nil, nil, err
 	}
-	att := domain.Attachment{
-		ID:                row.ID,
-		CaseID:            row.CaseID,
-		Role:              row.Role,
-		DerivedFromID:     row.DerivedFromID.String,
-		Name:              row.DisplayName,
-		MimeType:          row.MimeType,
-		SizeBytes:         row.SizeBytes,
-		SHA256:            row.Sha256,
-		Source:            row.Source,
-		UploadedByActorID: row.UploadedByActorID,
-		CreatedAt:         row.CreatedAt,
-	}
+	att := attachmentFromRow(
+		row.ID, row.CaseID, row.Role, row.DerivedFromID.String,
+		row.EvidenceGroupID, row.SupersedesAttachmentID.String, row.IsPreferred, row.TransformJson,
+		row.DisplayName, row.MimeType, row.SizeBytes, row.Sha256,
+		row.Source, row.UploadedByActorID, row.CreatedAt,
+	)
 
 	if att.Role == string(storage.RoleOriginal) && !canReadOrig {
 		return nil, nil, domain.ForbiddenError("token is restricted to preview attachments only")
@@ -1103,19 +1164,12 @@ func (s *Records) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain
 	}
 	c.Attachments = make([]domain.Attachment, 0, len(attRows))
 	for _, r := range attRows {
-		c.Attachments = append(c.Attachments, domain.Attachment{
-			ID:                r.ID,
-			CaseID:            r.CaseID,
-			Role:              r.Role,
-			DerivedFromID:     r.DerivedFromID,
-			Name:              r.DisplayName,
-			MimeType:          r.MimeType,
-			SizeBytes:         r.SizeBytes,
-			SHA256:            r.Sha256,
-			Source:            r.Source,
-			UploadedByActorID: r.UploadedByActorID,
-			CreatedAt:         r.CreatedAt,
-		})
+		c.Attachments = append(c.Attachments, attachmentFromRow(
+			r.ID, r.CaseID, r.Role, r.DerivedFromID,
+			r.EvidenceGroupID, r.SupersedesAttachmentID, r.IsPreferred, r.TransformJson,
+			r.DisplayName, r.MimeType, r.SizeBytes, r.Sha256,
+			r.Source, r.UploadedByActorID, r.CreatedAt,
+		))
 	}
 
 	// Load linked assets and map asset_id back to matching asset proposals.

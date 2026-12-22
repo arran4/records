@@ -279,8 +279,16 @@ func (h *appHandler) renderRecordDetail(
 	}
 	addParty(domain.PartyUnknown, "", "Unknown")
 
-	// Attachments and inline preview.
+	// Attachments and inline preview. Default to the preferred original when ?file= is omitted.
 	atts := make([]AttachmentView, 0, len(c.Attachments))
+	if r.URL.Query().Get("file") == "" && len(c.Attachments) > 0 {
+		for i, a := range c.Attachments {
+			if a.Role == string(storage.RoleOriginal) && a.IsPreferred {
+				fileIdx = i
+				break
+			}
+		}
+	}
 	if fileIdx < 0 || fileIdx >= len(c.Attachments) {
 		fileIdx = 0
 	}
@@ -288,22 +296,29 @@ func (h *appHandler) renderRecordDetail(
 	var textPreview string
 	for i, a := range c.Attachments {
 		isImg := strings.HasPrefix(a.MimeType, "image/")
+		isDecodable := a.MimeType == "image/jpeg" || a.MimeType == "image/png"
 		isPDF := a.MimeType == "application/pdf"
 		isTxt := strings.HasPrefix(a.MimeType, "text/") || a.MimeType == "message/rfc822" || a.MimeType == "application/json"
 		av := AttachmentView{
-			Index:      i,
-			ID:         a.ID,
-			Name:       a.Name,
-			Role:       a.Role,
-			MimeType:   a.MimeType,
-			SizeBytes:  a.SizeBytes,
-			SHA256:     a.SHA256,
-			ContentURL: fmt.Sprintf("/api/v1/cases/%s/attachments/%s/content", url.PathEscape(c.ID), url.PathEscape(a.ID)),
-			PreviewURL: fmt.Sprintf("/records/%s?file=%d", url.PathEscape(c.ID), i),
-			Active:     i == fileIdx,
-			IsImage:    isImg,
-			IsPDF:      isPDF,
-			IsText:     isTxt,
+			Index:                  i,
+			ID:                     a.ID,
+			Name:                   a.Name,
+			Role:                   a.Role,
+			EvidenceGroupID:        a.EvidenceGroupID,
+			SupersedesAttachmentID: a.SupersedesAttachmentID,
+			IsPreferred:            a.IsPreferred,
+			IsOriginal:             a.Role == string(storage.RoleOriginal),
+			HasTransform:           len(a.Transform) > 0,
+			MimeType:               a.MimeType,
+			SizeBytes:              a.SizeBytes,
+			SHA256:                 a.SHA256,
+			ContentURL:             fmt.Sprintf("/api/v1/cases/%s/attachments/%s/content", url.PathEscape(c.ID), url.PathEscape(a.ID)),
+			PreviewURL:             fmt.Sprintf("/records/%s?file=%d", url.PathEscape(c.ID), i),
+			Active:                 i == fileIdx,
+			IsImage:                isImg,
+			IsPDF:                  isPDF,
+			IsText:                 isTxt,
+			IsDecodableImage:       isDecodable,
 		}
 		atts = append(atts, av)
 		if i == fileIdx {
@@ -977,19 +992,71 @@ func (h *appHandler) handleRecordAttachPost(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer file.Close()
+	supersedesID := strings.TrimSpace(r.FormValue("supersedes_attachment_id"))
 	if _, err := h.svc.AttachFile(r.Context(), actor, records.AttachFileInput{
-		CaseID:         rid,
-		BaseRevisionID: strings.TrimSpace(r.FormValue("base_revision_id")),
-		Role:           storage.RoleOriginal,
-		Filename:       fh.Filename,
-		DeclaredMime:   fh.Header.Get("Content-Type"),
-		Source:         "web",
-		Reader:         file,
+		CaseID:                 rid,
+		BaseRevisionID:         strings.TrimSpace(r.FormValue("base_revision_id")),
+		Role:                   storage.RoleOriginal,
+		SupersedesAttachmentID: supersedesID,
+		Filename:               fh.Filename,
+		DeclaredMime:           fh.Header.Get("Content-Type"),
+		Source:                 "web",
+		Reader:                 file,
 	}); err != nil {
 		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape("Original file attached"), http.StatusSeeOther)
+	msg := "Original file attached"
+	if supersedesID != "" {
+		msg = "Improved photo retake stored (prior original preserved)"
+	}
+	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape(msg), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleRecordPreferredAttachmentPost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	rid := r.PathValue("id")
+	attID := r.PathValue("att_id")
+	if _, err := h.svc.SelectPreferredAttachment(r.Context(), actor, rid, attID); err != nil {
+		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape("Preferred original updated"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleRecordRotateAttachmentPost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	rid := r.PathValue("id")
+	attID := r.PathValue("att_id")
+	deg, _ := strconv.Atoi(r.FormValue("rotate_deg"))
+	if deg == 0 {
+		deg = 90
+	}
+	if _, err := h.svc.CreateDerivedImagePreview(r.Context(), actor, rid, attID, records.DerivedImageTransformInput{
+		RotateDeg: deg,
+	}); err != nil {
+		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape("Derived rotated preview created (original unchanged)"), http.StatusSeeOther)
 }
 
 func (h *appHandler) handleRecordScopePost(w http.ResponseWriter, r *http.Request) {

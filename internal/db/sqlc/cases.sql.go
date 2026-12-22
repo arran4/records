@@ -10,6 +10,20 @@ import (
 	"database/sql"
 )
 
+const clearPreferredInEvidenceGroup = `-- name: ClearPreferredInEvidenceGroup :exec
+UPDATE attachments SET is_preferred = 0 WHERE case_id = ? AND evidence_group_id = ? AND role = 'original'
+`
+
+type ClearPreferredInEvidenceGroupParams struct {
+	CaseID          string
+	EvidenceGroupID string
+}
+
+func (q *Queries) ClearPreferredInEvidenceGroup(ctx context.Context, arg ClearPreferredInEvidenceGroupParams) error {
+	_, err := q.db.ExecContext(ctx, clearPreferredInEvidenceGroup, arg.CaseID, arg.EvidenceGroupID)
+	return err
+}
+
 const countAIProposalRevisionsByCase = `-- name: CountAIProposalRevisionsByCase :one
 SELECT COUNT(*) FROM case_revisions WHERE case_id = ? AND kind = 'ai_proposal'
 `
@@ -38,7 +52,8 @@ func (q *Queries) CountAttachmentInCase(ctx context.Context, arg CountAttachment
 }
 
 const getAttachmentByIDAndCase = `-- name: GetAttachmentByIDAndCase :one
-SELECT id, case_id, role, derived_from_id, display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
+SELECT id, case_id, role, derived_from_id, evidence_group_id, supersedes_attachment_id, is_preferred, transform_json,
+       display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
 FROM attachments
 WHERE id = ? AND case_id = ?
 `
@@ -48,14 +63,36 @@ type GetAttachmentByIDAndCaseParams struct {
 	CaseID string
 }
 
-func (q *Queries) GetAttachmentByIDAndCase(ctx context.Context, arg GetAttachmentByIDAndCaseParams) (Attachment, error) {
+type GetAttachmentByIDAndCaseRow struct {
+	ID                     string
+	CaseID                 string
+	Role                   string
+	DerivedFromID          sql.NullString
+	EvidenceGroupID        string
+	SupersedesAttachmentID sql.NullString
+	IsPreferred            int64
+	TransformJson          string
+	DisplayName            string
+	MimeType               string
+	SizeBytes              int64
+	Sha256                 string
+	Source                 string
+	UploadedByActorID      string
+	CreatedAt              string
+}
+
+func (q *Queries) GetAttachmentByIDAndCase(ctx context.Context, arg GetAttachmentByIDAndCaseParams) (GetAttachmentByIDAndCaseRow, error) {
 	row := q.db.QueryRowContext(ctx, getAttachmentByIDAndCase, arg.ID, arg.CaseID)
-	var i Attachment
+	var i GetAttachmentByIDAndCaseRow
 	err := row.Scan(
 		&i.ID,
 		&i.CaseID,
 		&i.Role,
 		&i.DerivedFromID,
+		&i.EvidenceGroupID,
+		&i.SupersedesAttachmentID,
+		&i.IsPreferred,
+		&i.TransformJson,
 		&i.DisplayName,
 		&i.MimeType,
 		&i.SizeBytes,
@@ -253,22 +290,29 @@ func (q *Queries) GetRevisionSummary(ctx context.Context, id string) (GetRevisio
 }
 
 const insertAttachment = `-- name: InsertAttachment :exec
-INSERT INTO attachments (id, case_id, role, derived_from_id, display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO attachments (
+    id, case_id, role, derived_from_id, evidence_group_id, supersedes_attachment_id, is_preferred, transform_json,
+    display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertAttachmentParams struct {
-	ID                string
-	CaseID            string
-	Role              string
-	DerivedFromID     sql.NullString
-	DisplayName       string
-	MimeType          string
-	SizeBytes         int64
-	Sha256            string
-	Source            string
-	UploadedByActorID string
-	CreatedAt         string
+	ID                     string
+	CaseID                 string
+	Role                   string
+	DerivedFromID          sql.NullString
+	EvidenceGroupID        string
+	SupersedesAttachmentID sql.NullString
+	IsPreferred            int64
+	TransformJson          string
+	DisplayName            string
+	MimeType               string
+	SizeBytes              int64
+	Sha256                 string
+	Source                 string
+	UploadedByActorID      string
+	CreatedAt              string
 }
 
 func (q *Queries) InsertAttachment(ctx context.Context, arg InsertAttachmentParams) error {
@@ -277,6 +321,10 @@ func (q *Queries) InsertAttachment(ctx context.Context, arg InsertAttachmentPara
 		arg.CaseID,
 		arg.Role,
 		arg.DerivedFromID,
+		arg.EvidenceGroupID,
+		arg.SupersedesAttachmentID,
+		arg.IsPreferred,
+		arg.TransformJson,
 		arg.DisplayName,
 		arg.MimeType,
 		arg.SizeBytes,
@@ -477,24 +525,31 @@ func (q *Queries) ListAttachmentIDsByCase(ctx context.Context, caseID string) ([
 }
 
 const listAttachmentsByCase = `-- name: ListAttachmentsByCase :many
-SELECT id, case_id, role, COALESCE(derived_from_id, '') AS derived_from_id, display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
+SELECT id, case_id, role, COALESCE(derived_from_id, '') AS derived_from_id,
+       evidence_group_id, COALESCE(supersedes_attachment_id, '') AS supersedes_attachment_id,
+       is_preferred, transform_json,
+       display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
 FROM attachments
 WHERE case_id = ?
 ORDER BY created_at ASC, rowid ASC
 `
 
 type ListAttachmentsByCaseRow struct {
-	ID                string
-	CaseID            string
-	Role              string
-	DerivedFromID     string
-	DisplayName       string
-	MimeType          string
-	SizeBytes         int64
-	Sha256            string
-	Source            string
-	UploadedByActorID string
-	CreatedAt         string
+	ID                     string
+	CaseID                 string
+	Role                   string
+	DerivedFromID          string
+	EvidenceGroupID        string
+	SupersedesAttachmentID string
+	IsPreferred            int64
+	TransformJson          string
+	DisplayName            string
+	MimeType               string
+	SizeBytes              int64
+	Sha256                 string
+	Source                 string
+	UploadedByActorID      string
+	CreatedAt              string
 }
 
 func (q *Queries) ListAttachmentsByCase(ctx context.Context, caseID string) ([]ListAttachmentsByCaseRow, error) {
@@ -511,6 +566,10 @@ func (q *Queries) ListAttachmentsByCase(ctx context.Context, caseID string) ([]L
 			&i.CaseID,
 			&i.Role,
 			&i.DerivedFromID,
+			&i.EvidenceGroupID,
+			&i.SupersedesAttachmentID,
+			&i.IsPreferred,
+			&i.TransformJson,
 			&i.DisplayName,
 			&i.MimeType,
 			&i.SizeBytes,
@@ -734,6 +793,35 @@ func (q *Queries) ListCaseRevisions(ctx context.Context, caseID string) ([]ListC
 		return nil, err
 	}
 	return items, nil
+}
+
+const setAttachmentEvidenceGroup = `-- name: SetAttachmentEvidenceGroup :exec
+UPDATE attachments SET evidence_group_id = ? WHERE case_id = ? AND id = ?
+`
+
+type SetAttachmentEvidenceGroupParams struct {
+	EvidenceGroupID string
+	CaseID          string
+	ID              string
+}
+
+func (q *Queries) SetAttachmentEvidenceGroup(ctx context.Context, arg SetAttachmentEvidenceGroupParams) error {
+	_, err := q.db.ExecContext(ctx, setAttachmentEvidenceGroup, arg.EvidenceGroupID, arg.CaseID, arg.ID)
+	return err
+}
+
+const setAttachmentPreferred = `-- name: SetAttachmentPreferred :exec
+UPDATE attachments SET is_preferred = 1 WHERE case_id = ? AND id = ?
+`
+
+type SetAttachmentPreferredParams struct {
+	CaseID string
+	ID     string
+}
+
+func (q *Queries) SetAttachmentPreferred(ctx context.Context, arg SetAttachmentPreferredParams) error {
+	_, err := q.db.ExecContext(ctx, setAttachmentPreferred, arg.CaseID, arg.ID)
+	return err
 }
 
 const updateCaseAIReleased = `-- name: UpdateCaseAIReleased :exec

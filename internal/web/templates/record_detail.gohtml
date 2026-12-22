@@ -58,8 +58,8 @@
     <div class="filelist">
       {{range $d.Attachments}}
       <a href="{{.PreviewURL}}" data-fragment class="file{{if .Active}} active{{end}}" style="text-decoration:none;color:inherit">
-        <span class="ext">{{.Role}}</span>
-        <span><b>{{.Name}}</b><small>{{.MimeType}} · {{.SizeBytes}} B</small></span>
+        <span class="ext">{{.Role}}{{if and .IsOriginal .IsPreferred}} ★{{end}}</span>
+        <span><b>{{.Name}}</b><small>{{.MimeType}} · {{.SizeBytes}} B{{if and .IsOriginal (not .IsPreferred)}} · Older version{{end}}{{if .HasTransform}} · Derived transform{{end}}</small></span>
       </a>
       {{end}}
     </div>
@@ -75,10 +75,34 @@
         <div class="card pad"><strong>No inline preview for {{$d.ActiveAttachment.MimeType}}</strong><p class="muted" style="margin-top:6px">Open or download original safely below.</p></div>
       {{end}}
     </div>
-    <div class="pad row wrap">
+    <div class="pad row wrap" style="gap:8px;align-items:center">
       <a href="{{$d.ActiveAttachment.ContentURL}}" target="_blank" rel="noopener">Open in new tab</a>
       <a href="{{$d.ActiveAttachment.ContentURL}}?download=1">Download original</a>
+      {{if and $d.ActiveAttachment.IsOriginal (not $d.ActiveAttachment.IsPreferred)}}
+      <form method="post" action="/records/{{$d.ID}}/attachments/{{$d.ActiveAttachment.ID}}/preferred" style="margin:0">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <button type="submit">Use as preferred</button>
+      </form>
+      {{end}}
+      {{if and $d.ActiveAttachment.IsOriginal $d.ActiveAttachment.IsDecodableImage}}
+      <form method="post" action="/records/{{$d.ID}}/attachments/{{$d.ActiveAttachment.ID}}/rotate" style="margin:0">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="rotate_deg" value="90">
+        <button type="submit">Rotate 90° preview</button>
+      </form>
+      {{end}}
     </div>
+    {{if $d.ActiveAttachment.IsOriginal}}
+    <form method="post" action="/records/{{$d.ID}}/attachments" enctype="multipart/form-data" class="pad stack" style="border-top:1px solid var(--line)">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="base_revision_id" value="{{$d.RevisionID}}">
+      <input type="hidden" name="supersedes_attachment_id" value="{{$d.ActiveAttachment.ID}}">
+      <label class="field">Retake / Add improved photo (keeps older original intact)
+        <input type="file" name="file" accept="image/*" capture="environment" required>
+      </label>
+      <div><button type="submit">Upload retake</button></div>
+    </form>
+    {{end}}
     {{end}}
     {{else}}
     <div class="preview"><div class="empty">No attachments on this record.</div></div>
@@ -86,10 +110,10 @@
     <form method="post" action="/records/{{$d.ID}}/attachments" enctype="multipart/form-data" class="pad stack" style="border-top:1px solid var(--line)">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
       <input type="hidden" name="base_revision_id" value="{{$d.RevisionID}}">
-      <label class="field">Attach original file
+      <label class="field">Attach additional page / file
         <input type="file" name="file" required>
       </label>
-      <div><button type="submit">+ Attach file</button></div>
+      <div><button type="submit">+ Add evidence</button></div>
     </form>
   </div>
 

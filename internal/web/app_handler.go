@@ -84,6 +84,8 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("GET /records/{id}/evidence", h.handleRecordDetail)
 	h.mux.HandleFunc("POST /records/{id}/draft", h.handleRecordDraftPost)
 	h.mux.HandleFunc("POST /records/{id}/attachments", h.handleRecordAttachPost)
+	h.mux.HandleFunc("POST /records/{id}/attachments/{att_id}/preferred", h.handleRecordPreferredAttachmentPost)
+	h.mux.HandleFunc("POST /records/{id}/attachments/{att_id}/rotate", h.handleRecordRotateAttachmentPost)
 	h.mux.HandleFunc("POST /records/{id}/scope", h.handleRecordScopePost)
 	h.mux.HandleFunc("POST /records/{id}/processing-mode", h.handleRecordModePost)
 	h.mux.HandleFunc("POST /records/{id}/comments", h.handleRecordCommentPost)

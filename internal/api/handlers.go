@@ -694,6 +694,8 @@ func (s *Server) handleAttachFile(w http.ResponseWriter, r *http.Request, actor 
 			in.Role = storage.Role(val)
 		case "derived_from":
 			in.DerivedFromID = val
+		case "supersedes_attachment_id":
+			in.SupersedesAttachmentID = val
 		case "base_revision_id":
 			in.BaseRevisionID = val
 		case "source":
@@ -850,6 +852,29 @@ func (s *Server) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, up)
+}
+
+func (s *Server) handleSelectPreferredAttachment(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	att, err := s.svc.SelectPreferredAttachment(r.Context(), actor, r.PathValue("case_id"), r.PathValue("attachment_id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, att)
+}
+
+func (s *Server) handleDerivePreview(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var in records.DerivedImageTransformInput
+	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	att, err := s.svc.CreateDerivedImagePreview(r.Context(), actor, r.PathValue("case_id"), r.PathValue("attachment_id"), in)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, att)
 }
 
 func (s *Server) handleReadAttachment(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {

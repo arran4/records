@@ -402,17 +402,21 @@ func (s *Records) CompleteEvidenceUpload(ctx context.Context, in CompleteEvidenc
 			attID := id.New()
 			src := nonEmptyStr(in.Source, "upload_url")
 			if err := q.InsertAttachment(ctx, sqlc.InsertAttachmentParams{
-				ID:                attID,
-				CaseID:            caseID,
-				Role:              cur.Role,
-				DerivedFromID:     cur.DerivedFromID,
-				DisplayName:       sb.DisplayName,
-				MimeType:          sb.MimeType,
-				SizeBytes:         sb.SizeBytes,
-				Sha256:            sb.SHA256,
-				Source:            src,
-				UploadedByActorID: cur.OwnerAccountID,
-				CreatedAt:         now,
+				ID:                     attID,
+				CaseID:                 caseID,
+				Role:                   cur.Role,
+				DerivedFromID:          cur.DerivedFromID,
+				EvidenceGroupID:        attID,
+				SupersedesAttachmentID: sql.NullString{},
+				IsPreferred:            1,
+				TransformJson:          "",
+				DisplayName:            sb.DisplayName,
+				MimeType:               sb.MimeType,
+				SizeBytes:              sb.SizeBytes,
+				Sha256:                 sb.SHA256,
+				Source:                 src,
+				UploadedByActorID:      cur.OwnerAccountID,
+				CreatedAt:              now,
 			}); err != nil {
 				return fmt.Errorf("insert attachment from upload: %w", err)
 			}

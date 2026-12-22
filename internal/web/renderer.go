@@ -122,19 +122,25 @@ type RecordNewView struct {
 
 // AttachmentView represents an evidence file attached to a record.
 type AttachmentView struct {
-	Index      int
-	ID         string
-	Name       string
-	Role       string
-	MimeType   string
-	SizeBytes  int64
-	SHA256     string
-	ContentURL string
-	PreviewURL string
-	Active     bool
-	IsImage    bool
-	IsPDF      bool
-	IsText     bool
+	Index                  int
+	ID                     string
+	Name                   string
+	Role                   string
+	EvidenceGroupID        string
+	SupersedesAttachmentID string
+	IsPreferred            bool
+	IsOriginal             bool
+	HasTransform           bool
+	MimeType               string
+	SizeBytes              int64
+	SHA256                 string
+	ContentURL             string
+	PreviewURL             string
+	Active                 bool
+	IsImage                bool
+	IsPDF                  bool
+	IsText                 bool
+	IsDecodableImage       bool
 }
 
 // PartyOptionView represents a selectable payer or split participant.

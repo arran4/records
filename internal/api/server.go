@@ -132,6 +132,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/cases/{case_id}/revisions", s.withAuth(s.handleCaseRevisions))
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/attachments", s.withAuth(s.handleAttachFile))
 	s.mux.HandleFunc("GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content", s.withAuthChallenge(s.handleReadAttachment))
+	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/attachments/{attachment_id}/preferred", s.withAuth(s.handleSelectPreferredAttachment))
+	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/attachments/{attachment_id}/derive-preview", s.withAuth(s.handleDerivePreview))
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/comments", s.withAuth(s.handleAddComment))
 	s.mux.HandleFunc("PATCH /api/v1/cases/{case_id}/draft", s.withAuth(s.handleSaveDraft))
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/scope", s.withAuth(s.handleMoveScope))

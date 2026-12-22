@@ -80,17 +80,21 @@ type Asset struct {
 }
 
 type Attachment struct {
-	ID                string
-	CaseID            string
-	Role              string
-	DerivedFromID     sql.NullString
-	DisplayName       string
-	MimeType          string
-	SizeBytes         int64
-	Sha256            string
-	Source            string
-	UploadedByActorID string
-	CreatedAt         string
+	ID                     string
+	CaseID                 string
+	Role                   string
+	DerivedFromID          sql.NullString
+	DisplayName            string
+	MimeType               string
+	SizeBytes              int64
+	Sha256                 string
+	Source                 string
+	UploadedByActorID      string
+	CreatedAt              string
+	EvidenceGroupID        string
+	SupersedesAttachmentID sql.NullString
+	IsPreferred            int64
+	TransformJson          string
 }
 
 type Case struct {
