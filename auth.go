@@ -312,19 +312,19 @@ func (s *Records) AuthenticateSession(ctx context.Context, rawToken string) (*do
 	}
 
 	return &domain.Actor{
-		Kind:               domain.ActorHuman,
-		AccountID:          row.AccountID,
-		DisplayName:        row.DisplayName,
-		Email:              row.Email,
-		SelfContactID:      row.SelfContactID,
-		AllowUncategorized: true,
-		IsAdmin:            row.IsAdmin != 0,
-	}, &domain.Session{
-		ID:        row.ID,
-		AccountID: row.AccountID,
-		CSRFToken: row.CsrfToken,
-		ExpiresAt: exp,
-	}, nil
+			Kind:               domain.ActorHuman,
+			AccountID:          row.AccountID,
+			DisplayName:        row.DisplayName,
+			Email:              row.Email,
+			SelfContactID:      row.SelfContactID,
+			AllowUncategorized: true,
+			IsAdmin:            row.IsAdmin != 0,
+		}, &domain.Session{
+			ID:        row.ID,
+			AccountID: row.AccountID,
+			CSRFToken: row.CsrfToken,
+			ExpiresAt: exp,
+		}, nil
 }
 
 // AuthenticateBearerToken validates a revocable scoped agent Bearer token.
