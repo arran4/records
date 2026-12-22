@@ -12,6 +12,7 @@ import (
 	"github.com/arran4/records/internal/db"
 	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
+	"github.com/arran4/records/internal/events"
 	"github.com/arran4/records/internal/storage"
 	"github.com/arran4/records/internal/version"
 )
@@ -34,6 +35,7 @@ type Records struct {
 	db         *sql.DB
 	q          *sqlc.Queries
 	blobs      *storage.Store
+	hub        *events.Hub
 	instanceID string
 	cfg        Config
 	ownsDB     bool
@@ -120,6 +122,7 @@ func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Re
 		db:         db,
 		q:          q,
 		blobs:      blobs,
+		hub:        events.NewHub(events.DefaultMaxPerAccount, events.DefaultBufferSize),
 		instanceID: instID,
 		cfg:        cfg,
 	}, nil

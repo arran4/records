@@ -56,6 +56,14 @@ export function getCopyButtonText(btn) {
   return btn.getAttribute('data-copy-text') || '';
 }
 
+export function shouldShowLiveBanner(eventData, currentPath) {
+  if (!eventData || typeof eventData !== 'object') return false;
+  if (eventData.type !== 'record_updated' && eventData.type !== 'notification') return false;
+  if (!currentPath || typeof currentPath !== 'string') return true;
+  // Always show a non-intrusive refresh hint; never auto-reload or overwrite forms.
+  return true;
+}
+
 function initFragmentEnhancement() {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   const main = () => document.getElementById('app-main');
@@ -229,6 +237,29 @@ function initFragmentEnhancement() {
         }
       });
     } catch { /* ignore */ }
+  }
+
+  // Non-intrusive authenticated SSE invalidation hints (never auto-reloads or overwrites forms).
+  const liveBanner = document.getElementById('live-update-banner');
+  const liveRefreshBtn = document.getElementById('live-update-refresh');
+  if (liveBanner && typeof EventSource === 'function') {
+    if (liveRefreshBtn) {
+      liveRefreshBtn.addEventListener('click', () => {
+        liveBanner.classList.add('hidden');
+        loadFragment(window.location.href, { push: false });
+      });
+    }
+    try {
+      const es = new EventSource('/api/v1/events');
+      es.addEventListener('hint', (evt) => {
+        try {
+          const data = JSON.parse(evt.data || '{}');
+          if (shouldShowLiveBanner(data, window.location.pathname)) {
+            liveBanner.classList.remove('hidden');
+          }
+        } catch { /* ignore malformed hint */ }
+      });
+    } catch { /* ignore unsupported SSE */ }
   }
 }
 

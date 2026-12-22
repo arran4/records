@@ -643,5 +643,8 @@ func (s *Records) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 		updated, err = s.loadCaseTx(ctx, q, actor, caseID)
 		return err
 	})
+	if err == nil && updated != nil {
+		s.notifyCaseParticipants(ctx, actor, updated.ID, updated.OwnerAccountID, updated.Scope, "proposal_submitted", "AI proposal submitted for review")
+	}
 	return updated, err
 }
