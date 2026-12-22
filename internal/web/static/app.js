@@ -222,9 +222,26 @@ async function openCase(id, opts = {}) {
     state.page = 'detail';
     render();
     preloadTextPreview();
+    return true;
   } catch (err) {
-    handleErr(err);
+    if (!opts.silentError) handleErr(err);
+    return false;
   }
+}
+
+async function resolvePendingDeepLink() {
+  const dl = state.pendingDeepLink;
+  if (!dl?.caseId) return false;
+  state.pendingDeepLink = null;
+  const ok = await openCase(dl.caseId, { attachMode: dl.attachMode, silentError: true });
+  if (!ok) {
+    if (window.location.search) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+    await navigate('inbox');
+    toast('That record is unavailable or you do not have access to it.');
+  }
+  return true;
 }
 
 async function preloadTextPreview() {
@@ -1331,11 +1348,7 @@ document.addEventListener('submit', async (e) => {
       }
       await refreshAuthAndContext();
       notifySessionChanged();
-      if (state.pendingDeepLink?.caseId) {
-        const dl = state.pendingDeepLink;
-        state.pendingDeepLink = null;
-        await openCase(dl.caseId, { attachMode: dl.attachMode });
-      } else {
+      if (!(await resolvePendingDeepLink())) {
         await navigate('inbox');
       }
     } catch (err) {
@@ -2131,10 +2144,7 @@ authChannel?.addEventListener('message', (e) => {
   try {
     await refreshAuthAndContext();
     if (state.auth?.authenticated) {
-      if (state.pendingDeepLink?.caseId) {
-        const dl = state.pendingDeepLink;
-        state.pendingDeepLink = null;
-        await openCase(dl.caseId, { attachMode: dl.attachMode });
+      if (await resolvePendingDeepLink()) {
         return;
       }
       await loadCurrentViewData();

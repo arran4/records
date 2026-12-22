@@ -500,7 +500,7 @@ process.stdout.write(renderAttachEvidenceBanner(c, true));
 	}
 
 	afterHTML := renderBanner(getCaseJSON())
-	if !strings.Contains(afterHTML, "Original evidence attached (1 file)") {
+	if !strings.Contains(afterHTML, "Original evidence attached (1 original file)") {
 		t.Fatalf("unexpected post-attach banner: %s", afterHTML)
 	}
 

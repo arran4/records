@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -911,4 +912,160 @@ func TestHostedFileTransferAndAttachFallback(t *testing.T) {
 func sha256Hex(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+func TestEmptyPayloadsAndIngestDiagnostics(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	sqlDB, err := db.Open(ctx, filepath.Join(tmp, "records.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	blobs, err := storage.New(filepath.Join(tmp, "blobs"), 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{PublicURL: "https://records.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		Email: "owner@example.test", DisplayName: "Owner", Password: "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	human := &domain.Actor{
+		Kind: domain.ActorHuman, AccountID: acc.ID, DisplayName: acc.DisplayName,
+		Email: acc.Email, SelfContactID: acc.SelfContactID, AllowUncategorized: true, IsAdmin: true,
+	}
+	token, _, err := svc.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{Name: "diag-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	srv := api.NewServer(svc, api.ServerConfig{PublicURL: "https://records.example.test", MCPHandler: mcpserver.NewHTTPHandler(svc)})
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	s := connectMCP(t, ts.URL, token)
+
+	const secretName = "canary-secret-receipt-999.png"
+	const secretText = "CANARY_PAYLOAD_TEXT_DO_NOT_LOG"
+
+	// 1. Nested filename-only entry in records_capture_case is rejected without creating a case.
+	if msg := callExpectError(t, s, "records_capture_case", map[string]any{
+		"expect_evidence": true,
+		"files":           []any{map[string]any{"filename": secretName, "mime_type": "image/png"}},
+		"facts":           grocerFacts(),
+	}); !strings.Contains(msg, "empty") && !strings.Contains(msg, "required") {
+		t.Fatalf("filename-only capture error: %s", msg)
+	}
+	if list, _ := svc.ListCases(ctx, human, records.ListCasesFilter{View: "all"}); len(list.Items) != 0 {
+		t.Fatalf("filename-only capture created %d cases", len(list.Items))
+	}
+
+	// 2. Legitimate non-empty UTF-8 text document still succeeds.
+	textOut := callToolJSON(t, s, "records_capture_case", map[string]any{
+		"files": []any{map[string]any{"filename": "receipt.txt", "mime_type": "text/plain", "text": secretText}},
+	})
+	caseID := textOut["cases"].([]any)[0].(map[string]any)["id"].(string)
+
+	// 3. Flat records_upload_attachment rejects filename-only, newline-only base64 (decodes to 0 bytes), and whitespace base64.
+	if msg := callExpectError(t, s, "records_upload_attachment", map[string]any{
+		"case_id": caseID, "filename": secretName, "mime_type": "image/png",
+	}); !strings.Contains(msg, "required") {
+		t.Fatalf("flat filename-only upload: %s", msg)
+	}
+	if msg := callExpectError(t, s, "records_upload_attachment", map[string]any{
+		"case_id": caseID, "filename": secretName, "mime_type": "image/png", "content_base64": "\n\n",
+	}); !strings.Contains(msg, "empty") {
+		t.Fatalf("flat empty-decoded base64 upload: %s", msg)
+	}
+	if msg := callExpectError(t, s, "records_upload_attachment", map[string]any{
+		"case_id": caseID, "filename": secretName, "mime_type": "image/png", "content_base64": "   ",
+	}); !strings.Contains(msg, "base64") {
+		t.Fatalf("flat whitespace base64 upload: %s", msg)
+	}
+
+	// 4. Reject invalid base64 and oversized payloads (all emit rejected diagnostics).
+	callExpectError(t, s, "records_upload_attachment", map[string]any{
+		"case_id": caseID, "filename": secretName, "content_base64": "!!!bad!!!",
+	})
+	callExpectError(t, s, "records_upload_attachment", map[string]any{
+		"case_id": caseID, "filename": secretName, "content_base64": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), 2048)),
+	})
+
+	// 5. Preview upload logs attachment_role=preview and evidence_status=preview_only (not retained).
+	tinyPNG, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	callToolJSON(t, s, "records_upload_attachment", map[string]any{
+		"case_id": caseID, "role": "preview", "filename": "preview.png",
+		"mime_type": "image/png", "content_base64": base64.StdEncoding.EncodeToString(tinyPNG),
+	})
+
+	// 6. Local stdio rejects 0-byte regular file on both capture and upload.
+	zeroPath := filepath.Join(tmp, "empty.png")
+	if err := os.WriteFile(zeroPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	actor, err := svc.AuthenticateBearerToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cT, sT := mcp.NewInMemoryTransports()
+	sctx, cancel := context.WithCancel(api.WithActor(ctx, actor))
+	defer cancel()
+	go func() { _ = mcpserver.NewLocalServer(svc).Run(sctx, sT) }()
+	ls, err := mcp.NewClient(&mcp.Implementation{Name: "zero-test", Version: "1"}, nil).Connect(ctx, cT, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ls.Close()
+	if msg := callExpectError(t, ls, "records_capture_case", map[string]any{
+		"files": []any{map[string]any{"path": zeroPath}},
+	}); !strings.Contains(msg, "empty") {
+		t.Fatalf("0-byte local capture: %s", msg)
+	}
+	if msg := callExpectError(t, ls, "records_upload_attachment", map[string]any{
+		"case_id": caseID, "path": zeroPath,
+	}); !strings.Contains(msg, "empty") {
+		t.Fatalf("0-byte local upload: %s", msg)
+	}
+
+	// Verify case only has the legitimate text attachment + preview (zero empty attachments).
+	persisted, err := svc.GetCase(ctx, human, caseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted.Attachments) != 2 {
+		t.Fatalf("expected 2 attachments (text original + preview), got %d: %+v", len(persisted.Attachments), persisted.Attachments)
+	}
+	for _, a := range persisted.Attachments {
+		if a.SizeBytes <= 0 {
+			t.Fatalf("found zero-byte attachment: %+v", a)
+		}
+	}
+
+	// Verify bounded, secret-free diagnostic events.
+	logs := logBuf.String()
+	if strings.Contains(logs, secretName) || strings.Contains(logs, secretText) {
+		t.Fatalf("diagnostic logs leaked filename or payload text:\n%s", logs)
+	}
+	for _, want := range []string{
+		`"reason":"empty_payload"`,
+		`"reason":"invalid_base64"`,
+		`"reason":"file_too_large"`,
+		`"result":"rejected"`,
+		`"attachment_role":"preview"`,
+		`"evidence_status":"preview_only"`,
+	} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("diagnostics missing %s\nlogs:\n%s", want, logs)
+		}
+	}
 }
