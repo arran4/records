@@ -487,7 +487,7 @@ func (s *Server) handleOAuthAuthorizeGet(w http.ResponseWriter, r *http.Request)
 		http.Redirect(w, r, "/oauth/login?next="+url.QueryEscape(next), http.StatusFound)
 		return
 	}
-	s.logStage(r, slog.LevelInfo, "oauth.authorize", "result", "consent_rendered", "scope_count", len(reqScopes))
+	s.logStage(r, slog.LevelInfo, "oauth.authorize", "result", "consent_rendered", "requested_scope_count", len(reqScopes))
 	s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, reqScopes, "", http.StatusOK)
 }
 
@@ -566,9 +566,12 @@ func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 		s.renderConsentPage(w, r, actor, sess, client, redirectURI, resource, state, codeChallenge, codeChallengeMethod, requestedScopes, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// Report the effective approved scopes (stories expanded), not the explicitly submitted ones.
+	effectiveScopes, _ := domain.ExpandPermissionStories(r.Form["story"], chosenScopes)
 	s.logStage(r, slog.LevelInfo, "oauth.consent",
 		"result", "approved",
-		"scope_count", len(chosenScopes),
+		"scope_count", len(effectiveScopes),
+		"story_count", len(r.Form["story"]),
 		"group_count", len(groupIDs),
 		"allow_uncategorized", allowUncat,
 	)

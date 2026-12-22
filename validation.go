@@ -55,6 +55,15 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 
 	facts.Labels = cleanStrings(facts.Labels)
 
+	switch facts.Itemisation {
+	case "", "complete", "partial", "summary_only", "unreadable":
+	default:
+		report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("invalid itemisation %q (use complete, partial, summary_only or unreadable)", facts.Itemisation))
+	}
+	if facts.Itemisation == "complete" && len(facts.Lines) == 0 {
+		report.BlockingErrors = append(report.BlockingErrors, "itemisation is complete but no lines were supplied")
+	}
+
 	// Normalize line IDs and compute line sum.
 	lineIDs := make(map[string]bool, len(facts.Lines))
 	var lineSum int64
@@ -221,6 +230,23 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 		}
 	}
 
+	if isPurchaseDoc {
+		switch {
+		case len(facts.Lines) == 0 && facts.Itemisation != "summary_only" && facts.Itemisation != "unreadable":
+			report.Warnings = append(report.Warnings, domain.Discrepancy{
+				Code:     "missing_line_items",
+				Category: "completeness",
+				Message:  "No purchased lines were extracted; itemise legible lines, or set itemisation to summary_only/unreadable",
+			})
+		case facts.Itemisation == "partial":
+			report.Warnings = append(report.Warnings, domain.Discrepancy{
+				Code:     "partial_itemisation",
+				Category: "completeness",
+				Message:  "Itemisation is partial; some purchased lines are missing or illegible",
+			})
+		}
+	}
+
 	// Line sum check when total and lines are present.
 	if facts.TotalMinor != nil && hasAnyLineTotal {
 		if hasMissingLineTotal {
@@ -243,7 +269,8 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 			if facts.DiscountMinor != nil {
 				disc = *facts.DiscountMinor
 			}
-			if lineSum != *facts.TotalMinor && (lineSum+tax-disc) != *facts.TotalMinor {
+			// Accept tax-exclusive (lines+tax-discount) and tax-inclusive (lines-discount) totals without double counting tax.
+			if lineSum != *facts.TotalMinor && (lineSum+tax-disc) != *facts.TotalMinor && (lineSum-disc) != *facts.TotalMinor {
 				report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
 					Code:     "line_total_mismatch",
 					Category: "financial",

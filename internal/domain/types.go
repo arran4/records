@@ -342,27 +342,31 @@ type AttributeValue struct {
 }
 
 type RecordFacts struct {
-	DocumentKind       DocumentKind              `json:"document_kind"`
-	VendorID           string                    `json:"vendor_id,omitempty"`
-	VendorName         string                    `json:"vendor_name,omitempty"`
-	VendorLocationID   string                    `json:"vendor_location_id,omitempty"`
-	VendorLocationName string                    `json:"vendor_location_name,omitempty"`
-	RecordDate         string                    `json:"record_date,omitempty"`
-	PaymentDate        string                    `json:"payment_date,omitempty"`
-	Currency           string                    `json:"currency,omitempty"`
-	TotalMinor         *int64                    `json:"total_minor,omitempty"`
-	TaxMinor           *int64                    `json:"tax_minor,omitempty"`
-	DiscountMinor      *int64                    `json:"discount_minor,omitempty"`
-	PaymentStatus      PaymentStatus             `json:"payment_status,omitempty"`
-	PaymentMethod      string                    `json:"payment_method,omitempty"`
-	Reference          string                    `json:"reference,omitempty"`
-	Labels             []string                  `json:"labels,omitempty"`
-	Lines              []LineItem                `json:"lines,omitempty"`
-	Funding            []Contribution            `json:"funding,omitempty"`
-	SplitEnabled       bool                      `json:"split_enabled,omitempty"`
-	Allocations        []Allocation              `json:"allocations,omitempty"` // optional whole-expense allocations
-	AssetProposals     []AssetProposal           `json:"asset_proposals,omitempty"`
-	Attributes         map[string]AttributeValue `json:"attributes,omitempty"`
+	DocumentKind       DocumentKind  `json:"document_kind"`
+	VendorID           string        `json:"vendor_id,omitempty"`
+	VendorName         string        `json:"vendor_name,omitempty"`
+	VendorLocationID   string        `json:"vendor_location_id,omitempty"`
+	VendorLocationName string        `json:"vendor_location_name,omitempty"`
+	RecordDate         string        `json:"record_date,omitempty"`
+	PaymentDate        string        `json:"payment_date,omitempty"`
+	Currency           string        `json:"currency,omitempty"`
+	TotalMinor         *int64        `json:"total_minor,omitempty"`
+	TaxMinor           *int64        `json:"tax_minor,omitempty"`
+	DiscountMinor      *int64        `json:"discount_minor,omitempty"`
+	PaymentStatus      PaymentStatus `json:"payment_status,omitempty"`
+	PaymentMethod      string        `json:"payment_method,omitempty"`
+	Reference          string        `json:"reference,omitempty"`
+	Labels             []string      `json:"labels,omitempty"`
+	Lines              []LineItem    `json:"lines,omitempty"`
+	// Itemisation records extraction completeness: complete, partial,
+	// summary_only (document has no purchase lines) or unreadable. Empty means
+	// not yet attempted. It is never a substitute for lines when they are legible.
+	Itemisation    string                    `json:"itemisation,omitempty"`
+	Funding        []Contribution            `json:"funding,omitempty"`
+	SplitEnabled   bool                      `json:"split_enabled,omitempty"`
+	Allocations    []Allocation              `json:"allocations,omitempty"` // optional whole-expense allocations
+	AssetProposals []AssetProposal           `json:"asset_proposals,omitempty"`
+	Attributes     map[string]AttributeValue `json:"attributes,omitempty"`
 }
 
 type Discrepancy struct {
@@ -374,9 +378,12 @@ type Discrepancy struct {
 }
 
 type ValidationReport struct {
-	Valid                bool             `json:"valid"`
-	BlockingErrors       []string         `json:"blocking_errors,omitempty"`
-	Discrepancies        []Discrepancy    `json:"discrepancies,omitempty"`
+	Valid          bool          `json:"valid"`
+	BlockingErrors []string      `json:"blocking_errors,omitempty"`
+	Discrepancies  []Discrepancy `json:"discrepancies,omitempty"`
+	// Warnings are advisory completeness notes (e.g. missing line items). They
+	// are shown to reviewers and agents but do not require an approval override.
+	Warnings             []Discrepancy    `json:"warnings,omitempty"`
 	HasFinancialMismatch bool             `json:"has_financial_mismatch"`
 	LineSumMinor         *int64           `json:"line_sum_minor,omitempty"`
 	FundingSumMinor      int64            `json:"funding_sum_minor"`

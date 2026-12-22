@@ -22,6 +22,10 @@ Use this skill when connecting an external AI agent to a **Records** server to e
 3. **Never auto-approve or invent missing facts**: Normal AI workflow permissions and OAuth grants never carry `human:approve` or administrative privileges; approval always requires a human session, and external proposals always land in human review (`has_pending_proposal: true`). Use empty fields and clear `questions` when receipt text is illegible or ambiguous, and preserve `provenance: "unknown"` / `"inferred"` instead of fabricating merchants, dates, or totals.
 4. **Never auto-enable expense splits**: Leave `split_enabled: false` unless the case's group context, capture note, or standing rules clearly ask for an expense split.
 
+## Receipt photos supplied by the user (capture and itemise now)
+
+When the user hands you receipt photos or documents and asks you to add them, do not wait for the queue. Read each image, then call `records_capture_case` once per distinct receipt with the original bytes in `files[].content_base64` **and** `facts` (merchant, date, currency, totals, tax/discount, every legible purchased line in integer minor units, `labels`). Set `facts.itemisation` to `complete`, `partial`, `summary_only` or `unreadable`. Use a fresh `idempotency_key` per receipt and reuse it to retry. Several images of one receipt go in one call (deduplicate overlapping lines, never evidence). Separate receipts, even from one outing, are separate calls. Check `attachments[].sha256`, `approval_state` and `validation.discrepancies` / `validation.warnings` in the result. If you cannot read or transmit the original bytes, say so and ask the user to upload through the web inbox; never claim an original was stored when it was not.
+
 ## Core Processing Workflow
 
 1. **Discover authorized context**: Call `records_get_context` to inspect visible groups (with viewer-relative `display_name`s), contacts, canonical vendors + branches (`locations`), context notes, and enabled standing rules.

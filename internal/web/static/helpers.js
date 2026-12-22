@@ -405,3 +405,27 @@ export function classifySessionTransition(prevAuth, nextAuth) {
 export function shouldReloadOnSessionTransition(transition) {
   return transition === 'logged_out' || transition === 'account_switched';
 }
+
+/**
+ * Renders the validation summary card for a case, separating blocking errors,
+ * financial/completeness discrepancies, and advisory completeness warnings.
+ * @param {object} c
+ */
+export function renderValidationCard(c) {
+  const v = c?.validation || {};
+  const errs = v.blocking_errors || [];
+  const discs = v.discrepancies || [];
+  const warns = v.warnings || [];
+  if (!errs.length && !discs.length && !warns.length && !c?.financial_unresolved) {
+    return `<div class="callout"><b>Validation clean.</b> Save draft to recompute after edits.</div>`;
+  }
+  return `
+    <div class="card pad stack">
+      <h3>Validation &amp; completeness</h3>
+      ${c?.financial_unresolved ? `<div class="callout danger">This approved split record has unresolved financial discrepancies and is excluded from authoritative group balances until corrected.</div>` : ''}
+      ${errs.length ? `<div class="callout danger"><b>Blocking errors:</b><ul>${errs.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
+      ${discs.length ? `<div class="callout warn"><b>Discrepancies:</b><ul style="margin:6px 0 0 18px">${discs.map((d) => `<li><b>${esc(d.code)}:</b> ${esc(d.message)} ${d.expected ? `(expected ${esc(d.expected)}, observed ${esc(d.observed)})` : ''}</li>`).join('')}</ul></div>` : ''}
+      ${warns.length ? `<div class="callout"><b>Advisory completeness warnings (does not block approval):</b><ul style="margin:6px 0 0 18px">${warns.map((w) => `<li><b>${esc(w.code)}:</b> ${esc(w.message)}</li>`).join('')}</ul></div>` : ''}
+    </div>
+  `;
+}

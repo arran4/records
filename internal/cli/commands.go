@@ -346,7 +346,7 @@ func MCP(dataDir string, token string) error {
 		return err
 	}
 
-	srv := mcpserver.NewServer(svc)
+	srv := mcpserver.NewLocalServer(svc)
 	return srv.Run(api.WithActor(ctx, actor), &mcp.StdioTransport{})
 }
 
