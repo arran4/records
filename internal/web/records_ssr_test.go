@@ -536,3 +536,74 @@ func TestWorkflowLifecycleAIQueueAndInfoRequests(t *testing.T) {
 		t.Fatalf("expected resolved info request, got open=%d", afterRes.OpenInfoRequestCount)
 	}
 }
+
+func TestRefreshSortAndLabelsSSR(t *testing.T) {
+	ctx := context.Background()
+	svc, ts := newSSRTestServer(t)
+
+	aliceAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		DisplayName: "Alice",
+		Email:       "alice@example.test",
+		Password:    "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := &domain.Actor{Kind: domain.ActorHuman, AccountID: aliceAcc.ID, DisplayName: aliceAcc.DisplayName, Email: aliceAcc.Email, IsAdmin: true}
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectHTTPClient(jar)
+	loginSSR(t, hc, ts.URL, "alice@example.test", "password123")
+
+	tot := int64(500)
+	cRes, err := svc.CaptureCases(ctx, alice, records.CaptureCaseInput{
+		ProcessingMode: domain.ModeHumanOnly,
+		Facts: &domain.RecordFacts{
+			DocumentKind:  domain.KindReceipt,
+			VendorName:    "Labelled Cafe",
+			RecordDate:    "2026-12-01",
+			Currency:      "AUD",
+			TotalMinor:    &tot,
+			Itemisation:   "summary_only",
+			PaymentStatus: domain.PaymentPaid,
+			Labels:        []string{"redo", "coffee"},
+			Funding:       []domain.Contribution{{Payer: domain.PartyRef{Kind: domain.PartyMember, ID: aliceAcc.ID}, AmountMinor: &tot, Provenance: "explicit"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ApproveRevision(ctx, alice, cRes[0].ID, records.ApproveInput{BaseRevisionID: cRes[0].RevisionID}); err != nil {
+		t.Fatal(err)
+	}
+
+	getPage := func(u string) string {
+		t.Helper()
+		resp, err := hc.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d", u, resp.StatusCode)
+		}
+		return string(b)
+	}
+
+	recBody := getPage(ts.URL + "/records?labels=redo&label_match=all&sort_by=approved_at&sort_dir=asc")
+	for _, want := range []string{"Refresh", "Labelled Cafe", "value=\"redo\"", "Approved ", "name=\"sort_by\""} {
+		if !strings.Contains(recBody, want) {
+			t.Fatalf("/records missing %q", want)
+		}
+	}
+	inboxBody := getPage(ts.URL + "/inbox?sort_by=created_at&sort_dir=desc")
+	for _, want := range []string{"Refresh", "Sort: Upload date", "name=\"sort_dir\""} {
+		if !strings.Contains(inboxBody, want) {
+			t.Fatalf("/inbox missing %q", want)
+		}
+	}
+	detailBody := getPage(ts.URL + "/records/" + cRes[0].ID)
+	if !strings.Contains(detailBody, ">Refresh</a>") {
+		t.Fatalf("/records/{id} missing GET Refresh control")
+	}
+}

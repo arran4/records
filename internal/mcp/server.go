@@ -176,13 +176,17 @@ type GetContextInput struct {
 }
 
 type SearchCasesInput struct {
-	View          string `json:"view,omitempty" jsonschema:"Scope view: all, uncategorized, or group"`
-	GroupID       string `json:"group_id,omitempty" jsonschema:"Group UUID when view=group"`
-	Queue         string `json:"queue,omitempty" jsonschema:"Queue filter: all, all_active, human_triage, human_review, ai_processing, needs_information, history"`
-	ApprovalState string `json:"approval_state,omitempty" jsonschema:"Filter by approval_state"`
-	Query         string `json:"query,omitempty" jsonschema:"Search text across merchant, branch, reference, labels, and capture note"`
-	Cursor        string `json:"cursor,omitempty" jsonschema:"Pagination cursor from previous response"`
-	Limit         int    `json:"limit,omitempty" jsonschema:"Maximum items to return (1-100)"`
+	View          string   `json:"view,omitempty" jsonschema:"Scope view: all, uncategorized, or group"`
+	GroupID       string   `json:"group_id,omitempty" jsonschema:"Group UUID when view=group"`
+	Queue         string   `json:"queue,omitempty" jsonschema:"Queue filter: all, all_active, human_triage, human_review, ai_processing, needs_information, history"`
+	ApprovalState string   `json:"approval_state,omitempty" jsonschema:"Filter by approval_state"`
+	Labels        []string `json:"labels,omitempty" jsonschema:"Exact structured label filters (case-insensitive trimmed match)"`
+	LabelMatch    string   `json:"label_match,omitempty" jsonschema:"any (default) or all when multiple labels are provided"`
+	SortBy        string   `json:"sort_by,omitempty" jsonschema:"Sort field: updated_at (default), record_date, created_at (upload date), or approved_at"`
+	SortDir       string   `json:"sort_dir,omitempty" jsonschema:"Sort direction: desc (default) or asc"`
+	Query         string   `json:"query,omitempty" jsonschema:"Search text across merchant, branch, reference, labels, and capture note"`
+	Cursor        string   `json:"cursor,omitempty" jsonschema:"Pagination cursor from previous response"`
+	Limit         int      `json:"limit,omitempty" jsonschema:"Maximum items to return (1-100)"`
 }
 
 type CaptureFilePayload struct {
@@ -643,6 +647,10 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 			GroupID:       in.GroupID,
 			Queue:         in.Queue,
 			ApprovalState: in.ApprovalState,
+			Labels:        in.Labels,
+			LabelMatch:    in.LabelMatch,
+			SortBy:        in.SortBy,
+			SortDir:       in.SortDir,
 			Query:         in.Query,
 			Cursor:        in.Cursor,
 			Limit:         in.Limit,
@@ -651,12 +659,24 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_search_records",
-		Description: "Search accessible records by view, group, queue, state, or query.",
+		Description: "Search accessible records by view, group, queue, state, exact labels (any/all), date sort (record_date/created_at/approved_at), or query.",
 	}, searchHandler)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_search_cases",
 		Description: "Search accessible records (alias of records_search_records for compatibility).",
 	}, searchHandler)
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_batch_reprocess_records",
+		Description: "Safely queue a bounded batch (max 50) of authorized records for AI reprocessing with run-specific instructions stored only on each task (never permanent global rules). Supports dry_run=true preview/count, deduplicates active tasks, excludes archived/human_only/unreleased human_first, and never modifies labels or approved facts.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in records.BatchReprocessInput) (*mcp.CallToolResult, *records.BatchReprocessResult, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		res, err := svc.BatchReprocessRecords(ctx, actor, in)
+		return nil, res, formatErr(err)
+	})
 
 	captureHandler := func(toolName string) func(context.Context, *mcp.CallToolRequest, CaptureCaseInput) (*mcp.CallToolResult, *CaptureCaseOutput, error) {
 		return func(ctx context.Context, _ *mcp.CallToolRequest, in CaptureCaseInput) (*mcp.CallToolResult, *CaptureCaseOutput, error) {

@@ -10,6 +10,7 @@
     <p>{{$d.ScopeDisplayName}} · Mode: <b>{{$d.ProcessingMode}}</b> · AI: <b>{{if $d.AIEligible}}Eligible{{else}}Hidden from AI{{end}}</b> · {{len $d.Attachments}} attachment(s)</p>
   </div>
   <div>
+    <a href="/records/{{$d.ID}}" data-fragment class="btn" style="margin-right:8px">Refresh</a>
     <span class="tag {{$d.LifecycleStage}}">{{$d.LifecycleLabel}}</span>
     {{if gt $d.OpenInfoRequestCount 0}}<span class="tag warn">{{$d.OpenInfoRequestCount}} open question(s)</span>{{end}}
   </div>

@@ -586,6 +586,7 @@ type Case struct {
 	SuggestedScope           *Scope               `json:"suggested_scope,omitempty"`
 	Questions                []string             `json:"questions,omitempty"`
 	OriginInstanceID         string               `json:"origin_instance_id"`
+	ApprovedAt               string               `json:"approved_at,omitempty"`
 	CreatedAt                string               `json:"created_at"`
 	UpdatedAt                string               `json:"updated_at"`
 }

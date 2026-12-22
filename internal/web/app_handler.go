@@ -623,6 +623,8 @@ func toRecordRows(items []domain.Case) []RecordRowView {
 			ScopeDisplayName: c.ScopeDisplayName,
 			DocumentKind:     docKind,
 			RecordDate:       c.Facts.RecordDate,
+			CreatedDate:      shortDate(c.CreatedAt),
+			ApprovedDate:     shortDate(c.ApprovedAt),
 			AmountDisplay:    amt,
 			ApprovalState:    string(c.ApprovalState),
 			ApprovalLabel:    strings.ReplaceAll(string(c.ApprovalState), "_", " "),
@@ -636,6 +638,13 @@ func toRecordRows(items []domain.Case) []RecordRowView {
 		})
 	}
 	return rows
+}
+
+func shortDate(ts string) string {
+	if len(ts) >= 10 {
+		return ts[:10]
+	}
+	return ts
 }
 
 func intPtr(v int) *int { return &v }
@@ -682,14 +691,18 @@ func (h *appHandler) handleInbox(w http.ResponseWriter, r *http.Request) {
 		queue = "all_active"
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	sortBy := strings.TrimSpace(r.URL.Query().Get("sort_by"))
+	sortDir := strings.TrimSpace(r.URL.Query().Get("sort_dir"))
 	cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
 
 	res, err := h.svc.ListCases(r.Context(), actor, records.ListCasesFilter{
-		View:   "all",
-		Queue:  queue,
-		Query:  query,
-		Cursor: cursor,
-		Limit:  50,
+		View:    "all",
+		Queue:   queue,
+		Query:   query,
+		SortBy:  sortBy,
+		SortDir: sortDir,
+		Cursor:  cursor,
+		Limit:   50,
 	})
 	if err != nil {
 		h.renderError(w, r, actor, sess, http.StatusInternalServerError, "Failed to load inbox", err.Error())
@@ -699,12 +712,31 @@ func (h *appHandler) handleInbox(w http.ResponseWriter, r *http.Request) {
 	if query != "" {
 		extra.Set("q", query)
 	}
+	if sortBy != "" {
+		extra.Set("sort_by", sortBy)
+	}
+	if sortDir != "" {
+		extra.Set("sort_dir", sortDir)
+	}
+	refreshQ := url.Values{}
+	for k, vs := range extra {
+		for _, v := range vs {
+			refreshQ.Add(k, v)
+		}
+	}
+	refreshQ.Set("queue", queue)
 	nextURL := ""
 	if res.NextCursor != nil && *res.NextCursor != "" {
 		nq := url.Values{}
 		nq.Set("queue", queue)
 		if query != "" {
 			nq.Set("q", query)
+		}
+		if sortBy != "" {
+			nq.Set("sort_by", sortBy)
+		}
+		if sortDir != "" {
+			nq.Set("sort_dir", sortDir)
 		}
 		nq.Set("cursor", *res.NextCursor)
 		nextURL = "/inbox?" + nq.Encode()
@@ -713,7 +745,10 @@ func (h *appHandler) handleInbox(w http.ResponseWriter, r *http.Request) {
 	data.Inbox = &InboxView{
 		ActiveQueue: queue,
 		Query:       query,
+		SortBy:      sortBy,
+		SortDir:     sortDir,
 		SearchURL:   "/inbox",
+		RefreshURL:  "/inbox?" + refreshQ.Encode(),
 		Tabs:        buildQueueTabs("/inbox", extra, queue, res.Counts),
 		Rows:        toRecordRows(res.Items),
 		NextURL:     nextURL,
@@ -731,6 +766,10 @@ func (h *appHandler) handleRecords(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(qv.Get("q"))
 	docKind := strings.TrimSpace(qv.Get("document_kind"))
 	splitStr := strings.TrimSpace(qv.Get("split"))
+	labelsRaw := strings.TrimSpace(qv.Get("labels"))
+	labelMatch := strings.TrimSpace(qv.Get("label_match"))
+	sortBy := strings.TrimSpace(qv.Get("sort_by"))
+	sortDir := strings.TrimSpace(qv.Get("sort_dir"))
 	warranty := qv.Get("warranty") == "true"
 	cursor := strings.TrimSpace(qv.Get("cursor"))
 
@@ -742,6 +781,10 @@ func (h *appHandler) handleRecords(w http.ResponseWriter, r *http.Request) {
 		b := false
 		splitPtr = &b
 	}
+	var labelList []string
+	if labelsRaw != "" {
+		labelList = []string{labelsRaw}
+	}
 
 	res, err := h.svc.ListCases(r.Context(), actor, records.ListCasesFilter{
 		View:          "all",
@@ -749,6 +792,10 @@ func (h *appHandler) handleRecords(w http.ResponseWriter, r *http.Request) {
 		DocumentKind:  docKind,
 		Split:         splitPtr,
 		HasWarranty:   warranty,
+		Labels:        labelList,
+		LabelMatch:    labelMatch,
+		SortBy:        sortBy,
+		SortDir:       sortDir,
 		Query:         query,
 		Cursor:        cursor,
 		Limit:         50,
@@ -757,20 +804,42 @@ func (h *appHandler) handleRecords(w http.ResponseWriter, r *http.Request) {
 		h.renderError(w, r, actor, sess, http.StatusInternalServerError, "Failed to load records", err.Error())
 		return
 	}
+	baseQ := url.Values{}
+	if query != "" {
+		baseQ.Set("q", query)
+	}
+	if docKind != "" {
+		baseQ.Set("document_kind", docKind)
+	}
+	if splitStr != "" {
+		baseQ.Set("split", splitStr)
+	}
+	if labelsRaw != "" {
+		baseQ.Set("labels", labelsRaw)
+	}
+	if labelMatch != "" {
+		baseQ.Set("label_match", labelMatch)
+	}
+	if sortBy != "" {
+		baseQ.Set("sort_by", sortBy)
+	}
+	if sortDir != "" {
+		baseQ.Set("sort_dir", sortDir)
+	}
+	if warranty {
+		baseQ.Set("warranty", "true")
+	}
+	refreshURL := "/records"
+	if enc := baseQ.Encode(); enc != "" {
+		refreshURL = "/records?" + enc
+	}
 	nextURL := ""
 	if res.NextCursor != nil && *res.NextCursor != "" {
 		nq := url.Values{}
-		if query != "" {
-			nq.Set("q", query)
-		}
-		if docKind != "" {
-			nq.Set("document_kind", docKind)
-		}
-		if splitStr != "" {
-			nq.Set("split", splitStr)
-		}
-		if warranty {
-			nq.Set("warranty", "true")
+		for k, vs := range baseQ {
+			for _, v := range vs {
+				nq.Add(k, v)
+			}
 		}
 		nq.Set("cursor", *res.NextCursor)
 		nextURL = "/records?" + nq.Encode()
@@ -780,8 +849,13 @@ func (h *appHandler) handleRecords(w http.ResponseWriter, r *http.Request) {
 		Query:        query,
 		DocumentKind: docKind,
 		Split:        splitStr,
+		Labels:       labelsRaw,
+		LabelMatch:   labelMatch,
+		SortBy:       sortBy,
+		SortDir:      sortDir,
 		Warranty:     warranty,
 		SearchURL:    "/records",
+		RefreshURL:   refreshURL,
 		ResetURL:     "/records",
 		Rows:         toRecordRows(res.Items),
 		NextURL:      nextURL,
