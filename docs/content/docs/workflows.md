@@ -51,20 +51,43 @@ Supported: document kind, filing scope, record labels, merchant and branch, per-
 
 ## Hosted MCP file transfer & attach-to-case fallback
 
-- **Schema comparison:** `records_capture_case` accepts nested `files[]` alongside `facts` for one-call capture and itemisation. `records_upload_attachment` provides a flat top-level binary upload contract (`case_id`, `filename`, `mime_type`, `content_base64`, optional `idempotency_key`), comparable to Google Drive MCP's `create_file` (`base64Content` + `contentMimeType`).
-- **Experimental MCP file-upload extension status:** `io.modelcontextprotocol/files` (`x-mcp-file`) is a draft targeting MCP protocol `2026-07-28+`. Neither `github.com/modelcontextprotocol/go-sdk@v1.9.1` nor Gemini Connected Apps (`2025-11-25`) currently negotiates it, so Records does not advertise or require it. Revisit under #51 once SDK and hosted clients negotiate `2026-07-28+`.
-- **Honest evidence outcomes & fallback:** When a receipt photo is expected but the client cannot forward exact bytes, pass `expect_evidence: true` without `files` or fabricated bytes. `records_capture_case` returns `evidence_status: "missing"` and, when `RECORDS_PUBLIC_URL` is configured, an authenticated token-free deep link (`attach_url`, e.g. `https://records.example/?case=<id>&action=attach`). Opening that link after sign-in displays a mobile-friendly **Attach original receipt** control that uploads the original to the existing case while preserving extracted facts and review status. Empty (0-byte) payloads are rejected; `evidence_status: "retained"` confirms non-empty bytes were stored under `role: "original"`, not independent proof of original provenance.
+Records supports multiple generic original-evidence upload mechanisms backed by the same content-addressed blob store (no external object storage required):
+
+1. **Short-lived presigned HTTPS URLs (direct binary `PUT` or multipart `POST`):** call `records_prepare_evidence_upload` (or `POST /api/v1/uploads`).
+   - **Before record creation:** omit `record_id`, upload bytes to `upload_url`, then pass the returned `artifact_id` values in `records_capture_case` `artifact_ids` alongside extracted `facts`. Supports multiple staged artifacts.
+   - **After record creation:** pass `record_id`, then upload bytes to `upload_url`. The evidence attaches automatically to the existing record with no second MCP call.
+   - Signed URLs expire after `UploadTTL` (default 15 minutes), enforce `max_bytes`, reject 0-byte uploads, verify optional `expected_sha256` / `X-Content-SHA256`, allow safe same-bytes retry, and return `409 Conflict` on different-bytes retry.
+2. **Conventional multipart HTTP upload:** `POST /api/v1/cases/{case_id}/attachments` (or `POST /api/v1/uploads/{upload_id}`).
+3. **Inline base64 MCP upload:** `records_capture_case` (`files[]`) and flat `records_upload_attachment` (`case_id`, `filename`, `mime_type`, `content_base64`, optional `idempotency_key`), comparable to Google Drive MCP's `create_file` (`base64Content` + `contentMimeType`).
+4. **Local stdio filesystem upload:** `files[].path` / `path` on `records mcp` only (hosted HTTP MCP rejects server paths).
+5. **Authenticated mobile-friendly browser fallback:** when `expect_evidence: true` is passed without files, `records_capture_case` returns `evidence_status: "missing"`, `upload_options`, and a token-free `attach_url` (`https://records.example/?case=<id>&action=attach`). Signing in opens a touch-friendly **Attach original receipt** control on the existing record without creating a duplicate or altering extracted facts.
+6. **Native MCP file transfer extension (`io.modelcontextprotocol/files` / `x-mcp-file`):** targets MCP protocol `2026-07-28+`. Neither `github.com/modelcontextprotocol/go-sdk@v1.9.1` nor Gemini Connected Apps (`2025-11-25`) currently negotiates it, so Records does not advertise or require it yet.
+
+- **Original vs derivative:** `role: "preview"` never counts as `evidence_status: "retained"`. Empty (0-byte) payloads are rejected; `retained` confirms non-empty bytes were stored under `role: "original"`, not independent proof of original provenance.
 - **Sequential idempotency semantics:** `idempotency_key` supports sequential retry replay only (not atomic across concurrent calls; tracked under #39). Replayed `records_capture_case` output reflects the original capture snapshot rather than later attachments added afterward.
-- **Diagnostics:** `mcp.evidence_ingest` logs `tool`, `result` (`ok|rejected`), bounded `reason` (on rejections such as `empty_payload`, `invalid_base64`, `file_too_large`), `file_count`, `source_kind` (`none|base64|text|path|mixed`), `attachment_role` (`none|original|preview|mixed`), `expect_evidence`, `evidence_status` (`retained|missing|no_files_attached|preview_only|rejected`), and `stored_bytes` — never payload bytes, filenames, receipt facts, or secrets.
+- **Diagnostics:** `mcp.evidence_ingest` logs `tool`, `result` (`ok|rejected`), bounded `reason` (on rejections such as `empty_payload`, `invalid_base64`, `file_too_large`), `file_count`, `source_kind` (`none|base64|text|path|upload_url|mixed`), `attachment_role` (`none|original|preview|mixed`), `expect_evidence`, `evidence_status` (`retained|missing|no_files_attached|preview_only|rejected`), and `stored_bytes` — never payload bytes, filenames, receipt facts, or secrets.
 
-### Gemini Developer Mode live test procedure (owner-run)
+### Client interoperability matrix
 
-Local SDK, Agy, and manually constructed base64 calls are controls only — they do not prove hosted Gemini file transfer. Gemini Developer Mode is required to distinguish omitted tool invocations from schema rejections.
+| Client | Evidence transfer status | Detail |
+| --- | --- | --- |
+| Gemini Connected Apps (normal) | **Observed v0.2.1: cannot access original bytes** | Facts-only captures succeeded; one `records_upload_attachment` call arrived with empty payload (`reason=empty_payload`, `stored_bytes=0`). |
+| Gemini Developer Mode | **Observed v0.2.1: cannot access original bytes** | Untruncated `records_capture_case` requests (1,250 & 1,453 B) passed `expect_evidence: true` with `files` omitted; returned `evidence_status: "missing"`. Gemini reported original bytes unavailable to MCP tools. Presigned URL test pending. |
+| ChatGPT connected MCP apps | **Pending owner live test** | Documented custom connector support varies; chat attachments may be exposed only as opaque refs unless using Apps SDK UI or presigned URLs. |
+| Muse | **Pending owner live test** | Connects over remote Streamable HTTP MCP from cloud VM; original photo forwarding to MCP tools not yet live-verified. |
+| Agy (local stdio) | **Verified (local control)** | Uploaded 4 synthetic receipt photos via stdio `path` with exact persisted SHA-256 checksums. Refused to hand-retype 40–60 KB base64 over HTTP. |
+| Independent Go MCP SDK client | **Verified (local control)** | Exact PNG, JPEG, and PDF transfer via inline base64, presigned `PUT`, and multipart `POST` (pre-creation staged + post-creation auto-attach). |
+| Conventional HTTP & browser | **Verified (local + headless Chromium)** | Multipart upload, direct `PUT`, and `/?case=<id>&action=attach` file-picker fallback preserve exact SHA-256 and extracted facts. |
 
-1. Point a test instance at a disposable data directory with `RECORDS_PUBLIC_URL` set and `log_level: info`. Create a disposable target case (`<case_id>`) with no attachments.
-2. In Gemini Developer Mode, inspect `tools/list` for `records_capture_case` and `records_upload_attachment`.
-3. **Flat attach test (independent of combined capture):** attach a **PNG**, a **JPEG**, and a **PDF** in turn (starting with a tiny 1×1 PNG, then a realistic synthetic receipt) and ask Gemini: *"Use `records_upload_attachment` to attach this exact original file to existing case `<case_id>` using `content_base64` (do not redraw, OCR-reconstruct, or fabricate bytes). Report the returned `sha256` and `size_bytes`."*
-4. **Separate one-call nested capture test:** with a realistic synthetic receipt photo (`testdata/receipts/grocer.png`), ask Gemini to call `records_capture_case` once with `expect_evidence: true`, the original file in `files[]`, and all extracted/itemised `facts`.
-5. Check `mcp.evidence_ingest` logs (both `result: "ok"` and `result: "rejected"` entries) and compare persisted `attachments[].sha256` and `size_bytes` against local `sha256sum`. Classify each attempt as: exact match, no tool invocation / missing bytes, schema rejection, invalid/corrupted base64, empty payload, or transformed derivative.
-6. If Gemini omits `files` (`evidence_status: "missing"`), open the returned `attach_url` on a phone or browser, sign in, attach the original photo via the banner button, and confirm no duplicate case is created and extracted facts stay intact.
+### Owner-run live tests (Gemini, ChatGPT, Muse)
+
+Local SDK, Agy, and manually constructed base64 calls are controls only — they do not prove hosted client file transfer.
+
+1. Deploy the release to a disposable test instance with `RECORDS_PUBLIC_URL` set and `log_level: info`. Prepare a tiny **1×1 PNG**, a realistic **JPEG** (`testdata/receipts/grocer.jpg`), and a small **PDF**, and record their `sha256sum` values. Create one disposable facts-only record (`<record_id>`).
+2. **Flat inline test:** ask the client to attach each file to `<record_id>` via `records_upload_attachment` using `content_base64` (do not redraw or fabricate bytes).
+3. **Presigned URL test (post-creation auto-attach):** ask the client to call `records_prepare_evidence_upload` with `record_id=<record_id>`, then `PUT` or multipart `POST` the exact original bytes to `upload_url`.
+4. **Presigned URL test (pre-creation staging):** ask the client to call `records_prepare_evidence_upload` (no `record_id`), upload the file, then call `records_capture_case` with `artifact_ids` and itemised `facts`.
+5. **Combined one-call nested capture:** attach `grocer.jpg` and ask the client to call `records_capture_case` once with `expect_evidence: true`, `files[]`, and itemised `facts`.
+6. **Check results:** inspect `mcp.evidence_ingest` logs and persisted `attachments[].sha256` / `size_bytes`. Classify each client as: no upload attempted, upload attempted without bytes, cannot access original attachments, cannot perform direct HTTP uploads, size/schema rejection, exact original bytes transferred, transformed derivative transferred, or browser fallback required.
+7. **Browser fallback check:** when `evidence_status: "missing"`, open the returned `attach_url` on a phone or browser, sign in, attach the original via the banner control, and confirm no duplicate record is created and facts stay intact.
 

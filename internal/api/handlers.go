@@ -713,6 +713,145 @@ func (s *Server) handleAttachFile(w http.ResponseWriter, r *http.Request, actor 
 	writeJSON(w, http.StatusCreated, att)
 }
 
+func (s *Server) handlePrepareUpload(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var in struct {
+		RecordID       string       `json:"record_id,omitempty"`
+		CaseID         string       `json:"case_id,omitempty"`
+		BaseRevisionID string       `json:"base_revision_id,omitempty"`
+		Scope          domain.Scope `json:"scope,omitempty"`
+		Role           storage.Role `json:"role,omitempty"`
+		DerivedFromID  string       `json:"derived_from_id,omitempty"`
+		Filename       string       `json:"filename"`
+		MimeType       string       `json:"mime_type,omitempty"`
+		ExpectedSHA256 string       `json:"expected_sha256,omitempty"`
+		MaxBytes       int64        `json:"max_bytes,omitempty"`
+	}
+	if err := decodeJSONBody(r, &in, 128<<10); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	recordID := strings.TrimSpace(in.RecordID)
+	if recordID == "" {
+		recordID = strings.TrimSpace(in.CaseID)
+	}
+	up, err := s.svc.PrepareEvidenceUpload(r.Context(), actor, records.PrepareEvidenceUploadInput{
+		RecordID:       recordID,
+		BaseRevisionID: in.BaseRevisionID,
+		Scope:          in.Scope,
+		Role:           in.Role,
+		DerivedFromID:  in.DerivedFromID,
+		Filename:       in.Filename,
+		DeclaredMime:   in.MimeType,
+		ExpectedSHA256: in.ExpectedSHA256,
+		MaxBytes:       in.MaxBytes,
+	})
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, up)
+}
+
+func (s *Server) handleGetUpload(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	up, err := s.svc.GetEvidenceUpload(r.Context(), actor, r.PathValue("upload_id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, up)
+}
+
+// handleCompleteUpload accepts either a direct binary PUT body or a multipart/form-data
+// POST with a "file" field. Authentication uses either the presigned ?sig= token or
+// standard Bearer/session+CSRF authentication. Query values are never logged.
+func (s *Server) handleCompleteUpload(w http.ResponseWriter, r *http.Request) {
+	sig := strings.TrimSpace(r.URL.Query().Get("sig"))
+	var actor *domain.Actor
+	if sig == "" {
+		var err error
+		actor, _, err = s.authenticateRequest(r)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+	}
+
+	maxBody := s.cfg.MaxUploadBytes
+	if maxBody <= 0 {
+		maxBody = s.svc.MaxUploadBytes()
+	}
+	if maxBody <= 0 {
+		maxBody = 50 << 20
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody+1024*1024)
+
+	in := records.CompleteEvidenceUploadInput{
+		ArtifactID:     r.PathValue("upload_id"),
+		Signature:      sig,
+		Actor:          actor,
+		ExpectedSHA256: r.Header.Get("X-Content-SHA256"),
+		Source:         "upload_url",
+	}
+
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if r.Method == http.MethodPost && strings.HasPrefix(ct, "multipart/form-data") {
+		mr, err := r.MultipartReader()
+		if err != nil {
+			writeServiceError(w, domain.ValidationError("invalid_multipart", err.Error(), nil))
+			return
+		}
+		var fileBytes []byte
+		hasFile := false
+		for {
+			part, err := mr.NextPart()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				writeServiceError(w, domain.ValidationError("invalid_multipart", err.Error(), nil))
+				return
+			}
+			if part.FileName() != "" || part.FormName() == "file" {
+				b, rErr := io.ReadAll(io.LimitReader(part, maxBody+1))
+				_ = part.Close()
+				if rErr != nil {
+					writeServiceError(w, domain.ValidationError("upload_read_failed", rErr.Error(), nil))
+					return
+				}
+				if int64(len(b)) > maxBody {
+					writeServiceError(w, domain.ValidationError("file_too_large", "uploaded file exceeds max size", nil))
+					return
+				}
+				fileBytes = b
+				in.Filename = part.FileName()
+				in.DeclaredMime = part.Header.Get("Content-Type")
+				hasFile = true
+				continue
+			}
+			vb, _ := io.ReadAll(io.LimitReader(part, 1024))
+			_ = part.Close()
+			if part.FormName() == "expected_sha256" && in.ExpectedSHA256 == "" {
+				in.ExpectedSHA256 = strings.TrimSpace(string(vb))
+			}
+		}
+		if !hasFile {
+			writeServiceError(w, domain.ValidationError("missing_file", "multipart file field is required", nil))
+			return
+		}
+		in.Reader = bytes.NewReader(fileBytes)
+	} else {
+		in.DeclaredMime = r.Header.Get("Content-Type")
+		in.Reader = r.Body
+	}
+
+	up, err := s.svc.CompleteEvidenceUpload(r.Context(), in)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, up)
+}
+
 func (s *Server) handleReadAttachment(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
 	att, f, err := s.svc.OpenAttachment(r.Context(), actor, r.PathValue("case_id"), r.PathValue("attachment_id"))
 	if err != nil {

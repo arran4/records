@@ -61,6 +61,7 @@ def render(lines, name, skew=0):
     img.save(os.path.join(OUT, name), optimize=True)
 
 render(GROCER, "grocer.png", 1.5)
+Image.open(os.path.join(OUT, "grocer.png")).convert("RGB").save(os.path.join(OUT, "grocer.jpg"), quality=85)
 render(HARDWARE, "hardware.png")
 # Two overlapping photographs of one long cafe receipt: rows 4-6 appear in both.
 render(CAFE[:7], "cafe_scan1.png")
