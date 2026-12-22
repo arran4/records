@@ -1,0 +1,9 @@
+{{define "content"}}
+<div class="card pad stack" style="max-width:560px">
+  <h1>{{.Error.Heading}}</h1>
+  <p class="muted">{{.Error.Message}}</p>
+  <div>
+    <a href="{{.Error.BackURL}}" class="btn primary">{{.Error.BackLabel}}</a>
+  </div>
+</div>
+{{end}}

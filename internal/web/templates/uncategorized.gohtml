@@ -1,0 +1,70 @@
+{{define "content"}}
+<div class="heading">
+  <div>
+    <h1>Uncategorized</h1>
+    <p>Private records not filed in a shared group. Splitting with contacts stays private unless you move the record.</p>
+  </div>
+  <div class="row wrap">
+    <a href="/app?view=upload" class="btn primary">+ Capture receipt</a>
+  </div>
+</div>
+
+<nav class="tabs" aria-label="Uncategorized sections">
+  {{range .Uncategorized.SubTabs}}
+  <a href="{{.URL}}" data-fragment class="tab-link{{if .Active}} active{{end}}">{{.Label}}</a>
+  {{end}}
+</nav>
+
+{{if eq .Uncategorized.SubTab "inbox"}}
+<div class="row wrap" style="justify-content:flex-start;margin-bottom:12px">
+  {{range .Uncategorized.QueueTabs}}
+  <a href="{{.URL}}" data-fragment class="btn{{if .Active}} primary{{end}}">{{.Label}}{{if .Count}} ({{.Count}}){{end}}</a>
+  {{end}}
+</div>
+{{end}}
+
+<form method="get" action="{{.Uncategorized.SearchURL}}" data-fragment class="filters">
+  <input type="hidden" name="tab" value="{{.Uncategorized.SubTab}}">
+  {{if eq .Uncategorized.SubTab "inbox"}}<input type="hidden" name="queue" value="{{.Uncategorized.ActiveQueue}}">{{end}}
+  <input type="search" name="q" value="{{.Uncategorized.Query}}" placeholder="Search private records..." aria-label="Search uncategorized records">
+  <button type="submit">Search</button>
+</form>
+
+<div class="card">
+  {{if .Uncategorized.Rows}}
+  <div class="table">
+    <table>
+      <thead>
+        <tr>
+          <th>Record</th>
+          <th>Date</th>
+          <th class="num">Total</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Uncategorized.Rows}}
+        <tr>
+          <td>
+            <a href="{{.URL}}"><strong>{{.Title}}</strong></a>
+            <small>{{.Subtitle}}{{if gt .AttachmentCount 0}} · {{.AttachmentCount}} file(s){{end}}{{if .SplitEnabled}} · Split{{end}}</small>
+          </td>
+          <td>{{if .RecordDate}}{{.RecordDate}}{{else}}<span class="muted">—</span>{{end}}</td>
+          <td class="num">{{.AmountDisplay}}</td>
+          <td>
+            <span class="tag {{.ApprovalState}}">{{.ApprovalLabel}}</span>
+            {{range .QueueTags}} <span class="tag {{.}}">{{.}}</span>{{end}}
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{if .Uncategorized.NextURL}}
+  <div class="actions"><span class="muted">More matching records available</span><a href="{{.Uncategorized.NextURL}}" data-fragment class="btn">Next page →</a></div>
+  {{end}}
+  {{else}}
+  <div class="empty">No uncategorized records match this view.</div>
+  {{end}}
+</div>
+{{end}}

@@ -1,0 +1,64 @@
+{{define "content"}}
+<div class="heading">
+  <div>
+    <h1>All Inbox</h1>
+    <p>Triage, review, and monitor active records across your private workspace and accessible groups.</p>
+  </div>
+  <div class="row wrap">
+    <a href="/app?view=upload" class="btn primary">+ Capture receipt</a>
+  </div>
+</div>
+
+<nav class="tabs" aria-label="Inbox queues">
+  {{range .Inbox.Tabs}}
+  <a href="{{.URL}}" data-fragment class="tab-link{{if .Active}} active{{end}}">{{.Label}}{{if .Count}} <span class="tag">{{.Count}}</span>{{end}}</a>
+  {{end}}
+</nav>
+
+<form method="get" action="{{.Inbox.SearchURL}}" data-fragment class="filters">
+  {{if .Inbox.ActiveQueue}}<input type="hidden" name="queue" value="{{.Inbox.ActiveQueue}}">{{end}}
+  <input type="search" name="q" value="{{.Inbox.Query}}" placeholder="Search merchant, branch, reference, labels, note..." aria-label="Search inbox records">
+  <button type="submit">Search</button>
+  {{if .Inbox.Query}}<a href="/inbox?queue={{.Inbox.ActiveQueue}}" data-fragment class="btn">Clear</a>{{end}}
+</form>
+
+<div class="card">
+  {{if .Inbox.Rows}}
+  <div class="table">
+    <table>
+      <thead>
+        <tr>
+          <th>Record</th>
+          <th>Scope</th>
+          <th>Date</th>
+          <th class="num">Total</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Inbox.Rows}}
+        <tr>
+          <td>
+            <a href="{{.URL}}"><strong>{{.Title}}</strong></a>
+            <small>{{.Subtitle}}{{if gt .AttachmentCount 0}} · {{.AttachmentCount}} file(s){{end}}{{if .SplitEnabled}} · Split{{end}}</small>
+          </td>
+          <td>{{.ScopeDisplayName}}</td>
+          <td>{{if .RecordDate}}{{.RecordDate}}{{else}}<span class="muted">—</span>{{end}}</td>
+          <td class="num">{{.AmountDisplay}}</td>
+          <td>
+            <span class="tag {{.ApprovalState}}">{{.ApprovalLabel}}</span>
+            {{range .QueueTags}} <span class="tag {{.}}">{{.}}</span>{{end}}
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{if .Inbox.NextURL}}
+  <div class="actions"><span class="muted">More matching records available</span><a href="{{.Inbox.NextURL}}" data-fragment class="btn">Next page →</a></div>
+  {{end}}
+  {{else}}
+  <div class="empty">No records in this queue. <a href="/app?view=upload">Capture a receipt</a> to get started.</div>
+  {{end}}
+</div>
+{{end}}

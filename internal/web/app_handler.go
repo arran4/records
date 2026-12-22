@@ -1,0 +1,794 @@
+package web
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"path"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/arran4/records"
+	"github.com/arran4/records/internal/domain"
+	"github.com/arran4/records/internal/money"
+)
+
+const (
+	webSessionCookie = "records_session"
+	webCSRFCookie    = "records_web_csrf"
+	fragmentHeader   = "X-Records-Fragment"
+	fragmentTarget   = "main"
+)
+
+// Config configures the server-rendered Records web application handler.
+type Config struct {
+	CookieSecure   bool
+	PublicURL      string
+	OAuthAllowDCR  bool
+	MaxUploadBytes int64
+}
+
+type appHandler struct {
+	svc      *records.Records
+	cfg      Config
+	assets   *assetRegistry
+	renderer *Renderer
+	index    renderedPage
+	mux      *http.ServeMux
+}
+
+// NewAppHandler returns the resource-oriented GoHTML SSR web handler backed
+// directly by the root Records application service, retaining fingerprinted
+// immutable static assets and transitional legacy SPA bridges during #66.
+func NewAppHandler(svc *records.Records, cfg Config) http.Handler {
+	return newAppHandlerWithDeps(svc, cfg, defaultAssets, mustDefaultRenderer(defaultAssets), defaultIndex)
+}
+
+func newAppHandlerWithDeps(svc *records.Records, cfg Config, assets *assetRegistry, renderer *Renderer, index renderedPage) http.Handler {
+	h := &appHandler{
+		svc:      svc,
+		cfg:      cfg,
+		assets:   assets,
+		renderer: renderer,
+		index:    index,
+		mux:      http.NewServeMux(),
+	}
+	h.registerRoutes()
+	return h
+}
+
+func (h *appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mux.ServeHTTP(w, r)
+}
+
+func (h *appHandler) registerRoutes() {
+	h.mux.HandleFunc("GET /assets/{path...}", h.assets.ServeHTTP)
+
+	h.mux.HandleFunc("GET /{$}", h.handleRoot)
+	h.mux.HandleFunc("GET /app", h.handleLegacyAppBridge)
+
+	h.mux.HandleFunc("GET /login", h.handleLoginGet)
+	h.mux.HandleFunc("POST /login", h.handleLoginPost)
+	h.mux.HandleFunc("GET /bootstrap", h.handleBootstrapGet)
+	h.mux.HandleFunc("POST /bootstrap", h.handleBootstrapPost)
+	h.mux.HandleFunc("POST /logout", h.handleLogoutPost)
+
+	h.mux.HandleFunc("GET /inbox", h.handleInbox)
+	h.mux.HandleFunc("GET /records", h.handleRecords)
+	h.mux.HandleFunc("GET /uncategorized", h.handleUncategorized)
+
+	h.mux.HandleFunc("/", h.handleNotFound)
+}
+
+func setPrivateNoStore(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Add("Vary", "Cookie")
+	w.Header().Add("Vary", fragmentHeader)
+}
+
+func isFragmentRequest(r *http.Request) bool {
+	return strings.TrimSpace(r.Header.Get(fragmentHeader)) == fragmentTarget
+}
+
+func (h *appHandler) render(w http.ResponseWriter, r *http.Request, status int, page string, data PageData) {
+	setPrivateNoStore(w)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if isFragmentRequest(r) && page != "auth" {
+		w.Header().Set(fragmentHeader, fragmentTarget)
+		w.WriteHeader(status)
+		_ = h.renderer.RenderFragment(w, page, data)
+		return
+	}
+	w.WriteHeader(status)
+	_ = h.renderer.RenderPage(w, page, data)
+}
+
+func (h *appHandler) currentSession(r *http.Request) (*domain.Actor, *domain.Session) {
+	cookie, err := r.Cookie(webSessionCookie)
+	if err != nil || strings.TrimSpace(cookie.Value) == "" {
+		return nil, nil
+	}
+	actor, sess, err := h.svc.AuthenticateSession(r.Context(), cookie.Value)
+	if err != nil || actor == nil || sess == nil || actor.Kind != domain.ActorHuman {
+		return nil, nil
+	}
+	return actor, sess
+}
+
+func (h *appHandler) requireHuman(w http.ResponseWriter, r *http.Request) (*domain.Actor, *domain.Session, bool) {
+	actor, sess := h.currentSession(r)
+	if actor != nil && sess != nil {
+		return actor, sess, true
+	}
+	needs, err := h.svc.NeedsBootstrap(r.Context())
+	if err == nil && needs {
+		http.Redirect(w, r, "/bootstrap", http.StatusSeeOther)
+		return nil, nil, false
+	}
+	next := sanitizeNextURL(r.URL.RequestURI())
+	target := "/login"
+	if next != "" && next != "/" && next != "/inbox" {
+		target = "/login?next=" + url.QueryEscape(next)
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
+	return nil, nil, false
+}
+
+func sanitizeNextURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.ContainsAny(s, "\r\n\\") {
+		return ""
+	}
+	if !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "" || u.Host != "" {
+		return ""
+	}
+	clean := path.Clean(u.Path)
+	if strings.HasPrefix(clean, "/api/") || strings.HasPrefix(clean, "/oauth/") || clean == "/login" || clean == "/bootstrap" || clean == "/logout" {
+		return ""
+	}
+	return u.RequestURI()
+}
+
+func randomCSRFToken() (string, error) {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func constantTimeEqual(a, b string) bool {
+	if a == "" || b == "" || len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func (h *appHandler) ensureFormCSRF(w http.ResponseWriter, r *http.Request) (string, error) {
+	if c, err := r.Cookie(webCSRFCookie); err == nil && len(c.Value) >= 24 {
+		return c.Value, nil
+	}
+	tok, err := randomCSRFToken()
+	if err != nil {
+		return "", err
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     webCSRFCookie,
+		Value:    tok,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   h.cfg.CookieSecure,
+	})
+	return tok, nil
+}
+
+func (h *appHandler) clearFormCSRF(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     webCSRFCookie,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   h.cfg.CookieSecure,
+	})
+}
+
+func (h *appHandler) setSessionCookie(w http.ResponseWriter, rawTok string, expiresAt time.Time) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     webSessionCookie,
+		Value:    rawTok,
+		Path:     "/",
+		Expires:  expiresAt,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   h.cfg.CookieSecure,
+	})
+}
+
+func (h *appHandler) clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     webSessionCookie,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   h.cfg.CookieSecure,
+	})
+}
+
+func (h *appHandler) handleRoot(w http.ResponseWriter, r *http.Request) {
+	// Preserve existing /?case=<id>[&action=attach] deep links until Slice 3 migrates /records/{id}.
+	if strings.TrimSpace(r.URL.Query().Get("case")) != "" {
+		if _, _, ok := h.requireHuman(w, r); !ok {
+			return
+		}
+		serveRenderedIndex(w, r, h.index)
+		return
+	}
+	needs, err := h.svc.NeedsBootstrap(r.Context())
+	if err == nil && needs {
+		http.Redirect(w, r, "/bootstrap", http.StatusSeeOther)
+		return
+	}
+	if actor, sess := h.currentSession(r); actor != nil && sess != nil {
+		http.Redirect(w, r, "/inbox", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func (h *appHandler) handleLegacyAppBridge(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := h.requireHuman(w, r); !ok {
+		return
+	}
+	serveRenderedIndex(w, r, h.index)
+}
+
+func (h *appHandler) handleLoginGet(w http.ResponseWriter, r *http.Request) {
+	needs, err := h.svc.NeedsBootstrap(r.Context())
+	if err == nil && needs {
+		http.Redirect(w, r, "/bootstrap", http.StatusSeeOther)
+		return
+	}
+	if actor, sess := h.currentSession(r); actor != nil && sess != nil {
+		next := sanitizeNextURL(r.URL.Query().Get("next"))
+		if next == "" {
+			next = "/inbox"
+		}
+		http.Redirect(w, r, next, http.StatusSeeOther)
+		return
+	}
+	csrf, err := h.ensureFormCSRF(w, r)
+	if err != nil {
+		http.Error(w, "failed to initialize sign-in form", http.StatusInternalServerError)
+		return
+	}
+	h.render(w, r, http.StatusOK, "auth", PageData{
+		Title:   "Sign in",
+		Version: h.svc.AppVersion(),
+		Auth: &AuthView{
+			IsBootstrap: false,
+			ActionURL:   "/login",
+			CSRFToken:   csrf,
+			Next:        sanitizeNextURL(r.URL.Query().Get("next")),
+		},
+	})
+}
+
+func (h *appHandler) handleLoginPost(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form submission", http.StatusBadRequest)
+		return
+	}
+	cookieCSRF, err := r.Cookie(webCSRFCookie)
+	if err != nil || !constantTimeEqual(cookieCSRF.Value, r.FormValue("csrf_token")) {
+		h.render(w, r, http.StatusForbidden, "auth", PageData{
+			Title:   "Sign in",
+			Version: h.svc.AppVersion(),
+			Auth: &AuthView{
+				IsBootstrap: false,
+				ActionURL:   "/login",
+				CSRFToken:   "",
+				Next:        sanitizeNextURL(r.FormValue("next")),
+				Email:       strings.TrimSpace(r.FormValue("email")),
+				Error:       "Invalid or expired form token. Reload and try again.",
+			},
+		})
+		return
+	}
+	email := strings.TrimSpace(r.FormValue("email"))
+	password := r.FormValue("password")
+	next := sanitizeNextURL(r.FormValue("next"))
+	rawTok, sess, _, err := h.svc.Login(r.Context(), email, password)
+	if err != nil {
+		h.render(w, r, http.StatusUnauthorized, "auth", PageData{
+			Title:   "Sign in",
+			Version: h.svc.AppVersion(),
+			Auth: &AuthView{
+				IsBootstrap: false,
+				ActionURL:   "/login",
+				CSRFToken:   cookieCSRF.Value,
+				Next:        next,
+				Email:       email,
+				Error:       "Invalid email or password.",
+			},
+		})
+		return
+	}
+	h.clearFormCSRF(w)
+	h.setSessionCookie(w, rawTok, sess.ExpiresAt)
+	if next == "" {
+		next = "/inbox"
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+func (h *appHandler) handleBootstrapGet(w http.ResponseWriter, r *http.Request) {
+	needs, err := h.svc.NeedsBootstrap(r.Context())
+	if err != nil {
+		http.Error(w, "failed to check installation status", http.StatusInternalServerError)
+		return
+	}
+	if !needs {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	csrf, err := h.ensureFormCSRF(w, r)
+	if err != nil {
+		http.Error(w, "failed to initialize setup form", http.StatusInternalServerError)
+		return
+	}
+	h.render(w, r, http.StatusOK, "auth", PageData{
+		Title:   "Initial setup",
+		Version: h.svc.AppVersion(),
+		Auth: &AuthView{
+			IsBootstrap: true,
+			ActionURL:   "/bootstrap",
+			CSRFToken:   csrf,
+		},
+	})
+}
+
+func (h *appHandler) handleBootstrapPost(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form submission", http.StatusBadRequest)
+		return
+	}
+	cookieCSRF, err := r.Cookie(webCSRFCookie)
+	if err != nil || !constantTimeEqual(cookieCSRF.Value, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	displayName := strings.TrimSpace(r.FormValue("display_name"))
+	email := strings.TrimSpace(r.FormValue("email"))
+	password := r.FormValue("password")
+	if _, err := h.svc.Bootstrap(r.Context(), records.BootstrapInput{
+		DisplayName: displayName,
+		Email:       email,
+		Password:    password,
+	}); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, domain.ErrConflict) {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		h.render(w, r, status, "auth", PageData{
+			Title:   "Initial setup",
+			Version: h.svc.AppVersion(),
+			Auth: &AuthView{
+				IsBootstrap: true,
+				ActionURL:   "/bootstrap",
+				CSRFToken:   cookieCSRF.Value,
+				DisplayName: displayName,
+				Email:       email,
+				Error:       err.Error(),
+			},
+		})
+		return
+	}
+	rawTok, sess, _, err := h.svc.Login(r.Context(), email, password)
+	if err != nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	h.clearFormCSRF(w)
+	h.setSessionCookie(w, rawTok, sess.ExpiresAt)
+	http.Redirect(w, r, "/inbox", http.StatusSeeOther)
+}
+
+func (h *appHandler) handleLogoutPost(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if actor, sess := h.currentSession(r); actor != nil && sess != nil {
+		if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+			http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+			return
+		}
+		if c, err := r.Cookie(webSessionCookie); err == nil && c.Value != "" {
+			_ = h.svc.Logout(r.Context(), c.Value)
+		}
+	}
+	h.clearSessionCookie(w)
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func (h *appHandler) basePageData(r *http.Request, actor *domain.Actor, sess *domain.Session, title, activeNav string, activeCount int) PageData {
+	var groups []GroupNavRow
+	if ctxPayload, err := h.svc.GetContext(r.Context(), actor, "", ""); err == nil && ctxPayload != nil {
+		groups = buildGroupNavRows(ctxPayload.Groups)
+	}
+	return PageData{
+		Title:       title,
+		ActiveNav:   activeNav,
+		Version:     h.svc.AppVersion(),
+		CSRFToken:   sess.CSRFToken,
+		ActiveCount: activeCount,
+		Actor: &ActorView{
+			AccountID:   actor.AccountID,
+			DisplayName: actor.DisplayName,
+			Email:       actor.Email,
+			IsAdmin:     actor.IsAdmin,
+		},
+		Groups: groups,
+	}
+}
+
+func buildGroupNavRows(groups []domain.Group) []GroupNavRow {
+	var personal, shared []domain.Group
+	for _, g := range groups {
+		if g.IsPersonal {
+			personal = append(personal, g)
+		} else {
+			shared = append(shared, g)
+		}
+	}
+	sort.Slice(personal, func(i, j int) bool { return personal[i].DisplayName < personal[j].DisplayName })
+	var out []GroupNavRow
+	for _, g := range personal {
+		out = append(out, GroupNavRow{
+			ID:          g.ID,
+			DisplayName: g.DisplayName,
+			URL:         "/app?group=" + url.QueryEscape(g.ID),
+		})
+	}
+	var walk func(parentID string, depth int)
+	walk = func(parentID string, depth int) {
+		for _, g := range shared {
+			pid := ""
+			if g.ParentID != nil {
+				pid = *g.ParentID
+			}
+			if pid != parentID {
+				continue
+			}
+			dc := ""
+			if depth > 0 {
+				if depth > 3 {
+					depth = 3
+				}
+				dc = fmt.Sprintf("d%d", depth)
+			}
+			out = append(out, GroupNavRow{
+				ID:          g.ID,
+				DisplayName: g.DisplayName,
+				DepthClass:  dc,
+				URL:         "/app?group=" + url.QueryEscape(g.ID),
+			})
+			walk(g.ID, depth+1)
+		}
+	}
+	walk("", 0)
+	return out
+}
+
+func toRecordRows(items []domain.Case) []RecordRowView {
+	rows := make([]RecordRowView, 0, len(items))
+	for _, c := range items {
+		title := strings.TrimSpace(c.Facts.VendorName)
+		if title == "" {
+			title = strings.TrimSpace(c.CaptureNote)
+		}
+		if title == "" {
+			title = "Untitled record"
+		}
+		subParts := []string{}
+		if c.Facts.VendorLocationName != "" {
+			subParts = append(subParts, c.Facts.VendorLocationName)
+		}
+		if c.Facts.Reference != "" {
+			subParts = append(subParts, c.Facts.Reference)
+		}
+		subtitle := strings.Join(subParts, " · ")
+		cur := c.Facts.Currency
+		if cur == "" {
+			cur = "AUD"
+		}
+		amt := "—"
+		if c.Facts.TotalMinor != nil {
+			amt = cur + " " + money.FormatMinor(*c.Facts.TotalMinor, cur)
+		}
+		docKind := string(c.Facts.DocumentKind)
+		if docKind == "" {
+			docKind = "document"
+		}
+		rows = append(rows, RecordRowView{
+			ID:               c.ID,
+			URL:              "/?case=" + url.QueryEscape(c.ID),
+			Title:            title,
+			Subtitle:         subtitle,
+			ScopeDisplayName: c.ScopeDisplayName,
+			DocumentKind:     docKind,
+			RecordDate:       c.Facts.RecordDate,
+			AmountDisplay:    amt,
+			ApprovalState:    string(c.ApprovalState),
+			ApprovalLabel:    strings.ReplaceAll(string(c.ApprovalState), "_", " "),
+			QueueTags:        c.QueueMemberships,
+			AttachmentCount:  len(c.Attachments),
+			SplitEnabled:     c.Facts.SplitEnabled,
+		})
+	}
+	return rows
+}
+
+func intPtr(v int) *int { return &v }
+
+func buildQueueTabs(basePath string, extra url.Values, active string, counts domain.QueueCounts) []TabItem {
+	defs := []struct {
+		key   string
+		label string
+		count int
+	}{
+		{"all_active", "All active", counts.AllActive},
+		{"human_triage", "Triage", counts.HumanTriage},
+		{"human_review", "Review", counts.HumanReview},
+		{"ai_processing", "AI processing", counts.AIProcessing},
+		{"needs_information", "Needs info", counts.NeedsInformation},
+		{"history", "History", counts.History},
+	}
+	out := make([]TabItem, 0, len(defs))
+	for _, d := range defs {
+		q := url.Values{}
+		for k, vs := range extra {
+			for _, v := range vs {
+				q.Add(k, v)
+			}
+		}
+		q.Set("queue", d.key)
+		out = append(out, TabItem{
+			Label:  d.label,
+			URL:    basePath + "?" + q.Encode(),
+			Count:  intPtr(d.count),
+			Active: d.key == active,
+		})
+	}
+	return out
+}
+
+func (h *appHandler) handleInbox(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	queue := strings.TrimSpace(r.URL.Query().Get("queue"))
+	if queue == "" {
+		queue = "all_active"
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
+
+	res, err := h.svc.ListCases(r.Context(), actor, records.ListCasesFilter{
+		View:   "all",
+		Queue:  queue,
+		Query:  query,
+		Cursor: cursor,
+		Limit:  50,
+	})
+	if err != nil {
+		h.renderError(w, r, actor, sess, http.StatusInternalServerError, "Failed to load inbox", err.Error())
+		return
+	}
+	extra := url.Values{}
+	if query != "" {
+		extra.Set("q", query)
+	}
+	nextURL := ""
+	if res.NextCursor != nil && *res.NextCursor != "" {
+		nq := url.Values{}
+		nq.Set("queue", queue)
+		if query != "" {
+			nq.Set("q", query)
+		}
+		nq.Set("cursor", *res.NextCursor)
+		nextURL = "/inbox?" + nq.Encode()
+	}
+	data := h.basePageData(r, actor, sess, "Inbox", "inbox", res.Counts.AllActive)
+	data.Inbox = &InboxView{
+		ActiveQueue: queue,
+		Query:       query,
+		SearchURL:   "/inbox",
+		Tabs:        buildQueueTabs("/inbox", extra, queue, res.Counts),
+		Rows:        toRecordRows(res.Items),
+		NextURL:     nextURL,
+		AllActive:   res.Counts.AllActive,
+	}
+	h.render(w, r, http.StatusOK, "inbox", data)
+}
+
+func (h *appHandler) handleRecords(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	qv := r.URL.Query()
+	query := strings.TrimSpace(qv.Get("q"))
+	docKind := strings.TrimSpace(qv.Get("document_kind"))
+	splitStr := strings.TrimSpace(qv.Get("split"))
+	warranty := qv.Get("warranty") == "true"
+	cursor := strings.TrimSpace(qv.Get("cursor"))
+
+	var splitPtr *bool
+	if splitStr == "true" {
+		b := true
+		splitPtr = &b
+	} else if splitStr == "false" {
+		b := false
+		splitPtr = &b
+	}
+
+	res, err := h.svc.ListCases(r.Context(), actor, records.ListCasesFilter{
+		View:          "all",
+		ApprovalState: "filed",
+		DocumentKind:  docKind,
+		Split:         splitPtr,
+		HasWarranty:   warranty,
+		Query:         query,
+		Cursor:        cursor,
+		Limit:         50,
+	})
+	if err != nil {
+		h.renderError(w, r, actor, sess, http.StatusInternalServerError, "Failed to load records", err.Error())
+		return
+	}
+	nextURL := ""
+	if res.NextCursor != nil && *res.NextCursor != "" {
+		nq := url.Values{}
+		if query != "" {
+			nq.Set("q", query)
+		}
+		if docKind != "" {
+			nq.Set("document_kind", docKind)
+		}
+		if splitStr != "" {
+			nq.Set("split", splitStr)
+		}
+		if warranty {
+			nq.Set("warranty", "true")
+		}
+		nq.Set("cursor", *res.NextCursor)
+		nextURL = "/records?" + nq.Encode()
+	}
+	data := h.basePageData(r, actor, sess, "All Records", "records", res.Counts.AllActive)
+	data.Records = &RecordsView{
+		Query:        query,
+		DocumentKind: docKind,
+		Split:        splitStr,
+		Warranty:     warranty,
+		SearchURL:    "/records",
+		ResetURL:     "/records",
+		Rows:         toRecordRows(res.Items),
+		NextURL:      nextURL,
+	}
+	h.render(w, r, http.StatusOK, "records", data)
+}
+
+func (h *appHandler) handleUncategorized(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	qv := r.URL.Query()
+	tab := strings.TrimSpace(qv.Get("tab"))
+	if tab != "records" {
+		tab = "inbox"
+	}
+	queue := strings.TrimSpace(qv.Get("queue"))
+	if queue == "" {
+		queue = "all_active"
+	}
+	query := strings.TrimSpace(qv.Get("q"))
+	cursor := strings.TrimSpace(qv.Get("cursor"))
+
+	filter := records.ListCasesFilter{
+		View:   "uncategorized",
+		Query:  query,
+		Cursor: cursor,
+		Limit:  50,
+	}
+	if tab == "inbox" {
+		filter.Queue = queue
+	} else {
+		filter.ApprovalState = "filed"
+	}
+	res, err := h.svc.ListCases(r.Context(), actor, filter)
+	if err != nil {
+		h.renderError(w, r, actor, sess, http.StatusInternalServerError, "Failed to load uncategorized records", err.Error())
+		return
+	}
+	extra := url.Values{"tab": {tab}}
+	if query != "" {
+		extra.Set("q", query)
+	}
+	nextURL := ""
+	if res.NextCursor != nil && *res.NextCursor != "" {
+		nq := url.Values{"tab": {tab}, "cursor": {*res.NextCursor}}
+		if tab == "inbox" {
+			nq.Set("queue", queue)
+		}
+		if query != "" {
+			nq.Set("q", query)
+		}
+		nextURL = "/uncategorized?" + nq.Encode()
+	}
+	data := h.basePageData(r, actor, sess, "Uncategorized", "uncategorized", res.Counts.AllActive)
+	data.Uncategorized = &UncategorizedView{
+		SubTab:      tab,
+		ActiveQueue: queue,
+		Query:       query,
+		SearchURL:   "/uncategorized",
+		SubTabs: []TabItem{
+			{Label: "Inbox", URL: "/uncategorized?tab=inbox", Active: tab == "inbox"},
+			{Label: "Records", URL: "/uncategorized?tab=records", Active: tab == "records"},
+		},
+		QueueTabs: buildQueueTabs("/uncategorized", extra, queue, res.Counts),
+		Rows:      toRecordRows(res.Items),
+		NextURL:   nextURL,
+	}
+	h.render(w, r, http.StatusOK, "uncategorized", data)
+}
+
+func (h *appHandler) renderError(w http.ResponseWriter, r *http.Request, actor *domain.Actor, sess *domain.Session, status int, heading, msg string) {
+	if actor == nil || sess == nil {
+		setPrivateNoStore(w)
+		http.Error(w, heading+": "+msg, status)
+		return
+	}
+	data := h.basePageData(r, actor, sess, heading, "", 0)
+	data.Error = &ErrorView{
+		StatusCode: status,
+		Heading:    heading,
+		Message:    msg,
+		BackURL:    "/inbox",
+		BackLabel:  "Back to Inbox",
+	}
+	h.render(w, r, status, "error", data)
+}
+
+func (h *appHandler) handleNotFound(w http.ResponseWriter, r *http.Request) {
+	p := path.Clean(r.URL.Path)
+	if strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/oauth/") || strings.HasPrefix(p, "/.well-known/") || strings.HasPrefix(p, "/assets/") || p == "/mcp" || p == "/openapi.yaml" || p == "/healthz" {
+		http.NotFound(w, r)
+		return
+	}
+	ext := strings.ToLower(path.Ext(p))
+	if ext == ".js" || ext == ".css" || ext == ".mjs" {
+		http.NotFound(w, r)
+		return
+	}
+	actor, sess := h.currentSession(r)
+	h.renderError(w, r, actor, sess, http.StatusNotFound, "Page not found", "The requested page does not exist.")
+}

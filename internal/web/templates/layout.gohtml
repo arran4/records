@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{.Title}} — Records</title>
+  <link rel="stylesheet" href="{{.StylesURL}}">
+</head>
+<body>
+  <div class="app">
+    <aside aria-label="Primary navigation">
+      <div class="brand">Records{{if .Actor}}<small>{{.Actor.DisplayName}}</small>{{end}}</div>
+      <nav class="nav" aria-label="Workspace">
+        <label>Workspace</label>
+        <a href="/inbox" data-fragment data-nav-key="inbox" class="nav-link{{if eq .ActiveNav "inbox"}} active"{{else}}"{{end}}>All Inbox{{if gt .ActiveCount 0}} <span class="count">{{.ActiveCount}}</span>{{end}}</a>
+        <a href="/records" data-fragment data-nav-key="records" class="nav-link{{if eq .ActiveNav "records"}} active"{{else}}"{{end}}>All Records</a>
+        <a href="/app?view=inventory" data-nav-key="inventory" class="nav-link{{if eq .ActiveNav "inventory"}} active"{{else}}"{{end}}>All Inventory</a>
+        <a href="/uncategorized" data-fragment data-nav-key="uncategorized" class="nav-link{{if eq .ActiveNav "uncategorized"}} active"{{else}}"{{end}}>Uncategorized</a>
+      </nav>
+      {{if .Groups}}
+      <nav class="nav" aria-label="Groups">
+        <label>Groups</label>
+        {{range .Groups}}
+        <a href="{{.URL}}" data-nav-key="group:{{.ID}}" class="nav-link{{if .DepthClass}} {{.DepthClass}}{{end}}{{if .Active}} active{{end}}">{{.DisplayName}}</a>
+        {{end}}
+      </nav>
+      {{end}}
+      <nav class="nav" aria-label="Library">
+        <label>Library</label>
+        <a href="/app?view=contacts" class="nav-link">Contacts</a>
+        <a href="/app?view=vendors" class="nav-link">Merchants</a>
+        <a href="/app?view=rules" class="nav-link">Rules &amp; notes</a>
+        <a href="/app?view=connections" class="nav-link">AI Connections &amp; MCP</a>
+        <a href="/app?view=settings" class="nav-link">Settings</a>
+      </nav>
+      <div class="foot">Records {{.Version}}</div>
+    </aside>
+    <div class="body">
+      <nav class="mobile-nav" aria-label="Mobile navigation">
+        <a href="/inbox" data-fragment data-nav-key="inbox" class="nav-link{{if eq .ActiveNav "inbox"}} active"{{else}}"{{end}}>Inbox</a>
+        <a href="/records" data-fragment data-nav-key="records" class="nav-link{{if eq .ActiveNav "records"}} active"{{else}}"{{end}}>Records</a>
+        <a href="/uncategorized" data-fragment data-nav-key="uncategorized" class="nav-link{{if eq .ActiveNav "uncategorized"}} active"{{else}}"{{end}}>Uncategorized</a>
+        <a href="/app?view=upload" class="nav-link">+ Capture</a>
+        <a href="/app?view=connections" class="nav-link">AI</a>
+      </nav>
+      <header class="top">
+        <div class="muted">{{if .Actor}}Signed in as <b>{{.Actor.DisplayName}}</b>{{end}}</div>
+        <div class="right">
+          <a href="/app?view=upload" class="btn primary">+ Capture</a>
+          {{if .Actor}}
+          <form method="post" action="/logout" style="margin:0">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <button type="submit">Sign out</button>
+          </form>
+          {{end}}
+        </div>
+      </header>
+      <div id="fragment-error" class="callout danger hidden" role="alert" style="margin:12px 24px 0"></div>
+      <main id="app-main" class="main" tabindex="-1">
+        {{template "content" .}}
+      </main>
+    </div>
+  </div>
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="{{.FragmentsJSURL}}"></script>
+</body>
+</html>
