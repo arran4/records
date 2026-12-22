@@ -304,3 +304,72 @@ func TestSSRRecordsCaptureReviewSplitsAndAttachments(t *testing.T) {
 		t.Fatalf("expected archived state, got %s", c.ApprovalState)
 	}
 }
+
+func TestCopyAIPromptControl_DetailAndQueueViews(t *testing.T) {
+	ctx := context.Background()
+	svc, ts := newSSRTestServer(t)
+
+	aliceAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		DisplayName: "Alice",
+		Email:       "alice@example.test",
+		Password:    "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := &domain.Actor{Kind: domain.ActorHuman, AccountID: aliceAcc.ID, DisplayName: aliceAcc.DisplayName, Email: aliceAcc.Email, IsAdmin: true}
+
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectHTTPClient(jar)
+	loginSSR(t, hc, ts.URL, "alice@example.test", "password123")
+
+	getBody := func(targetURL string) string {
+		t.Helper()
+		resp, err := hc.Get(targetURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d", targetURL, resp.StatusCode)
+		}
+		return string(raw)
+	}
+
+	queuedCap, err := svc.CaptureCases(ctx, alice, records.CaptureCaseInput{
+		ProcessingMode: domain.ModeNormal,
+		CaptureNote:    "Coffee receipt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	qid := queuedCap[0].ID
+
+	hoCap, err := svc.CaptureCases(ctx, alice, records.CaptureCaseInput{
+		ProcessingMode: domain.ModeHumanOnly,
+		CaptureNote:    "Private memo",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hid := hoCap[0].ID
+
+	// Record detail shows Copy AI processing prompt + fallback details for eligible record.
+	detailBody := getBody(ts.URL + "/records/" + qid)
+	if !strings.Contains(detailBody, "Copy AI processing prompt") || !strings.Contains(detailBody, "records_prepare_record_processing") || !strings.Contains(detailBody, qid) {
+		t.Fatalf("expected Copy AI prompt control on eligible record detail")
+	}
+
+	// human_only record must NOT show Copy AI prompt.
+	hoBody := getBody(ts.URL + "/records/" + hid)
+	if strings.Contains(hoBody, "Copy AI processing prompt") {
+		t.Fatalf("human_only record must not render Copy AI prompt control")
+	}
+
+	// AI processing queue view includes compact Copy AI prompt button for queued row.
+	queueBody := getBody(ts.URL + "/inbox?queue=ai_processing")
+	if !strings.Contains(queueBody, "Copy AI prompt") || !strings.Contains(queueBody, qid) {
+		t.Fatalf("expected Copy AI prompt button on ai_processing queue row")
+	}
+}

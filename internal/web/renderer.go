@@ -52,6 +52,7 @@ type RecordRowView struct {
 	QueueTags        []string
 	AttachmentCount  int
 	SplitEnabled     bool
+	CopyAIPrompt     string
 }
 
 // AuthView drives both /login and /bootstrap standalone forms.
@@ -281,6 +282,7 @@ type RecordDetailView struct {
 	Events                     []EventView
 	Revisions                  []RevisionView
 	Actions                    ReviewActionsView
+	CopyAIPrompt               string
 }
 
 // AssetRowView formats one inventory/warranty asset.

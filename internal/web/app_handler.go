@@ -534,6 +534,16 @@ func buildGroupNavRows(groups []domain.Group) []GroupNavRow {
 	return out
 }
 
+func buildCopyAIPrompt(c *domain.Case) string {
+	if c == nil || c.ProcessingMode == domain.ModeHumanOnly || c.ApprovalState == domain.StateArchived {
+		return ""
+	}
+	if c.ProcessingMode == domain.ModeHumanFirst && !c.AIReleased {
+		return ""
+	}
+	return fmt.Sprintf("Process Records record %s: call records_prepare_record_processing with record_id=%q, inspect all attached evidence with records_read_attachment, extract merchant/date/totals/all legible line items in integer minor units, and submit a pending_review proposal with records_submit_proposal (do not approve or invent missing facts).", c.ID, c.ID)
+}
+
 func toRecordRows(items []domain.Case) []RecordRowView {
 	rows := make([]RecordRowView, 0, len(items))
 	for _, c := range items {
@@ -578,6 +588,7 @@ func toRecordRows(items []domain.Case) []RecordRowView {
 			QueueTags:        c.QueueMemberships,
 			AttachmentCount:  len(c.Attachments),
 			SplitEnabled:     c.Facts.SplitEnabled,
+			CopyAIPrompt:     buildCopyAIPrompt(&c),
 		})
 	}
 	return rows

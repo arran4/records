@@ -29,8 +29,8 @@ When the user hands you receipt photos or documents and asks you to add them, do
 ## Core Processing Workflow
 
 1. **Discover authorized context**: Call `records_get_context` to inspect visible groups (with viewer-relative `display_name`s), contacts, canonical vendors + branches (`locations`), context notes, and enabled standing rules.
-2. **Find eligible work**: Call `records_list_ai_tasks` (`view: "all"` or `"group"`) for queued `triage`, `redo`, or `enhance` work, or `records_search_cases` to search accessible cases (pagination cursors apply after token visibility checks).
-3. **Claim a task lease**: Call `records_claim_ai_task` (`task_id`, optional `base_revision_id`) to acquire a time-bounded `lease_id` and read full case details, timeline history, and group context.
+2. **Find eligible work**: When the user gives a specific `record_id`, call `records_prepare_record_processing` directly in one step (no search/list required) to load context, evidence metadata, revisions, and claim any queued task atomically. Otherwise call `records_list_ai_tasks` (`view: "all"` or `"group"`) for queued `triage`, `redo`, or `enhance` work, or `records_search_records` / `records_search_cases` to search accessible records (pagination cursors apply after token visibility checks).
+3. **Claim a task lease**: When working from `records_list_ai_tasks`, call `records_claim_ai_task` (`task_id` or `record_id`, optional `base_revision_id`) to acquire a time-bounded `lease_id` and read full record details, timeline history, and group context.
 4. **Read all case evidence**:
    - Inspect `attachments` on the case (`role: "original"` and `"preview"`).
    - Fetch attachments up to 5 MiB using `records_read_attachment`.

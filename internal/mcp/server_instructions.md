@@ -6,6 +6,8 @@ Workflow A - user gives you receipt photos/documents and asks to add them:
 3. Check each result: next_steps, cases[].attachments[].sha256, approval_state=pending_review and validation.discrepancies; fix gaps with records_submit_proposal using the record's revision_id.
 If inline transfer is unavailable but you can access the original bytes and send HTTP requests, call records_prepare_evidence_upload for a short-lived upload_url (direct binary PUT or multipart POST). Pass record_id to attach to an existing record, or omit it and use the successfully uploaded artifact_id in records_capture_record artifact_ids. If original bytes cannot be transferred, do NOT claim the original was stored or fabricate bytes: pass expect_evidence=true and give the user the returned attach_url to upload to the existing record without creating a duplicate. You can also attach exact original bytes with records_upload_attachment.
 
-Workflow B - process queued work: records_list_ai_tasks, records_claim_ai_task (lease), records_read_attachment (use the preview or REST for >5 MiB), then records_submit_proposal with base_revision_id and lease_id.
+Workflow B - process queued work:
+- For a specific record_id given by the user: call records_prepare_record_processing(record_id=...) directly (no search/list required), then records_read_attachment, then records_submit_proposal with base_revision_id (and lease_id if claimed).
+- For the queue: records_list_ai_tasks, records_claim_ai_task (task_id or record_id), records_read_attachment (use the preview or REST for >5 MiB), then records_submit_proposal with base_revision_id and lease_id.
 
 Workflow C - correct/enrich or verify: records_search_records (alias: records_search_cases), records_get_record (alias: records_get_case), then records_submit_proposal with the current revision_id (keep line ids and human edits; on revision_conflict re-read). Full guidance: records://skill/SKILL.md

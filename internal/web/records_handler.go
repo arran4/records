@@ -524,6 +524,7 @@ func (h *appHandler) renderRecordDetail(
 			Events:                     events,
 			Revisions:                  revViews,
 			Actions:                    actions,
+			CopyAIPrompt:               buildCopyAIPrompt(c),
 		},
 	}
 	h.render(w, r, status, "record_detail", data)

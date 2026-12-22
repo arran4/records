@@ -4,6 +4,7 @@ import {
   shouldInterceptLink,
   buildFormURL,
   extractFragmentMeta,
+  getCopyButtonText,
 } from './fragments.js';
 
 test('shouldInterceptLink allows same-origin page links and rejects unsafe cases', () => {
@@ -32,4 +33,10 @@ test('buildFormURL omits empty values and preserves query parameters', () => {
 test('extractFragmentMeta decodes title and active nav key', () => {
   const meta = extractFragmentMeta('<div id="app-main" data-page-title="Q &amp; A — Records" data-active-nav="inbox"></div>');
   assert.deepEqual(meta, { title: 'Q & A — Records', activeNav: 'inbox' });
+});
+
+test('getCopyButtonText returns data-copy-text attribute value safely', () => {
+  assert.equal(getCopyButtonText({ getAttribute: (k) => k === 'data-copy-text' ? 'Process record 123' : null }), 'Process record 123');
+  assert.equal(getCopyButtonText(null), '');
+  assert.equal(getCopyButtonText({ getAttribute: () => null }), '');
 });

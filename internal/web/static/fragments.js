@@ -51,6 +51,11 @@ function decodeBasicEntities(s) {
     .replaceAll('&#39;', "'");
 }
 
+export function getCopyButtonText(btn) {
+  if (!btn || typeof btn.getAttribute !== 'function') return '';
+  return btn.getAttribute('data-copy-text') || '';
+}
+
 function initFragmentEnhancement() {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   const main = () => document.getElementById('app-main');
@@ -146,6 +151,27 @@ function initFragmentEnhancement() {
   }
 
   document.addEventListener('click', (e) => {
+    const copyBtn = e.target.closest?.('button[data-copy-text]');
+    if (copyBtn) {
+      const text = getCopyButtonText(copyBtn);
+      if (!text) return;
+      const origLabel = copyBtn.getAttribute('data-copy-label') || copyBtn.textContent;
+      copyBtn.setAttribute('data-copy-label', origLabel);
+      const showCopied = (label) => {
+        copyBtn.textContent = label;
+        copyBtn.setAttribute('aria-live', 'polite');
+        window.setTimeout(() => { copyBtn.textContent = origLabel; }, 1800);
+      };
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(text).then(
+          () => showCopied('Copied!'),
+          () => showCopied('Copy failed — open prompt text'),
+        );
+      } else {
+        showCopied('Open prompt text below to copy');
+      }
+      return;
+    }
     const link = e.target.closest?.('a[data-fragment]');
     if (!link) return;
     if (

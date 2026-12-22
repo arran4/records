@@ -239,11 +239,12 @@ func (q *Queries) InsertAITask(ctx context.Context, arg InsertAITaskParams) erro
 
 const leaseAITask = `-- name: LeaseAITask :exec
 UPDATE ai_tasks
-SET state = 'leased', lease_id = ?, leased_by_token_id = ?, leased_by_actor_id = ?, lease_expires_at = ?, updated_at = ?
+SET state = 'leased', base_revision_id = ?, lease_id = ?, leased_by_token_id = ?, leased_by_actor_id = ?, lease_expires_at = ?, updated_at = ?
 WHERE id = ?
 `
 
 type LeaseAITaskParams struct {
+	BaseRevisionID  string
 	LeaseID         sql.NullString
 	LeasedByTokenID sql.NullString
 	LeasedByActorID sql.NullString
@@ -254,6 +255,7 @@ type LeaseAITaskParams struct {
 
 func (q *Queries) LeaseAITask(ctx context.Context, arg LeaseAITaskParams) error {
 	_, err := q.db.ExecContext(ctx, leaseAITask,
+		arg.BaseRevisionID,
 		arg.LeaseID,
 		arg.LeasedByTokenID,
 		arg.LeasedByActorID,
@@ -269,7 +271,8 @@ SELECT t.id, t.case_id, t.kind, t.state, t.base_revision_id, t.reason, t.request
        COALESCE(t.lease_id, '') AS lease_id, COALESCE(t.leased_by_actor_id, '') AS leased_by_actor_id,
        COALESCE(t.lease_expires_at, '') AS lease_expires_at, COALESCE(t.completed_revision_id, '') AS completed_revision_id,
        t.error_message, t.created_at, t.updated_at,
-       c.owner_account_id, c.scope_kind, COALESCE(c.group_id, '') AS group_id, c.processing_mode, c.ai_released
+       c.owner_account_id, c.scope_kind, COALESCE(c.group_id, '') AS group_id, c.processing_mode, c.ai_released,
+       c.current_revision_id
 FROM ai_tasks t
 JOIN cases c ON c.id = t.case_id
 WHERE (t.state = 'queued' OR (t.state = 'leased' AND t.lease_expires_at < ?))
@@ -299,6 +302,7 @@ type ListEligibleAITasksRow struct {
 	GroupID             string
 	ProcessingMode      string
 	AiReleased          int64
+	CurrentRevisionID   string
 }
 
 func (q *Queries) ListEligibleAITasks(ctx context.Context, leaseExpiresAt sql.NullString) ([]ListEligibleAITasksRow, error) {
@@ -330,6 +334,7 @@ func (q *Queries) ListEligibleAITasks(ctx context.Context, leaseExpiresAt sql.Nu
 			&i.GroupID,
 			&i.ProcessingMode,
 			&i.AiReleased,
+			&i.CurrentRevisionID,
 		); err != nil {
 			return nil, err
 		}
@@ -342,4 +347,34 @@ func (q *Queries) ListEligibleAITasks(ctx context.Context, leaseExpiresAt sql.Nu
 		return nil, err
 	}
 	return items, nil
+}
+
+const refreshAllStaleQueuedAITasks = `-- name: RefreshAllStaleQueuedAITasks :exec
+UPDATE ai_tasks
+SET base_revision_id = (SELECT current_revision_id FROM cases WHERE cases.id = ai_tasks.case_id),
+    updated_at = ?
+WHERE state = 'queued'
+  AND base_revision_id != (SELECT current_revision_id FROM cases WHERE cases.id = ai_tasks.case_id)
+`
+
+func (q *Queries) RefreshAllStaleQueuedAITasks(ctx context.Context, updatedAt string) error {
+	_, err := q.db.ExecContext(ctx, refreshAllStaleQueuedAITasks, updatedAt)
+	return err
+}
+
+const refreshQueuedAITasksBaseRevision = `-- name: RefreshQueuedAITasksBaseRevision :exec
+UPDATE ai_tasks
+SET base_revision_id = ?, updated_at = ?
+WHERE case_id = ? AND state = 'queued'
+`
+
+type RefreshQueuedAITasksBaseRevisionParams struct {
+	BaseRevisionID string
+	UpdatedAt      string
+	CaseID         string
+}
+
+func (q *Queries) RefreshQueuedAITasksBaseRevision(ctx context.Context, arg RefreshQueuedAITasksBaseRevisionParams) error {
+	_, err := q.db.ExecContext(ctx, refreshQueuedAITasksBaseRevision, arg.BaseRevisionID, arg.UpdatedAt, arg.CaseID)
+	return err
 }
