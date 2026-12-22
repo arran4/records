@@ -121,6 +121,18 @@
         </div>
       </div>
       {{if $d.CaptureNote}}<div class="pad"><div class="callout"><b>Capture note:</b> {{$d.CaptureNote}}</div></div>{{end}}
+      {{if $d.CopyAIPrompt}}
+      <div class="pad stack" style="border-top:1px solid var(--line);gap:8px">
+        <div class="row wrap" style="gap:8px;align-items:center">
+          <button type="button" class="btn" data-copy-text="{{$d.CopyAIPrompt}}">Copy AI processing prompt</button>
+          <small class="muted">Paste into your connected assistant to process this record directly.</small>
+        </div>
+        <details>
+          <summary>View AI prompt text</summary>
+          <pre style="margin-top:6px;white-space:pre-wrap;font-size:0.85em">{{$d.CopyAIPrompt}}</pre>
+        </details>
+      </div>
+      {{end}}
     </div>
 
     <form method="post" action="/records/{{$d.ID}}/draft" data-fragment class="stack">

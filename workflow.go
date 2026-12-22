@@ -73,6 +73,13 @@ func (s *Records) SaveDraft(ctx context.Context, actor *domain.Actor, caseID str
 		if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, newRevID, appState, hasPend, 0, inRev, state.InAIProcessing, state.InNeedsInfo, facts, now); err != nil {
 			return err
 		}
+		if err := q.RefreshQueuedAITasksBaseRevision(ctx, sqlc.RefreshQueuedAITasksBaseRevisionParams{
+			BaseRevisionID: newRevID,
+			UpdatedAt:      now,
+			CaseID:         caseID,
+		}); err != nil {
+			return err
+		}
 		if err := s.appendEventTx(ctx, q, caseID, newRevID, state.CurrentRevisionID, actor, "draft_saved", in.Comment, nil, now); err != nil {
 			return err
 		}
@@ -153,6 +160,13 @@ func (s *Records) MoveCaseScope(ctx context.Context, actor *domain.Actor, caseID
 		if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, newRevID, state.ApprovalState, state.HasPendingProposal, state.InHumanTriage, state.InHumanReview, state.InAIProcessing, state.InNeedsInfo, facts, now); err != nil {
 			return err
 		}
+		if err := q.RefreshQueuedAITasksBaseRevision(ctx, sqlc.RefreshQueuedAITasksBaseRevisionParams{
+			BaseRevisionID: newRevID,
+			UpdatedAt:      now,
+			CaseID:         caseID,
+		}); err != nil {
+			return err
+		}
 		if err := s.appendEventTx(ctx, q, caseID, newRevID, state.CurrentRevisionID, actor, "scope_moved", "", map[string]any{
 			"from_scope": oldScope,
 			"to_scope":   in.Scope,
@@ -225,6 +239,14 @@ func (s *Records) SetProcessingMode(ctx context.Context, actor *domain.Actor, ca
 					RequestedByActorID: actor.AccountID,
 					CreatedAt:          now,
 					UpdatedAt:          now,
+				}); err != nil {
+					return err
+				}
+			} else {
+				if err := q.RefreshQueuedAITasksBaseRevision(ctx, sqlc.RefreshQueuedAITasksBaseRevisionParams{
+					BaseRevisionID: state.CurrentRevisionID,
+					UpdatedAt:      now,
+					CaseID:         caseID,
 				}); err != nil {
 					return err
 				}
@@ -433,6 +455,15 @@ func (s *Records) NeedsInformation(ctx context.Context, actor *domain.Actor, cas
 		}
 		if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, targetRevID, appState, state.HasPendingProposal, 0, 1, state.InAIProcessing, 1, facts, now); err != nil {
 			return err
+		}
+		if targetRevID != state.CurrentRevisionID {
+			if err := q.RefreshQueuedAITasksBaseRevision(ctx, sqlc.RefreshQueuedAITasksBaseRevisionParams{
+				BaseRevisionID: targetRevID,
+				UpdatedAt:      now,
+				CaseID:         caseID,
+			}); err != nil {
+				return err
+			}
 		}
 		if err := s.appendEventTx(ctx, q, caseID, targetRevID, state.CurrentRevisionID, actor, "needs_information", in.Comment, nil, now); err != nil {
 			return err

@@ -1009,6 +1009,18 @@ func (s *Server) handleClaimAITask(w http.ResponseWriter, r *http.Request, actor
 	})
 }
 
+func (s *Server) handlePrepareRecordAI(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var in records.ClaimAITaskInput
+	_ = decodeJSONBody(r, &in, 1<<20) // optional body
+	cid := r.PathValue("case_id")
+	res, err := s.svc.PrepareRecordForAIProcessing(r.Context(), actor, cid, in)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
 	q := r.URL.Query()
 	assets, err := s.svc.ListAssets(r.Context(), actor, records.ListAssetsFilter{

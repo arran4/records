@@ -246,8 +246,16 @@ type ListAITasksOutput struct {
 }
 
 type ClaimAITaskInput struct {
-	TaskID         string `json:"task_id" jsonschema:"AI task UUID to claim"`
+	TaskID         string `json:"task_id,omitempty" jsonschema:"AI task UUID to claim (optional when record_id is provided)"`
+	RecordID       string `json:"record_id,omitempty" jsonschema:"Target record UUID whose active queued AI task should be claimed"`
+	CaseID         string `json:"case_id,omitempty" jsonschema:"Deprecated alias for record_id"`
 	BaseRevisionID string `json:"base_revision_id,omitempty" jsonschema:"Optional expected base_revision_id"`
+}
+
+type PrepareRecordProcessingInput struct {
+	RecordID       string `json:"record_id,omitempty" jsonschema:"Target record UUID to load and prepare for AI processing"`
+	CaseID         string `json:"case_id,omitempty" jsonschema:"Deprecated alias for record_id"`
+	BaseRevisionID string `json:"base_revision_id,omitempty" jsonschema:"Optional expected current revision UUID"`
 }
 
 type GetCaseInput struct {
@@ -983,13 +991,40 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_claim_ai_task",
-		Description: "Claim an eligible AI task with lease and optimistic revision guard, returning case, history, and context.",
+		Description: "Claim an eligible AI task by task_id (or record_id/case_id) with lease and optimistic revision guard, returning case, history, and context.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ClaimAITaskInput) (*mcp.CallToolResult, *records.ClaimedTaskResult, error) {
 		actor, err := requireActor(ctx)
 		if err != nil {
 			return nil, nil, formatErr(err)
 		}
-		res, err := svc.ClaimAITask(ctx, actor, in.TaskID, records.ClaimAITaskInput{BaseRevisionID: in.BaseRevisionID})
+		if strings.TrimSpace(in.TaskID) != "" {
+			res, err := svc.ClaimAITask(ctx, actor, strings.TrimSpace(in.TaskID), records.ClaimAITaskInput{BaseRevisionID: in.BaseRevisionID})
+			return nil, res, formatErr(err)
+		}
+		rid, err := resolveRecordID(in.RecordID, in.CaseID, false)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		if rid == "" {
+			return nil, nil, formatErr(domain.ValidationError("missing_task_or_record", "provide task_id or record_id", nil))
+		}
+		res, err := svc.ClaimAITaskByRecordID(ctx, actor, rid, records.ClaimAITaskInput{BaseRevisionID: in.BaseRevisionID})
+		return nil, res, formatErr(err)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_prepare_record_processing",
+		Description: "Prepare a specific record for AI processing using only its record_id (no search/list call required). Atomically claims any eligible queued task when authorized, and returns current revision, task/lease info, evidence metadata, context, history, revisions, and next_actions.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in PrepareRecordProcessingInput) (*mcp.CallToolResult, *records.PrepareRecordProcessingResult, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		rid, err := resolveRecordID(in.RecordID, in.CaseID, true)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		res, err := svc.PrepareRecordForAIProcessing(ctx, actor, rid, records.ClaimAITaskInput{BaseRevisionID: in.BaseRevisionID})
 		return nil, res, formatErr(err)
 	})
 

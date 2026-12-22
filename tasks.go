@@ -172,13 +172,13 @@ func (s *Records) ClaimAITask(ctx context.Context, actor *domain.Actor, taskID s
 			return domain.ConflictError("case_archived", "case is archived", nil)
 		}
 		if in.BaseRevisionID != "" && in.BaseRevisionID != row.CurrentRevisionID {
-			return domain.ConflictError("revision_conflict", "case revision changed before claim", map[string]any{
-				"current_revision_id": row.CurrentRevisionID,
-			})
-		}
-		if t.BaseRevisionID != row.CurrentRevisionID {
-			return domain.ConflictError("revision_conflict", "task base_revision_id is stale", map[string]any{
-				"current_revision_id": row.CurrentRevisionID,
+			return domain.ConflictError("revision_conflict", "case revision changed before claim; refresh the record and retry", map[string]any{
+				"record_id":             t.CaseID,
+				"task_id":               t.ID,
+				"current_revision_id":   row.CurrentRevisionID,
+				"task_base_revision_id": t.BaseRevisionID,
+				"stale_task":            t.BaseRevisionID != row.CurrentRevisionID,
+				"next_action":           "call records_prepare_record_processing with record_id or retry claim with current_revision_id",
 			})
 		}
 
@@ -187,16 +187,28 @@ func (s *Records) ClaimAITask(ctx context.Context, actor *domain.Actor, taskID s
 		if t.State == "leased" && row.LeaseExpiresAt.Valid {
 			if expT, pErr := time.Parse(time.RFC3339Nano, row.LeaseExpiresAt.String); pErr == nil && expT.After(nowTime) {
 				return domain.ConflictError("task_already_leased", "task is currently leased by another worker", map[string]any{
+					"record_id":        t.CaseID,
+					"task_id":          t.ID,
 					"lease_expires_at": row.LeaseExpiresAt.String,
 				})
 			}
 		} else if t.State != "queued" && t.State != "leased" {
-			return domain.ConflictError("task_not_claimable", fmt.Sprintf("task is in state %q", t.State), nil)
+			return domain.ConflictError("task_not_claimable", fmt.Sprintf("task is in state %q", t.State), map[string]any{
+				"record_id": t.CaseID,
+				"task_id":   t.ID,
+				"state":     t.State,
+			})
+		}
+
+		refreshedFrom := ""
+		if t.BaseRevisionID != row.CurrentRevisionID {
+			refreshedFrom = t.BaseRevisionID
 		}
 
 		newLeaseID := id.New()
 		newExp := nowTime.Add(s.cfg.LeaseDuration).Format(time.RFC3339Nano)
 		if err := q.LeaseAITask(ctx, sqlc.LeaseAITaskParams{
+			BaseRevisionID:  row.CurrentRevisionID,
 			LeaseID:         nullStr(newLeaseID),
 			LeasedByTokenID: nullStr(actor.TokenID),
 			LeasedByActorID: nullStr(actor.AccountID),
@@ -207,15 +219,20 @@ func (s *Records) ClaimAITask(ctx context.Context, actor *domain.Actor, taskID s
 			return err
 		}
 
-		if err := s.appendEventTx(ctx, q, t.CaseID, row.CurrentRevisionID, row.CurrentRevisionID, actor, "ai_task_claimed", "", map[string]any{
+		evPayload := map[string]any{
 			"task_id":          t.ID,
 			"lease_id":         newLeaseID,
 			"lease_expires_at": newExp,
-		}, now); err != nil {
+		}
+		if refreshedFrom != "" {
+			evPayload["refreshed_from_revision_id"] = refreshedFrom
+		}
+		if err := s.appendEventTx(ctx, q, t.CaseID, row.CurrentRevisionID, row.CurrentRevisionID, actor, "ai_task_claimed", "", evPayload, now); err != nil {
 			return err
 		}
 
 		t.State = "leased"
+		t.BaseRevisionID = row.CurrentRevisionID
 		t.LeaseID = newLeaseID
 		t.LeasedByActorID = actor.AccountID
 		t.LeaseExpiresAt = newExp
@@ -255,6 +272,201 @@ func (s *Records) ClaimAITask(ctx context.Context, actor *domain.Actor, taskID s
 		}
 	}
 	return result, nil
+}
+
+type EvidenceSummaryItem struct {
+	AttachmentID string `json:"attachment_id"`
+	Role         string `json:"role"`
+	Name         string `json:"name"`
+	MimeType     string `json:"mime_type"`
+	SizeBytes    int64  `json:"size_bytes"`
+	SHA256       string `json:"sha256"`
+}
+
+type PrepareRecordProcessingResult struct {
+	RecordID      string                 `json:"record_id"`
+	CaseID        string                 `json:"case_id"`
+	RevisionID    string                 `json:"revision_id"`
+	Claimed       bool                   `json:"claimed"`
+	AlreadyLeased bool                   `json:"already_leased,omitempty"`
+	Task          *domain.AITask         `json:"task,omitempty"`
+	LeaseID       string                 `json:"lease_id,omitempty"`
+	Record        domain.Case            `json:"record"`
+	History       []domain.CaseEvent     `json:"history"`
+	Revisions     []domain.CaseRevision  `json:"revisions"`
+	Context       *domain.ContextPayload `json:"context,omitempty"`
+	Evidence      []EvidenceSummaryItem  `json:"evidence"`
+	NextActions   []string               `json:"next_actions"`
+}
+
+func buildEvidenceSummary(c *domain.Case) []EvidenceSummaryItem {
+	out := make([]EvidenceSummaryItem, 0, len(c.Attachments))
+	for _, a := range c.Attachments {
+		out = append(out, EvidenceSummaryItem{
+			AttachmentID: a.ID,
+			Role:         a.Role,
+			Name:         a.Name,
+			MimeType:     a.MimeType,
+			SizeBytes:    a.SizeBytes,
+			SHA256:       a.SHA256,
+		})
+	}
+	return out
+}
+
+// ClaimAITaskByRecordID claims the active queued or expired-lease AI task for recordID.
+func (s *Records) ClaimAITaskByRecordID(ctx context.Context, actor *domain.Actor, recordID string, in ClaimAITaskInput) (*ClaimedTaskResult, error) {
+	if err := requireScope(actor, domain.ScopeTasksClaim); err != nil {
+		return nil, err
+	}
+	if _, _, err := requireCaseVisible(ctx, s.q, actor, recordID); err != nil {
+		return nil, err
+	}
+	active, err := s.q.GetActiveAITaskForCase(ctx, recordID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.NotFoundError("no active ai task for record")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.ClaimAITask(ctx, actor, active.ID, in)
+}
+
+// PrepareRecordForAIProcessing loads a specific record directly by record_id,
+// claiming any eligible queued (or expired-lease) AI task atomically when the
+// caller holds tasks:claim, and returns full context, revisions, evidence
+// metadata, and actionable next steps without requiring search/list round trips.
+func (s *Records) PrepareRecordForAIProcessing(ctx context.Context, actor *domain.Actor, recordID string, in ClaimAITaskInput) (*PrepareRecordProcessingResult, error) {
+	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
+		return nil, err
+	}
+	recordID = strings.TrimSpace(recordID)
+	if recordID == "" {
+		return nil, domain.ValidationError("missing_record_id", "record_id is required", nil)
+	}
+	if _, _, err := requireCaseVisible(ctx, s.q, actor, recordID); err != nil {
+		return nil, err
+	}
+
+	c, err := s.GetCase(ctx, actor, recordID)
+	if err != nil {
+		return nil, err
+	}
+	if c.ProcessingMode == domain.ModeHumanOnly {
+		return nil, domain.ForbiddenError("record is marked human_only and cannot be processed by AI")
+	}
+	if c.ProcessingMode == domain.ModeHumanFirst && !c.AIReleased {
+		return nil, domain.ForbiddenError("record is human_first and has not been released to AI")
+	}
+	if c.ApprovalState == domain.StateArchived {
+		return nil, domain.ConflictError("case_archived", "record is archived", map[string]any{
+			"record_id": c.ID,
+		})
+	}
+	if in.BaseRevisionID != "" && in.BaseRevisionID != c.RevisionID {
+		return nil, domain.ConflictError("revision_conflict", "record revision changed; refresh and retry", map[string]any{
+			"record_id":           c.ID,
+			"current_revision_id": c.RevisionID,
+			"next_action":         "call records_prepare_record_processing with record_id and the current revision_id (or omit base_revision_id)",
+		})
+	}
+
+	res := &PrepareRecordProcessingResult{
+		RecordID:   c.ID,
+		CaseID:     c.ID,
+		RevisionID: c.RevisionID,
+		Record:     *c,
+		Evidence:   buildEvidenceSummary(c),
+	}
+
+	active, tErr := s.q.GetActiveAITaskForCase(ctx, c.ID)
+	if tErr != nil && !errors.Is(tErr, sql.ErrNoRows) {
+		return nil, tErr
+	}
+	if tErr == nil {
+		task := domain.AITask{
+			ID:                  active.ID,
+			CaseID:              active.CaseID,
+			Kind:                active.Kind,
+			State:               active.State,
+			BaseRevisionID:      active.BaseRevisionID,
+			Reason:              active.Reason,
+			RequestedByActorID:  active.RequestedByActorID,
+			LeasedByActorID:     active.LeasedByActorID.String,
+			LeaseExpiresAt:      active.LeaseExpiresAt.String,
+			CompletedRevisionID: active.CompletedRevisionID.String,
+			ErrorMessage:        active.ErrorMessage,
+			CreatedAt:           active.CreatedAt,
+			UpdatedAt:           active.UpdatedAt,
+		}
+		isExpired := true
+		if task.State == "leased" && active.LeaseExpiresAt.Valid {
+			if expT, pErr := time.Parse(time.RFC3339Nano, active.LeaseExpiresAt.String); pErr == nil && expT.After(time.Now().UTC()) {
+				isExpired = false
+			}
+		}
+		if task.State == "leased" && !isExpired {
+			res.Task = &task
+			res.AlreadyLeased = true
+		} else if actor.HasScope(domain.ScopeTasksClaim) {
+			claimed, cErr := s.ClaimAITask(ctx, actor, task.ID, in)
+			if cErr != nil {
+				var apiErr *domain.APIError
+				if errors.As(cErr, &apiErr) && apiErr.Code == "task_already_leased" {
+					res.Task = &task
+					res.AlreadyLeased = true
+				} else {
+					return nil, cErr
+				}
+			} else {
+				res.Claimed = true
+				tCopy := claimed.Task
+				res.Task = &tCopy
+				res.LeaseID = claimed.Task.LeaseID
+				res.Record = claimed.Case
+				res.RevisionID = claimed.Case.RevisionID
+				res.Evidence = buildEvidenceSummary(&claimed.Case)
+				res.History = claimed.History
+				res.Context = claimed.Context
+			}
+		} else {
+			res.Task = &task
+		}
+	}
+
+	if res.History == nil {
+		if hist, hErr := s.GetCaseHistory(ctx, actor, c.ID); hErr == nil {
+			res.History = hist
+		}
+	}
+	if revs, rErr := s.ListCaseRevisions(ctx, actor, c.ID); rErr == nil {
+		res.Revisions = revs
+	}
+	if res.Context == nil && actor.HasScope(domain.ScopeContextRead) {
+		var gid string
+		if res.Record.Scope.Kind == domain.ScopeGroup {
+			gid = res.Record.Scope.GroupID
+		}
+		if ctxPayload, ctxErr := s.GetContext(ctx, actor, gid, c.ID); ctxErr == nil {
+			res.Context = ctxPayload
+		}
+	}
+
+	if len(res.Evidence) > 0 {
+		res.NextActions = append(res.NextActions, "Inspect each relevant attachment with records_read_attachment using record_id and attachment_id.")
+	} else {
+		res.NextActions = append(res.NextActions, "No files are attached yet; request upload via records_prepare_evidence_upload or ask the user to attach the original receipt before finalizing facts.")
+	}
+	switch {
+	case res.Claimed:
+		res.NextActions = append(res.NextActions, fmt.Sprintf("Submit extracted or corrected facts with records_submit_proposal using record_id=%q, base_revision_id=%q, and lease_id=%q.", res.RecordID, res.RevisionID, res.LeaseID))
+	case res.AlreadyLeased:
+		res.NextActions = append(res.NextActions, fmt.Sprintf("Task %s is actively leased until %s; wait for lease expiry or review timeline comments before submitting a proposal.", res.Task.ID, res.Task.LeaseExpiresAt))
+	default:
+		res.NextActions = append(res.NextActions, fmt.Sprintf("No active claimed task lease; if authorized (proposals:write), submit facts directly with records_submit_proposal using record_id=%q and base_revision_id=%q.", res.RecordID, res.RevisionID))
+	}
+	res.NextActions = append(res.NextActions, "All proposals stay pending_review until approved by a human in Records.")
+	return res, nil
 }
 
 type SubmitProposalInput struct {

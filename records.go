@@ -112,6 +112,10 @@ func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Re
 	if err := q.DeleteSessionsFromOtherVersions(ctx, cfg.AppVersion); err != nil {
 		return nil, fmt.Errorf("invalidate browser sessions: %w", err)
 	}
+	// Heal any pre-existing stale queued (unclaimed) AI tasks from older versions.
+	if err := q.RefreshAllStaleQueuedAITasks(ctx, nowUTC()); err != nil {
+		return nil, fmt.Errorf("refresh stale queued ai tasks: %w", err)
+	}
 	return &Records{
 		db:         db,
 		q:          q,
