@@ -3,12 +3,12 @@ package mcpserver_test
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"testing"
 
 	"github.com/arran4/records"
 	"github.com/arran4/records/internal/domain"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestTargetedRecordProcessingWorkflow(t *testing.T) {
@@ -63,16 +63,25 @@ func TestTargetedRecordProcessingWorkflow(t *testing.T) {
 	}
 	attID := evList[0].(map[string]any)["attachment_id"].(string)
 
-	// Read evidence over MCP and verify exact SHA-256.
-	attRes := callToolJSON(t, s, "records_read_attachment", map[string]any{
-		"record_id":     c.ID,
-		"attachment_id": attID,
+	// Read evidence over MCP via native ImageContent (no 2x base64 duplication) and verify exact SHA-256.
+	readRes, err := s.CallTool(ctx, &mcp.CallToolParams{
+		Name: "records_read_attachment",
+		Arguments: map[string]any{
+			"record_id":     c.ID,
+			"attachment_id": attID,
+		},
 	})
-	gotBytes, err := base64.StdEncoding.DecodeString(attRes["content_base64"].(string))
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || readRes.IsError {
+		t.Fatalf("records_read_attachment failed: err=%v res=%+v", err, readRes)
 	}
-	sum := sha256.Sum256(gotBytes)
+	if readRes.StructuredContent != nil || len(readRes.Content) != 2 {
+		t.Fatalf("expected text metadata + native ImageContent with nil StructuredContent, got structured=%T blocks=%d", readRes.StructuredContent, len(readRes.Content))
+	}
+	imgContent, ok := readRes.Content[1].(*mcp.ImageContent)
+	if !ok {
+		t.Fatalf("expected *mcp.ImageContent, got %T", readRes.Content[1])
+	}
+	sum := sha256.Sum256(imgContent.Data)
 	if hex.EncodeToString(sum[:]) != wantSHA {
 		t.Fatalf("attachment SHA mismatch: got %s want %s", hex.EncodeToString(sum[:]), wantSHA)
 	}

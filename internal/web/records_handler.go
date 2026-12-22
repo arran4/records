@@ -47,6 +47,24 @@ func parsePartyKey(key string) domain.PartyRef {
 	return domain.PartyRef{Kind: domain.PartyKind(kind), ID: strings.TrimSpace(pid)}
 }
 
+func toProvenanceView(p *domain.Provenance) *ProvenanceView {
+	if p == nil {
+		return nil
+	}
+	ts := p.ObservedAt
+	if len(ts) >= 19 {
+		ts = strings.Replace(ts[:19], "T", " ", 1)
+	}
+	return &ProvenanceView{
+		Channel:           p.Channel,
+		ActorName:         p.ActorName,
+		ActorKind:         p.ActorKind,
+		ClientName:        p.ClientName,
+		ObservedAt:        ts,
+		SelfReportedModel: p.SelfReportedModel,
+	}
+}
+
 func formatPartyKey(ref domain.PartyRef) string {
 	return string(ref.Kind) + ":" + ref.ID
 }
@@ -327,12 +345,14 @@ func (h *appHandler) renderRecordDetail(
 			totIn = money.FormatMinor(*ln.LineTotalMinor, cur)
 		}
 		lineViews = append(lineViews, LineItemView{
-			Index:      i,
-			ID:         ln.ID,
-			Kind:       ln.Kind,
-			Desc:       ln.Description,
-			Qty:        ln.Quantity,
-			TotalInput: totIn,
+			Index:               i,
+			ID:                  ln.ID,
+			Kind:                ln.Kind,
+			Desc:                ln.Description,
+			ObservedDescription: ln.ObservedDescription,
+			NormalizedName:      ln.NormalizedName,
+			Qty:                 ln.Quantity,
+			TotalInput:          totIn,
 		})
 	}
 	fundingViews := make([]FundingRowView, 0, len(facts.Funding))
@@ -443,7 +463,10 @@ func (h *appHandler) renderRecordDetail(
 		})
 	}
 
-	title := strings.TrimSpace(facts.VendorName)
+	title := strings.TrimSpace(facts.Title)
+	if title == "" {
+		title = strings.TrimSpace(facts.VendorName)
+	}
 	if title == "" {
 		title = strings.TrimSpace(c.CaptureNote)
 	}
@@ -477,13 +500,22 @@ func (h *appHandler) renderRecordDetail(
 			RevisionID:                 c.RevisionID,
 			RevisionShort:              revShort,
 			Title:                      title,
+			TitleInput:                 facts.Title,
+			MerchantLocation:           formatMerchantLocation(facts.VendorName, facts.VendorLocationName),
+			CaptureProvenance:          toProvenanceView(c.CaptureProvenance),
+			LastProcessingProvenance:   toProvenanceView(c.LastProcessingProvenance),
 			ScopeKind:                  string(c.Scope.Kind),
 			ScopeGroupID:               c.Scope.GroupID,
 			ScopeValue:                 scopeVal,
 			ScopeDisplayName:           c.ScopeDisplayName,
 			ProcessingMode:             string(c.ProcessingMode),
+			AIEligible:                 c.AIEligible,
 			ApprovalState:              string(c.ApprovalState),
 			ApprovalLabel:              strings.ReplaceAll(string(c.ApprovalState), "_", " "),
+			LifecycleStage:             c.LifecycleStage,
+			LifecycleLabel:             lifecycleLabel(c.LifecycleStage),
+			OpenInfoRequestCount:       c.OpenInfoRequestCount,
+			InformationRequests:        buildInfoRequestViews(c.InformationRequests),
 			QueueTags:                  c.QueueMemberships,
 			CaptureNote:                c.CaptureNote,
 			AttachMode:                 attachMode,
@@ -607,6 +639,7 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 	if dk := strings.TrimSpace(r.FormValue("document_kind")); dk != "" {
 		facts.DocumentKind = domain.DocumentKind(dk)
 	}
+	facts.Title = strings.TrimSpace(r.FormValue("title"))
 	facts.Itemisation = strings.TrimSpace(r.FormValue("itemisation"))
 	facts.VendorName = strings.TrimSpace(r.FormValue("vendor_name"))
 	facts.VendorLocationName = strings.TrimSpace(r.FormValue("vendor_location_name"))
@@ -641,12 +674,16 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 	lineIDs := r.Form["line_id"]
 	lineKinds := r.Form["line_kind"]
 	lineDescs := r.Form["line_desc"]
+	lineNorms := r.Form["line_normalized"]
+	lineObs := r.Form["line_observed"]
 	lineQtys := r.Form["line_qty"]
 	lineTotals := r.Form["line_total"]
-	if len(lineDescs) > 0 || len(lineIDs) > 0 {
+	if len(lineDescs) > 0 || len(lineIDs) > 0 || len(lineNorms) > 0 || len(lineObs) > 0 {
 		n := len(lineDescs)
-		if len(lineIDs) > n {
-			n = len(lineIDs)
+		for _, l := range []int{len(lineIDs), len(lineNorms), len(lineObs)} {
+			if l > n {
+				n = l
+			}
 		}
 		lines := make([]domain.LineItem, 0, n)
 		for i := 0; i < n; i++ {
@@ -661,6 +698,19 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 			}
 			if i < len(lineDescs) {
 				ln.Description = strings.TrimSpace(lineDescs[i])
+			}
+			if i < len(lineNorms) {
+				ln.NormalizedName = strings.TrimSpace(lineNorms[i])
+			}
+			if i < len(lineObs) {
+				ln.ObservedDescription = strings.TrimSpace(lineObs[i])
+			}
+			if ln.Description == "" {
+				if ln.NormalizedName != "" {
+					ln.Description = ln.NormalizedName
+				} else if ln.ObservedDescription != "" {
+					ln.Description = ln.ObservedDescription
+				}
 			}
 			if i < len(lineQtys) {
 				ln.Quantity = strings.TrimSpace(lineQtys[i])
@@ -1056,6 +1106,79 @@ func (h *appHandler) handleRecordCommentPost(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape("Comment added"), http.StatusSeeOther)
+}
+
+func buildInfoRequestViews(reqs []domain.InformationRequest) []InfoRequestView {
+	out := make([]InfoRequestView, 0, len(reqs))
+	for _, ir := range reqs {
+		ts := ir.CreatedAt
+		if len(ts) >= 19 {
+			ts = strings.Replace(ts[:19], "T", " ", 1)
+		}
+		out = append(out, InfoRequestView{
+			ID:             ir.ID,
+			Question:       ir.Question,
+			AuthorName:     ir.AuthorName,
+			AuthorKind:     ir.AuthorKind,
+			Blocking:       ir.Blocking,
+			Status:         ir.Status,
+			ResolutionNote: ir.ResolutionNote,
+			ResolvedByName: ir.ResolvedByName,
+			CreatedAt:      ts,
+			IsOpen:         ir.Status == "open",
+		})
+	}
+	return out
+}
+
+func (h *appHandler) handleRecordInfoRequestPost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	_ = r.ParseForm()
+	if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	rid := r.PathValue("id")
+	if _, err := h.svc.CreateInformationRequest(r.Context(), actor, rid, records.CreateInformationRequestInput{
+		Question: r.FormValue("question"),
+		Blocking: r.FormValue("blocking") == "true" || r.FormValue("blocking") == "on",
+	}); err != nil {
+		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape("Information request added"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleRecordInfoResolvePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	_ = r.ParseForm()
+	if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	rid := r.PathValue("id")
+	reqID := r.PathValue("req_id")
+	resolve := r.FormValue("action") != "reopen"
+	if _, err := h.svc.ResolveInformationRequest(r.Context(), actor, rid, reqID, records.ResolveInformationRequestInput{
+		Resolve:        resolve,
+		ResolutionNote: r.FormValue("resolution_note"),
+	}); err != nil {
+		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	msg := "Information request resolved"
+	if !resolve {
+		msg = "Information request reopened"
+	}
+	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape(msg), http.StatusSeeOther)
 }
 
 func (h *appHandler) handleRecordArchivePost(w http.ResponseWriter, r *http.Request) {

@@ -133,6 +133,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/cases/{case_id}/revisions", s.withAuth(s.handleCaseRevisions))
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/attachments", s.withAuth(s.handleAttachFile))
 	s.mux.HandleFunc("GET /api/v1/cases/{case_id}/attachments/{attachment_id}/content", s.withAuthChallenge(s.handleReadAttachment))
+	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/attachments/{attachment_id}/download-link", s.withAuth(s.handlePrepareDownload))
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/comments", s.withAuth(s.handleAddComment))
 	s.mux.HandleFunc("PATCH /api/v1/cases/{case_id}/draft", s.withAuth(s.handleSaveDraft))
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/scope", s.withAuth(s.handleMoveScope))
@@ -140,6 +141,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/queue-ai", s.withAuth(s.handleQueueAI))
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/prepare-ai", s.withAuth(s.handlePrepareRecordAI))
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/needs-information", s.withAuth(s.handleNeedsInfo))
+	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/information-requests", s.withAuth(s.handleCreateInfoRequest))
+	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/information-requests/{request_id}", s.withAuth(s.handleResolveInfoRequest))
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/proposals", s.withAuth(s.handleSubmitProposal))
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/approve", s.withAuth(s.handleApprove))
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/archive", s.withAuth(s.handleArchive))
@@ -155,6 +158,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/uploads/{upload_id}", s.withAuth(s.handleGetUpload))
 	s.mux.HandleFunc("PUT /api/v1/uploads/{upload_id}", s.handleCompleteUpload)
 	s.mux.HandleFunc("POST /api/v1/uploads/{upload_id}", s.handleCompleteUpload)
+	s.mux.HandleFunc("GET /api/v1/downloads/{download_id}", s.handleDownloadEvidence)
 
 	if s.cfg.MCPHandler != nil {
 		s.mux.Handle("/mcp", s.mcpAuthMiddleware(s.cfg.MCPHandler))
@@ -201,7 +205,8 @@ func (s *Server) withAuth(next authedHandler) http.HandlerFunc {
 			writeServiceError(w, err)
 			return
 		}
-		next(w, r, actor)
+		req := r.WithContext(records.WithProvenance(r.Context(), domain.Provenance{Channel: "rest"}))
+		next(w, req, actor)
 	}
 }
 

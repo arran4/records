@@ -752,7 +752,7 @@ func (s *Records) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 		where = append(where, `c.in_human_triage = 1`)
 	case "human_review":
 		where = append(where, `c.in_human_review = 1`)
-	case "ai_processing":
+	case "ai_processing", "ai_queue":
 		where = append(where, `c.in_ai_processing = 1`)
 	case "needs_information":
 		where = append(where, `c.in_needs_info = 1`)
@@ -831,8 +831,8 @@ func (s *Records) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		pat := "%" + escapeLike(strings.ToLower(q)) + "%"
-		where = append(where, `(LOWER(c.vendor_name) LIKE ? ESCAPE '\' OR LOWER(c.vendor_location_name) LIKE ? ESCAPE '\' OR LOWER(c.reference) LIKE ? ESCAPE '\' OR LOWER(c.labels_json) LIKE ? ESCAPE '\' OR LOWER(c.capture_note) LIKE ? ESCAPE '\')`)
-		args = append(args, pat, pat, pat, pat, pat)
+		where = append(where, `(LOWER(c.vendor_name) LIKE ? ESCAPE '\' OR LOWER(c.vendor_location_name) LIKE ? ESCAPE '\' OR LOWER(c.reference) LIKE ? ESCAPE '\' OR LOWER(c.labels_json) LIKE ? ESCAPE '\' OR LOWER(c.capture_note) LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM case_revisions cr WHERE cr.id = c.current_revision_id AND LOWER(cr.facts_json) LIKE ? ESCAPE '\'))`)
+		args = append(args, pat, pat, pat, pat, pat, pat)
 	}
 	_, sortExpr, sortDir, sortKey, err := resolveCaseSort(f.SortBy, f.SortDir)
 	if err != nil {
@@ -1305,7 +1305,89 @@ func (s *Records) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain
 		}
 	}
 
+	c.AIEligible = c.ApprovalState != domain.StateArchived &&
+		(c.ProcessingMode == domain.ModeNormal || (c.ProcessingMode == domain.ModeHumanFirst && c.AIReleased))
+
+	if reqRows, rErr := q.ListInformationRequestsByCase(ctx, caseID); rErr == nil {
+		for _, rr := range reqRows {
+			ir := domain.InformationRequest{
+				ID:                rr.ID,
+				CaseID:            rr.CaseID,
+				Question:          rr.Question,
+				AuthorActorID:     rr.AuthorActorID,
+				AuthorKind:        rr.AuthorKind,
+				AuthorName:        rr.AuthorName,
+				Blocking:          rr.Blocking == 1,
+				Status:            rr.Status,
+				ResolutionNote:    rr.ResolutionNote,
+				ResolvedByActorID: rr.ResolvedByActorID,
+				ResolvedByName:    rr.ResolvedByName,
+				ResolvedAt:        rr.ResolvedAt,
+				CreatedAt:         rr.CreatedAt,
+				UpdatedAt:         rr.UpdatedAt,
+			}
+			if ir.Status == "open" {
+				c.OpenInfoRequestCount++
+			}
+			c.InformationRequests = append(c.InformationRequests, ir)
+		}
+	}
+	c.LifecycleStage = computeLifecycleStage(&c)
+
+	if evRows, evErr := q.ListCaseEvents(ctx, caseID); evErr == nil {
+		for _, er := range evRows {
+			ev := domain.CaseEvent{
+				ActorID:   er.ActorID,
+				ActorKind: er.ActorKind,
+				ActorName: er.ActorName,
+				Type:      er.EventType,
+				CreatedAt: er.CreatedAt,
+			}
+			_ = json.Unmarshal([]byte(er.PayloadJson), &ev.Payload)
+			switch er.EventType {
+			case "captured", "case_captured":
+				if c.CaptureProvenance == nil {
+					c.CaptureProvenance = extractEventProvenance(ev, "unknown")
+				}
+			case "proposal_submitted", "draft_saved", "approved", "approved_with_discrepancy":
+				c.LastProcessingProvenance = extractEventProvenance(ev, "unknown")
+			}
+		}
+	}
+
 	return &c, nil
+}
+
+func factsPopulated(f domain.RecordFacts) bool {
+	return strings.TrimSpace(f.VendorName) != "" ||
+		strings.TrimSpace(f.RecordDate) != "" ||
+		f.TotalMinor != nil ||
+		len(f.Lines) > 0
+}
+
+func computeLifecycleStage(c *domain.Case) string {
+	switch c.ApprovalState {
+	case domain.StateArchived:
+		return domain.LifecycleArchived
+	case domain.StateApproved:
+		if !c.HasPendingProposal {
+			return domain.LifecycleApproved
+		}
+	case domain.StateApprovedWithDiscrepancy:
+		if !c.HasPendingProposal {
+			return domain.LifecycleApprovedWithDiscrepancy
+		}
+	}
+	if c.PendingAITask != nil && c.PendingAITask.State == "leased" {
+		return domain.LifecycleProcessing
+	}
+	if (c.PendingAITask != nil && c.PendingAITask.State == "queued") || c.AIStatus == "queued" {
+		return domain.LifecycleAIQueued
+	}
+	if c.HasPendingProposal || c.HasAIProposal || factsPopulated(c.Facts) {
+		return domain.LifecycleReadyForReview
+	}
+	return domain.LifecycleAwaitingPopulation
 }
 
 func computeCaseAIStatus(c *domain.Case) string {
@@ -1337,9 +1419,20 @@ func computeCaseAIStatus(c *domain.Case) string {
 }
 
 func (s *Records) appendEventTx(ctx context.Context, q *sqlc.Queries, caseID, revID, baseRevID string, actor *domain.Actor, evType, comment string, payload map[string]any, now string) error {
+	merged := make(map[string]any, len(payload)+1)
+	for k, v := range payload {
+		merged[k] = v
+	}
+	if prov, ok := ProvenanceFromContext(ctx); ok {
+		pm := map[string]any{"channel": prov.Channel}
+		if prov.ClientName != "" {
+			pm["client_name"] = prov.ClientName
+		}
+		merged["provenance"] = pm
+	}
 	payloadStr := "{}"
-	if payload != nil {
-		payloadStr = encodeJSON(payload)
+	if len(merged) > 0 {
+		payloadStr = encodeJSON(merged)
 	}
 	return q.InsertEvent(ctx, sqlc.InsertEventParams{
 		ID:               id.New(),

@@ -45,18 +45,42 @@ func NewLocalServer(svc *records.Records) *mcp.Server { return newServer(svc, tr
 
 func newServer(svc *records.Records, localFiles bool) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
-		Name:    "records",
-		Title:   "Records",
-		Version: svc.AppVersion(),
+		Name:        "records",
+		Title:       "Records",
+		Description: "Self-hosted receipt, invoice, document, warranty, and shared-expense archive with exact minor-unit accounting, immutable evidence/revision history, and human-approved AI proposals.",
+		Version:     svc.AppVersion(),
 	}, &mcp.ServerOptions{
 		Instructions: strings.TrimSuffix(serverInstructions, "\n"),
 		KeepAlive:    30 * time.Second,
 	})
 
+	srv.AddReceivingMiddleware(mcpProvenanceMiddleware(localFiles))
 	srv.AddReceivingMiddleware(mcpLoggingMiddleware)
 	registerResources(srv)
 	registerTools(srv, svc, localFiles)
 	return srv
+}
+
+func mcpProvenanceMiddleware(localFiles bool) mcp.Middleware {
+	channel := "mcp_http"
+	if localFiles {
+		channel = "mcp_stdio"
+	}
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			clientName := ""
+			if ss, ok := req.GetSession().(*mcp.ServerSession); ok && ss != nil {
+				if ip := ss.InitializeParams(); ip != nil && ip.ClientInfo != nil {
+					clientName = ip.ClientInfo.Name
+				}
+			}
+			ctx = records.WithProvenance(ctx, domain.Provenance{
+				Channel:    channel,
+				ClientName: clientName,
+			})
+			return next(ctx, method, req)
+		}
+	}
 }
 
 func mcpLoggingMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
@@ -283,13 +307,27 @@ type ReadAttachmentInput struct {
 	RecordID     string `json:"record_id,omitempty" jsonschema:"Record UUID"`
 	CaseID       string `json:"case_id,omitempty" jsonschema:"Deprecated alias for record_id"`
 	AttachmentID string `json:"attachment_id" jsonschema:"Attachment UUID"`
+	Mode         string `json:"mode,omitempty" jsonschema:"Optional read mode: auto (default), preview, download_url, or base64"`
+}
+
+type PrepareEvidenceDownloadInput struct {
+	RecordID     string `json:"record_id,omitempty" jsonschema:"Record UUID"`
+	CaseID       string `json:"case_id,omitempty" jsonschema:"Deprecated alias for record_id"`
+	AttachmentID string `json:"attachment_id" jsonschema:"Attachment UUID"`
 }
 
 type ReadAttachmentOutput struct {
-	Attachment    domain.Attachment `json:"attachment"`
-	Encoding      string            `json:"encoding"`
-	ContentBase64 string            `json:"content_base64,omitempty"`
-	Text          string            `json:"text,omitempty"`
+	Attachment        domain.Attachment `json:"attachment"`
+	Encoding          string            `json:"encoding,omitempty"`
+	ContentBase64     string            `json:"content_base64,omitempty"`
+	Text              string            `json:"text,omitempty"`
+	IsPreview         bool              `json:"is_preview,omitempty"`
+	PreviewMimeType   string            `json:"preview_mime_type,omitempty"`
+	PreviewSizeBytes  int               `json:"preview_size_bytes,omitempty"`
+	PreviewWidth      int               `json:"preview_width,omitempty"`
+	PreviewHeight     int               `json:"preview_height,omitempty"`
+	DownloadURL       string            `json:"download_url,omitempty"`
+	DownloadExpiresAt string            `json:"download_expires_at,omitempty"`
 }
 
 type SubmitProposalInput struct {
@@ -305,6 +343,21 @@ type SubmitProposalInput struct {
 	RawExtraction         map[string]any     `json:"raw_extraction,omitempty" jsonschema:"Raw provenance metadata"`
 	Questions             []string           `json:"questions,omitempty" jsonschema:"Unresolved questions for human reviewer"`
 	Comment               string             `json:"comment,omitempty" jsonschema:"Reviewer-facing explanation"`
+}
+
+type RequestInformationInput struct {
+	RecordID string `json:"record_id,omitempty" jsonschema:"Target record UUID"`
+	CaseID   string `json:"case_id,omitempty" jsonschema:"Deprecated alias for record_id"`
+	Question string `json:"question" jsonschema:"Missing information question or clarification needed"`
+	Blocking bool   `json:"blocking,omitempty" jsonschema:"True when this question blocks confident extraction or approval"`
+}
+
+type ResolveInformationInput struct {
+	RecordID       string `json:"record_id,omitempty" jsonschema:"Target record UUID"`
+	CaseID         string `json:"case_id,omitempty" jsonschema:"Deprecated alias for record_id"`
+	RequestID      string `json:"request_id" jsonschema:"Information request UUID"`
+	Resolve        bool   `json:"resolve" jsonschema:"True to mark resolved; false to reopen"`
+	ResolutionNote string `json:"resolution_note,omitempty" jsonschema:"Optional resolution answer or note"`
 }
 
 type AddCommentInput struct {
@@ -1093,9 +1146,9 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "records_read_attachment",
-		Description: "Fetch an authorized attachment's content (utf8 text for text/email/json, base64 for binary up to 5 MiB).",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ReadAttachmentInput) (*mcp.CallToolResult, *ReadAttachmentOutput, error) {
+		Name:        "records_prepare_evidence_download",
+		Description: "Issue a short-lived, read-only signed HTTP download_url for a single authorized attachment without exposing bearer credentials.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in PrepareEvidenceDownloadInput) (*mcp.CallToolResult, *domain.EvidenceDownload, error) {
 		actor, err := requireActor(ctx)
 		if err != nil {
 			return nil, nil, formatErr(err)
@@ -1104,39 +1157,154 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 		if err != nil {
 			return nil, nil, formatErr(err)
 		}
+		dl, err := svc.PrepareEvidenceDownload(ctx, actor, rid, in.AttachmentID)
+		return nil, dl, formatErr(err)
+	})
+
+	// Register records_read_attachment via Server.AddTool (not generic mcp.AddTool)
+	// so we return explicit Content blocks with nil StructuredContent — eliminating
+	// go-sdk's automatic 2x base64 duplication that caused large image timeouts.
+	srv.AddTool(&mcp.Tool{
+		Name:        "records_read_attachment",
+		Description: "Fetch an authorized attachment without duplicating base64 payloads. Returns compact metadata + short-lived download_url for the verbatim original. For JPEG/PNG images (mode=auto or preview), returns a bounded native MCP ImageContent preview (<=512 KiB, <=1600px) while leaving originals untouched on disk. Text files return utf8 text. Use mode=download_url for link-only or mode=base64 for explicit inline base64 (<=5 MiB).",
+		InputSchema: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"record_id": {"type": "string", "description": "Record UUID"},
+				"case_id": {"type": "string", "description": "Deprecated alias for record_id"},
+				"attachment_id": {"type": "string", "description": "Attachment UUID"},
+				"mode": {"type": "string", "enum": ["auto", "preview", "download_url", "base64"], "description": "Optional read mode: auto (default), preview, download_url, or base64"}
+			},
+			"required": ["attachment_id"]
+		}`),
+	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		toolErr := func(err error) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				IsError: true,
+				Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
+			}, nil
+		}
+		var in ReadAttachmentInput
+		if req.Params != nil && len(req.Params.Arguments) > 0 {
+			if err := json.Unmarshal(req.Params.Arguments, &in); err != nil {
+				return toolErr(domain.ValidationError("invalid_arguments", "invalid arguments: "+err.Error(), nil))
+			}
+		}
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return toolErr(err)
+		}
+		rid, err := resolveRecordID(in.RecordID, in.CaseID, true)
+		if err != nil {
+			return toolErr(err)
+		}
 		in.CaseID = rid
+		mode := strings.ToLower(strings.TrimSpace(in.Mode))
+		switch mode {
+		case "", "auto", "preview", "download_url", "base64":
+		default:
+			return toolErr(domain.ValidationError("invalid_mode", fmt.Sprintf("invalid mode %q; use auto, preview, download_url, or base64", in.Mode), nil))
+		}
+
 		att, f, err := svc.OpenAttachment(ctx, actor, in.CaseID, in.AttachmentID)
 		if err != nil {
-			return nil, nil, formatErr(err)
+			return toolErr(err)
 		}
 		defer f.Close()
 
-		const maxMCPRead = 5 << 20
-		b, err := io.ReadAll(io.LimitReader(f, maxMCPRead+1))
-		if err != nil {
-			return nil, nil, err
+		out := ReadAttachmentOutput{Attachment: *att}
+		if dl, dlErr := svc.PrepareEvidenceDownload(ctx, actor, in.CaseID, att.ID); dlErr == nil {
+			out.DownloadURL = dl.DownloadURL
+			out.DownloadExpiresAt = dl.ExpiresAt
 		}
-		if len(b) > maxMCPRead {
-			previewHint := ""
+
+		marshalText := func(v ReadAttachmentOutput) *mcp.TextContent {
+			jb, _ := json.Marshal(v)
+			return &mcp.TextContent{Text: string(jb)}
+		}
+
+		if mode == "download_url" {
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{marshalText(out)},
+			}, nil
+		}
+
+		isText := strings.HasPrefix(att.MimeType, "text/") || att.MimeType == "application/json" || att.MimeType == "message/rfc822"
+		const maxMCPRead = 5 << 20
+		if isText {
+			b, err := io.ReadAll(io.LimitReader(f, maxMCPRead+1))
+			if err != nil {
+				return toolErr(err)
+			}
+			if len(b) > maxMCPRead {
+				return toolErr(fmt.Errorf("attachment %s (%d bytes) exceeds 5 MiB MCP inline read limit; download via %s or authenticated GET /api/v1/cases/%s/attachments/%s/content", att.ID, att.SizeBytes, nonEmptyStr(out.DownloadURL, "REST"), in.CaseID, att.ID))
+			}
+			out.Encoding = "utf8"
+			out.Text = string(b)
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{marshalText(out)},
+			}, nil
+		}
+
+		findPreviewHint := func() string {
 			if c, cErr := svc.GetCase(ctx, actor, in.CaseID); cErr == nil {
 				for _, a := range c.Attachments {
 					if a.Role == string(storage.RolePreview) && (a.DerivedFromID == "" || a.DerivedFromID == att.ID) && a.SizeBytes <= maxMCPRead {
-						previewHint = fmt.Sprintf("; smaller preview attachment available: %s", a.ID)
-						break
+						return fmt.Sprintf("; smaller preview attachment available: %s", a.ID)
 					}
 				}
 			}
-			return nil, nil, fmt.Errorf("attachment %s (%d bytes) exceeds 5 MiB MCP inline read limit; fetch verbatim bytes with your Bearer token via GET /api/v1/cases/%s/attachments/%s/content%s", att.ID, att.SizeBytes, in.CaseID, att.ID, previewHint)
+			return ""
 		}
-		out := &ReadAttachmentOutput{Attachment: *att}
-		if strings.HasPrefix(att.MimeType, "text/") || att.MimeType == "application/json" || att.MimeType == "message/rfc822" {
-			out.Encoding = "utf8"
-			out.Text = string(b)
-		} else {
-			out.Encoding = "base64"
-			out.ContentBase64 = base64.StdEncoding.EncodeToString(b)
+
+		// Native bounded MCP ImageContent for JPEG/PNG in auto or preview mode.
+		if isDecodableImageMIME(att.MimeType) && (mode == "" || mode == "auto" || mode == "preview") {
+			const maxMCPImageSource = 25 << 20
+			raw, err := io.ReadAll(io.LimitReader(f, maxMCPImageSource+1))
+			if err != nil {
+				return toolErr(err)
+			}
+			if len(raw) > maxMCPImageSource {
+				return toolErr(fmt.Errorf("image %s (%d bytes) exceeds 25 MiB preview decoder limit; download original via %s or authenticated GET /api/v1/cases/%s/attachments/%s/content%s", att.ID, att.SizeBytes, nonEmptyStr(out.DownloadURL, "REST"), in.CaseID, att.ID, findPreviewHint()))
+			}
+			imgBytes, imgMime, isPrev, w, h, pErr := buildBoundedImagePreview(raw, att.MimeType)
+			if pErr != nil {
+				return toolErr(fmt.Errorf("could not generate preview for %s (%s): %w; download original via %s or GET /api/v1/cases/%s/attachments/%s/content%s", att.ID, att.MimeType, pErr, nonEmptyStr(out.DownloadURL, "REST"), in.CaseID, att.ID, findPreviewHint()))
+			}
+			out.Encoding = "image_content"
+			out.IsPreview = isPrev
+			out.PreviewMimeType = imgMime
+			out.PreviewSizeBytes = len(imgBytes)
+			out.PreviewWidth = w
+			out.PreviewHeight = h
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{
+					marshalText(out),
+					&mcp.ImageContent{
+						Data:     imgBytes,
+						MIMEType: imgMime,
+					},
+				},
+			}, nil
 		}
-		return nil, out, nil
+
+		// Non-image binary or explicit mode=base64: single copy only (no StructuredContent duplication).
+		b, err := io.ReadAll(io.LimitReader(f, maxMCPRead+1))
+		if err != nil {
+			return toolErr(err)
+		}
+		if len(b) > maxMCPRead {
+			dlHint := ""
+			if out.DownloadURL != "" {
+				dlHint = fmt.Sprintf(" or short-lived download_url %s", out.DownloadURL)
+			}
+			return toolErr(fmt.Errorf("attachment %s (%d bytes) exceeds 5 MiB MCP inline read limit; fetch verbatim bytes with your Bearer token via GET /api/v1/cases/%s/attachments/%s/content%s%s", att.ID, att.SizeBytes, in.CaseID, att.ID, dlHint, findPreviewHint()))
+		}
+		out.Encoding = "base64"
+		out.ContentBase64 = base64.StdEncoding.EncodeToString(b)
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{marshalText(out)},
+		}, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -1164,6 +1332,44 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 			Comment:               in.Comment,
 		})
 		return nil, c, formatErr(err)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_request_information",
+		Description: "Add an explicit open missing-information question/request to a record without stranding queued AI work.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RequestInformationInput) (*mcp.CallToolResult, *domain.InformationRequest, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		rid, err := resolveRecordID(in.RecordID, in.CaseID, true)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		req, err := svc.CreateInformationRequest(ctx, actor, rid, records.CreateInformationRequestInput{
+			Question: in.Question,
+			Blocking: in.Blocking,
+		})
+		return nil, req, formatErr(err)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_resolve_information_request",
+		Description: "Resolve or reopen an explicit information request on a record.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ResolveInformationInput) (*mcp.CallToolResult, *domain.InformationRequest, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		rid, err := resolveRecordID(in.RecordID, in.CaseID, true)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		req, err := svc.ResolveInformationRequest(ctx, actor, rid, in.RequestID, records.ResolveInformationRequestInput{
+			Resolve:        in.Resolve,
+			ResolutionNote: in.ResolutionNote,
+		})
+		return nil, req, formatErr(err)
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -1225,6 +1431,13 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 		}
 		return nil, &ListAssetsOutput{Items: items}, nil
 	})
+}
+
+func nonEmptyStr(v, fallback string) string {
+	if strings.TrimSpace(v) != "" {
+		return v
+	}
+	return fallback
 }
 
 // Unused json import guard if refactored later.

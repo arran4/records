@@ -40,6 +40,7 @@
       <thead>
         <tr>
           <th>Record</th>
+          <th>Merchant / Location</th>
           <th>Scope</th>
           <th>Date</th>
           <th class="num">Total</th>
@@ -51,8 +52,9 @@
         <tr>
           <td>
             <a href="{{.URL}}" data-fragment><strong>{{.Title}}</strong></a>
-            <small>{{.Subtitle}}{{if gt .AttachmentCount 0}} · {{.AttachmentCount}} file(s){{end}}{{if .SplitEnabled}} · Split{{end}}</small>
+            <small>{{.Subtitle}}{{if gt .AttachmentCount 0}}{{if .Subtitle}} · {{end}}{{.AttachmentCount}} file(s){{end}}{{if .SplitEnabled}} · Split{{end}}</small>
           </td>
+          <td>{{if .MerchantLocation}}{{.MerchantLocation}}{{else}}<span class="muted">—</span>{{end}}</td>
           <td>{{.ScopeDisplayName}}</td>
           <td>
             {{if .RecordDate}}{{.RecordDate}}{{else}}<span class="muted">—</span>{{end}}
@@ -60,8 +62,8 @@
           </td>
           <td class="num">{{.AmountDisplay}}</td>
           <td>
-            <span class="tag {{.ApprovalState}}">{{.ApprovalLabel}}</span>
-            {{range .QueueTags}} <span class="tag {{.}}">{{.}}</span>{{end}}
+            <span class="tag {{.LifecycleStage}}">{{.LifecycleLabel}}</span>
+            {{if gt .OpenInfoRequests 0}} <span class="tag warn">{{.OpenInfoRequests}} info req</span>{{end}}
             {{if and (eq $.Inbox.ActiveQueue "ai_processing") .CopyAIPrompt}}
             <div style="margin-top:4px"><button type="button" class="btn" style="padding:2px 8px;font-size:0.8em" data-copy-text="{{.CopyAIPrompt}}">Copy AI prompt</button></div>
             {{end}}
