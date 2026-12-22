@@ -102,6 +102,8 @@ Try the connection again. Look for the first failing stage:
 
 Records logs to stderr and records correlation IDs (`request_id`, returned as `X-Request-Id`) and safe stage/reason codes. The optional protocol diagnostics describe known endpoints, response status and input presence. They do not include raw request/response bodies, credentials, authorization codes, full callback URLs or query/form values. They do not change permissions or OAuth requirements. Redact any sensitive information from logs collected elsewhere (especially reverse-proxy access logs) before sharing.
 
+Successful `GET /healthz` and `HEAD /healthz` probes are counted rather than logged individually. At debug level, the first successful probe at least five minutes after the previous summary (or the first probe) emits an `http.health_checks` record with the successful probe count and elapsed window in milliseconds. Counts are per process and are not persisted across restarts. Non-200 responses are still logged individually, and other request logging is unchanged.
+
 After testing, remove `RECORDS_OAUTH_DIAGNOSTICS` (or set it to `false`), return the log level to `info`, and recreate the container again.
 
 For hosted connections, see the [AI assistant connection guide](setup.md#agent-skill--connecting-an-external-mcp-agent).

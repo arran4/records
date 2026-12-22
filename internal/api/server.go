@@ -43,11 +43,12 @@ type ServerConfig struct {
 }
 
 type Server struct {
-	svc        *records.Records
-	cfg        ServerConfig
-	dcrLimiter *dcrRateLimiter
-	mux        *http.ServeMux
-	handler    http.Handler
+	svc          *records.Records
+	cfg          ServerConfig
+	dcrLimiter   *dcrRateLimiter
+	mux          *http.ServeMux
+	handler      http.Handler
+	healthChecks healthCheckLog
 }
 
 func NewServer(svc *records.Records, cfg ServerConfig) *Server {
