@@ -1,0 +1,37 @@
+{{define "content"}}
+{{$m := .MerchantDetail}}
+<div class="bread"><a href="/merchants" data-fragment>← Back to Merchants</a> / {{$m.CanonicalName}}</div>
+<div class="heading">
+  <div>
+    <h1>{{$m.CanonicalName}}</h1>
+    <p>Aliases: {{if $m.Aliases}}{{$m.Aliases}}{{else}}none{{end}}</p>
+  </div>
+</div>
+
+{{if $m.Notice}}<div class="callout" role="status" style="margin-bottom:12px">{{$m.Notice}}</div>{{end}}
+{{if $m.Error}}<div class="callout danger" role="alert" style="margin-bottom:12px">{{$m.Error}}</div>{{end}}
+
+<form method="post" action="/merchants/{{$m.ID}}/locations" class="card pad stack" style="margin-bottom:14px">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <h3>Add branch / store location</h3>
+  <div class="fields">
+    <label class="field">Branch name<input name="display_name" required placeholder="Croydon"></label>
+    <label class="field">Locality<input name="locality" placeholder="Melbourne"></label>
+    <label class="field">Address<input name="address"></label>
+    <label class="field">Store number<input name="store_number"></label>
+  </div>
+  <div><button type="submit" class="primary">+ Branch</button></div>
+</form>
+
+<div class="card">
+  <div class="section"><h2>Locations ({{len $m.Locations}})</h2></div>
+  {{if $m.Locations}}
+  {{range $m.Locations}}
+  <div class="rule">
+    <b>{{.DisplayName}}</b>
+    <small>{{if .Locality}} · {{.Locality}}{{end}}{{if .Address}} · {{.Address}}{{end}}{{if .StoreNumber}} · #{{.StoreNumber}}{{end}}</small>
+  </div>
+  {{end}}
+  {{else}}<div class="empty">No branch locations yet.</div>{{end}}
+</div>
+{{end}}

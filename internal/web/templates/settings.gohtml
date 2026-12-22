@@ -1,0 +1,42 @@
+{{define "content"}}
+{{$s := .Settings}}
+<div class="heading"><div><h1>Settings</h1><p>Manage groups and local user accounts. <a href="/connections" data-fragment>AI Connections &amp; MCP</a></p></div></div>
+{{if $s.Notice}}<div class="callout" role="status" style="margin-bottom:12px">{{$s.Notice}}</div>{{end}}
+{{if $s.Error}}<div class="callout danger" role="alert" style="margin-bottom:12px">{{$s.Error}}</div>{{end}}
+
+<form method="post" action="/settings/groups" class="card pad stack" style="margin-bottom:14px">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <h3>Create group (leave name empty for viewer-relative "With ...")</h3>
+  <div class="fields">
+    <label class="field">Name (optional)<input name="name" placeholder="Household"></label>
+    <label class="field">Parent group (optional)
+      <select name="parent_id">
+        <option value="">Top-level</option>
+        {{range $s.ParentGroups}}<option value="{{.ID}}">{{.DisplayName}}</option>{{end}}
+      </select>
+    </label>
+    <label class="field">Default currency<input name="default_currency" value="AUD" maxlength="3"></label>
+    <label class="field">Initial contact member (optional)
+      <select name="contact_id">
+        <option value="">None</option>
+        {{range $s.Contacts}}<option value="{{.ID}}">{{.DisplayName}}</option>{{end}}
+      </select>
+    </label>
+  </div>
+  <div><button type="submit" class="primary">Create group</button></div>
+</form>
+
+{{if $s.IsAdmin}}
+<form method="post" action="/settings/users" class="card pad stack">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <h3>Create local user (Admin)</h3>
+  <div class="fields">
+    <label class="field">Display name<input name="display_name" required placeholder="Alex"></label>
+    <label class="field">Email<input name="email" type="email" required placeholder="alex@example.com"></label>
+    <label class="field">Password<input name="password" type="password" required minlength="8"></label>
+  </div>
+  <div><button type="submit" class="primary">Create user</button></div>
+  <small>Accounts: {{range $i, $u := $s.Users}}{{if $i}}, {{end}}{{$u.DisplayName}} &lt;{{$u.Email}}&gt;{{if $u.IsAdmin}} (admin){{end}}{{end}}</small>
+</form>
+{{end}}
+{{end}}

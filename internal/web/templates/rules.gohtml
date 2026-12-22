@@ -1,0 +1,36 @@
+{{define "content"}}
+{{$r := .Rules}}
+<div class="heading">
+  <div>
+    <h1>{{if $r.GroupName}}{{$r.GroupName}} — Rules &amp; notes{{else}}Account rules &amp; notes{{end}}</h1>
+    <p>Guidance and standing policies returned to authorized external agents via MCP/API.</p>
+  </div>
+</div>
+{{if $r.Notice}}<div class="callout" role="status" style="margin-bottom:12px">{{$r.Notice}}</div>{{end}}
+{{if $r.Error}}<div class="callout danger" role="alert" style="margin-bottom:12px">{{$r.Error}}</div>{{end}}
+
+<div class="grid">
+  <div class="card pad stack">
+    <h3>Context notes</h3>
+    {{range $r.Notes}}<div class="rule"><b>{{.Title}}</b><p>{{.Body}}</p></div>{{else}}<p class="muted">No notes yet.</p>{{end}}
+    <form method="post" action="/rules/notes" class="stack">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      {{if $r.GroupID}}<input type="hidden" name="group_id" value="{{$r.GroupID}}">{{end}}
+      <input class="small-input" name="title" required placeholder="Note title">
+      <textarea class="small-input" name="body" rows="3" required placeholder="Context guidance..."></textarea>
+      <div><button type="submit" class="primary">Save note</button></div>
+    </form>
+  </div>
+  <div class="card pad stack">
+    <h3>Standing rules</h3>
+    {{range $r.Rules}}<div class="rule"><b>{{.Title}}</b><p>{{.Body}}</p></div>{{else}}<p class="muted">No rules yet.</p>{{end}}
+    <form method="post" action="/rules/standing" class="stack">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      {{if $r.GroupID}}<input type="hidden" name="group_id" value="{{$r.GroupID}}">{{end}}
+      <input class="small-input" name="title" required placeholder="Rule title">
+      <textarea class="small-input" name="body" rows="3" required placeholder="Rule guidance..."></textarea>
+      <div><button type="submit" class="primary">Save rule</button></div>
+    </form>
+  </div>
+</div>
+{{end}}

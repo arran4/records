@@ -1,0 +1,22 @@
+{{define "content"}}
+<div class="heading"><div><h1>Contacts</h1><p>People and external counterparties available for group membership, splits, funding, or asset ownership.</p></div></div>
+{{if .Contacts.Notice}}<div class="callout" role="status" style="margin-bottom:12px">{{.Contacts.Notice}}</div>{{end}}
+{{if .Contacts.Error}}<div class="callout danger" role="alert" style="margin-bottom:12px">{{.Contacts.Error}}</div>{{end}}
+<form method="post" action="/contacts" class="card pad stack" style="margin-bottom:14px">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <h3>Add contact</h3>
+  <div class="fields">
+    <label class="field">Name<input name="display_name" required placeholder="Alex"></label>
+    <label class="field">Email (optional)<input name="email" type="email" placeholder="alex@example.com"></label>
+    <label class="field full">Notes<input name="notes"></label>
+  </div>
+  <div><button type="submit" class="primary">Create contact</button></div>
+</form>
+<div class="card">
+  {{if .Contacts.Contacts}}
+  {{range .Contacts.Contacts}}
+  <div class="rule"><h3>{{.DisplayName}}</h3><small>{{if .Email}}{{.Email}}{{end}}{{if .Notes}} · {{.Notes}}{{end}}{{if .Linked}} · Linked local account{{end}}</small></div>
+  {{end}}
+  {{else}}<div class="empty">No contacts yet.</div>{{end}}
+</div>
+{{end}}

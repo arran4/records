@@ -93,6 +93,39 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("POST /records/{id}/archive", h.handleRecordArchivePost)
 	h.mux.HandleFunc("GET /uncategorized", h.handleUncategorized)
 
+	h.mux.HandleFunc("GET /inventory", h.handleInventoryGet)
+	h.mux.HandleFunc("POST /inventory", h.handleInventoryPost)
+
+	h.mux.HandleFunc("GET /groups/{id}", h.handleGroupGet)
+	h.mux.HandleFunc("POST /groups/{id}/members", h.handleGroupAddMemberPost)
+	h.mux.HandleFunc("GET /groups/{id}/ledger", h.handleLedgerGet)
+	h.mux.HandleFunc("POST /groups/{id}/repayments", h.handleRepaymentPost)
+
+	h.mux.HandleFunc("GET /contacts", h.handleContactsGet)
+	h.mux.HandleFunc("POST /contacts", h.handleContactsPost)
+
+	h.mux.HandleFunc("GET /merchants", h.handleMerchantsGet)
+	h.mux.HandleFunc("POST /merchants", h.handleMerchantsPost)
+	h.mux.HandleFunc("GET /merchants/{id}", h.handleMerchantDetailGet)
+	h.mux.HandleFunc("POST /merchants/{id}/locations", h.handleMerchantLocationPost)
+
+	h.mux.HandleFunc("GET /rules", h.handleRulesGet)
+	h.mux.HandleFunc("POST /rules/notes", h.handleNoteUpsertPost)
+	h.mux.HandleFunc("POST /rules/standing", h.handleRuleUpsertPost)
+
+	h.mux.HandleFunc("GET /connections", h.handleConnectionsGet)
+	h.mux.HandleFunc("POST /connections/tokens", h.handleTokenCreatePost)
+	h.mux.HandleFunc("POST /connections/tokens/{id}/revoke", h.handleTokenRevokePost)
+	h.mux.HandleFunc("POST /connections/tokens/{id}/rotate", h.handleTokenRotatePost)
+	h.mux.HandleFunc("POST /connections/oauth-clients", h.handleOAuthClientCreatePost)
+	h.mux.HandleFunc("POST /connections/oauth-clients/{id}/revoke", h.handleOAuthClientRevokePost)
+	h.mux.HandleFunc("POST /connections/oauth-clients/{id}/rotate", h.handleOAuthClientRotatePost)
+	h.mux.HandleFunc("POST /connections/oauth-grants/{id}/revoke", h.handleOAuthGrantRevokePost)
+
+	h.mux.HandleFunc("GET /settings", h.handleSettingsGet)
+	h.mux.HandleFunc("POST /settings/groups", h.handleSettingsGroupPost)
+	h.mux.HandleFunc("POST /settings/users", h.handleSettingsUserPost)
+
 	h.mux.HandleFunc("/", h.handleNotFound)
 }
 
@@ -478,7 +511,7 @@ func buildGroupNavRows(groups []domain.Group) []GroupNavRow {
 		out = append(out, GroupNavRow{
 			ID:          g.ID,
 			DisplayName: g.DisplayName,
-			URL:         "/app?group=" + url.QueryEscape(g.ID),
+			URL:         "/groups/" + url.PathEscape(g.ID),
 		})
 	}
 	var walk func(parentID string, depth int)
@@ -502,7 +535,7 @@ func buildGroupNavRows(groups []domain.Group) []GroupNavRow {
 				ID:          g.ID,
 				DisplayName: g.DisplayName,
 				DepthClass:  dc,
-				URL:         "/app?group=" + url.QueryEscape(g.ID),
+				URL:         "/groups/" + url.PathEscape(g.ID),
 			})
 			walk(g.ID, depth+1)
 		}

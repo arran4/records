@@ -1,0 +1,162 @@
+{{define "content"}}
+{{$c := .Connections}}
+<div class="heading">
+  <div>
+    <h1>AI Connections &amp; MCP</h1>
+    <p>Choose how your assistant signs in and which actions it may perform. All human approval and privacy boundaries remain server-enforced.</p>
+  </div>
+</div>
+
+{{if $c.Notice}}<div class="callout" role="status" style="margin-bottom:12px">{{$c.Notice}}</div>{{end}}
+{{if $c.Error}}<div class="callout danger" role="alert" style="margin-bottom:12px">{{$c.Error}}</div>{{end}}
+
+{{if $c.RevealedSecret}}
+<div class="card pad stack" role="region" aria-label="One-time credential secret" style="margin-bottom:14px;border-color:var(--accent)">
+  <h2>{{$c.RevealedSecret.Title}}</h2>
+  <p class="muted">{{$c.RevealedSecret.Note}}</p>
+  {{range $c.RevealedSecret.Items}}
+  <div class="secret-row">
+    <small><strong>{{.Label}}</strong></small>
+    <code>{{.Value}}</code>
+  </div>
+  {{end}}
+</div>
+{{end}}
+
+{{if not $c.OAuthEnabled}}
+<div class="callout warn" role="alert" style="margin-bottom:14px">
+  <strong>Remote OAuth discovery is disabled.</strong> Set <code>RECORDS_PUBLIC_URL</code> to your public HTTPS address and restart Records.
+</div>
+{{end}}
+
+<div class="card pad stack" style="margin-bottom:14px">
+  <h2>MCP endpoint</h2>
+  <code>{{$c.MCPURL}}</code>
+  <small>{{if $c.OAuthEnabled}}{{if $c.AllowDCR}}Automatic OAuth registration (DCR) is enabled. User sign-in and consent are required.{{else}}OAuth discovery is enabled for pre-registered clients. Automatic registration is disabled.{{end}}{{else}}Use a scoped Bearer API key over HTTP or stdio <code>records mcp</code>.{{end}}</small>
+</div>
+
+<div class="card pad stack" style="margin-bottom:14px">
+  <h2>Create a scoped API key (agent token)</h2>
+  <form method="post" action="/connections/tokens" class="stack">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label class="field">Token name<input name="name" required placeholder="Local coding agent"></label>
+    <div class="stack" style="gap:6px">
+      <small><b>What this assistant can do</b></small>
+      {{range $c.Stories}}
+      <label class="check-row" style="font-size:0.86rem">
+        <input type="checkbox" name="permission_stories" value="{{.ID}}"{{if not .Implemented}} disabled{{else if .Default}} checked{{end}}>
+        <span><strong>{{.Label}}</strong>{{if not .Implemented}} (planned){{end}} — {{.Description}}<br><small>{{.Restrictions}}</small></span>
+      </label>
+      {{end}}
+    </div>
+    <div class="stack" style="gap:6px">
+      <small><b>Data access</b></small>
+      <label class="check-row" style="font-size:0.86rem">
+        <input type="checkbox" name="data_access" value="all" checked>
+        <span><strong>Access all my groups, contacts and merchants</strong><br><small>Includes your own private Uncategorized records and groups you can access, within your account's visibility rights.</small></span>
+      </label>
+    </div>
+    <div><button type="submit" class="primary">Create agent token</button></div>
+  </form>
+  <div class="table">
+    <table>
+      <thead><tr><th>Name</th><th>Prefix</th><th>Access boundary</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        {{range $c.Tokens}}
+        <tr>
+          <td><strong>{{.Name}}</strong></td>
+          <td><code>{{.Prefix}}...</code></td>
+          <td><small>{{.Boundary}}</small></td>
+          <td>{{if .RevokedAt}}<span class="tag needs_information">Revoked</span>{{else}}<span class="tag approved">Active</span>{{end}}</td>
+          <td>
+            {{if not .RevokedAt}}
+            <div class="row wrap" style="gap:6px">
+              <form method="post" action="/connections/tokens/{{.ID}}/rotate" style="margin:0"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button type="submit">Regenerate</button></form>
+              <form method="post" action="/connections/tokens/{{.ID}}/revoke" style="margin:0"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button type="submit">Revoke</button></form>
+            </div>
+            {{end}}
+          </td>
+        </tr>
+        {{else}}<tr><td colspan="5" class="empty">No agent tokens created.</td></tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card pad stack">
+  <h2>Manual OAuth clients &amp; grants</h2>
+  <form method="post" action="/connections/oauth-clients" class="stack">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <div class="fields">
+      <label class="field">Client name<input name="name" required placeholder="Gemini Connected App"></label>
+      <label class="field">Authentication method
+        <select name="token_endpoint_auth_method">
+          <option value="none">Public sign-in (PKCE, no secret)</option>
+          <option value="client_secret_basic">Confidential app (HTTP Basic secret)</option>
+          <option value="client_secret_post">Confidential app (POST secret)</option>
+        </select>
+      </label>
+      <label class="field full">Exact redirect URIs (one per line)<textarea name="redirect_uris" rows="2" required placeholder="https://oauth-redirect.googleusercontent.com/r/..."></textarea></label>
+    </div>
+    <div class="stack" style="gap:6px">
+      <small><b>What this assistant can do</b></small>
+      {{range $c.Stories}}
+      <label class="check-row" style="font-size:0.86rem">
+        <input type="checkbox" name="permission_stories" value="{{.ID}}"{{if not .Implemented}} disabled{{else if .Default}} checked{{end}}>
+        <span><strong>{{.Label}}</strong></span>
+      </label>
+      {{end}}
+    </div>
+    <label class="check-row" style="font-size:0.86rem">
+      <input type="checkbox" name="data_access" value="all" checked>
+      <span><strong>Access all my groups, contacts and merchants</strong></span>
+    </label>
+    <label class="check-row"><input type="checkbox" name="offline_access" value="true" checked> <span>Allow persistent OAuth access if consented (offline_access)</span></label>
+    <div><button type="submit" class="primary">Register OAuth client</button></div>
+  </form>
+
+  <div class="table">
+    <table>
+      <thead><tr><th>Name</th><th>App ID</th><th>Source / Auth</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        {{range $c.OAuthClients}}
+        <tr>
+          <td><strong>{{.Name}}</strong><br><small>{{.Boundary}}</small></td>
+          <td><code>{{.ID}}</code></td>
+          <td><small>{{.Source}} / {{.AuthMethod}}</small></td>
+          <td>{{if .RevokedAt}}<span class="tag needs_information">Revoked</span>{{else}}<span class="tag approved">Active</span>{{end}}</td>
+          <td>
+            {{if not .RevokedAt}}
+            <div class="row wrap" style="gap:6px">
+              {{if ne .AuthMethod "none"}}
+              <form method="post" action="/connections/oauth-clients/{{.ID}}/rotate" style="margin:0"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button type="submit">Regenerate secret</button></form>
+              {{end}}
+              <form method="post" action="/connections/oauth-clients/{{.ID}}/revoke" style="margin:0"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button type="submit">Revoke</button></form>
+            </div>
+            {{end}}
+          </td>
+        </tr>
+        {{else}}<tr><td colspan="5" class="empty">No OAuth clients registered.</td></tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+
+  <h3>Active &amp; past OAuth grants</h3>
+  <div class="table">
+    <table>
+      <thead><tr><th>Client</th><th>Access boundary</th><th>Last used</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        {{range $c.OAuthGrants}}
+        <tr>
+          <td><strong>{{.ClientName}}</strong><br><small><code>{{.ClientID}}</code></small></td>
+          <td><small>{{.Boundary}}</small></td>
+          <td><small>{{if .LastUsedAt}}{{.LastUsedAt}}{{else}}Never{{end}}</small></td>
+          <td>{{if .RevokedAt}}<span class="tag needs_information">Revoked</span>{{else}}<span class="tag approved">Active</span>{{end}}</td>
+          <td>{{if not .RevokedAt}}<form method="post" action="/connections/oauth-grants/{{.ID}}/revoke" style="margin:0"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button type="submit">Revoke</button></form>{{end}}</td>
+        </tr>
+        {{else}}<tr><td colspan="5" class="empty">No OAuth grants issued yet.</td></tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+</div>
+{{end}}

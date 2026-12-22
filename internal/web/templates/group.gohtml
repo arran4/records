@@ -1,0 +1,112 @@
+{{define "content"}}
+{{$g := .Group}}
+<div class="heading">
+  <div>
+    <h1>{{$g.DisplayName}}</h1>
+    <p>Currency: {{$g.DefaultCurrency}} · {{len $g.Members}} member(s)</p>
+  </div>
+  <div class="row wrap">
+    <a href="/groups/{{$g.ID}}/ledger" data-fragment class="btn">Balances &amp; payments</a>
+    <a href="/records/new?group={{$g.ID}}" data-fragment class="btn primary">+ Capture here</a>
+  </div>
+</div>
+
+{{if $g.Notice}}<div class="callout" role="status" style="margin-bottom:12px">{{$g.Notice}}</div>{{end}}
+{{if $g.Error}}<div class="callout danger" role="alert" style="margin-bottom:12px">{{$g.Error}}</div>{{end}}
+
+<nav class="tabs" aria-label="Group sections">
+  {{range $g.SubTabs}}
+  <a href="{{.URL}}" data-fragment class="tab-link{{if .Active}} active{{end}}">{{.Label}}</a>
+  {{end}}
+  <a href="/groups/{{$g.ID}}/ledger" data-fragment class="tab-link">Balances &amp; payments</a>
+</nav>
+
+{{if or (eq $g.SubTab "inbox") (eq $g.SubTab "records")}}
+  {{if eq $g.SubTab "inbox"}}
+  <div class="row wrap" style="justify-content:flex-start;margin-bottom:12px">
+    {{range $g.QueueTabs}}
+    <a href="{{.URL}}" data-fragment class="btn{{if .Active}} primary{{end}}">{{.Label}}{{if .Count}} ({{.Count}}){{end}}</a>
+    {{end}}
+  </div>
+  {{end}}
+  <form method="get" action="/groups/{{$g.ID}}" data-fragment class="filters">
+    <input type="hidden" name="tab" value="{{$g.SubTab}}">
+    {{if eq $g.SubTab "inbox"}}<input type="hidden" name="queue" value="{{$g.ActiveQueue}}">{{end}}
+    <input type="search" name="q" value="{{$g.Query}}" placeholder="Search group records...">
+    <button type="submit">Search</button>
+  </form>
+  <div class="card">
+    {{if $g.Rows}}
+    <div class="table">
+      <table>
+        <thead><tr><th>Record</th><th>Date</th><th class="num">Total</th><th>Status</th></tr></thead>
+        <tbody>
+          {{range $g.Rows}}
+          <tr>
+            <td><a href="{{.URL}}" data-fragment><strong>{{.Title}}</strong></a><small>{{.Subtitle}}{{if gt .AttachmentCount 0}} · {{.AttachmentCount}} file(s){{end}}{{if .SplitEnabled}} · Split{{end}}</small></td>
+            <td>{{if .RecordDate}}{{.RecordDate}}{{else}}<span class="muted">—</span>{{end}}</td>
+            <td class="num">{{.AmountDisplay}}</td>
+            <td><span class="tag {{.ApprovalState}}">{{.ApprovalLabel}}</span></td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<div class="empty">No matching records in this group.</div>{{end}}
+  </div>
+{{else if eq $g.SubTab "inventory"}}
+  <div class="card">
+    {{if $g.Assets}}
+    {{range $g.Assets}}
+    <div class="asset">
+      <div class="asset-icon">A</div>
+      <div><strong>{{.Name}}</strong><small>Owner: {{.OwnerLabel}}{{if .Model}} · {{.Model}}{{end}}{{if .Serial}} · S/N {{.Serial}}{{end}}</small></div>
+      <div>{{if .RecordURL}}<a href="{{.RecordURL}}" data-fragment class="btn">Source record</a>{{end}}</div>
+    </div>
+    {{end}}
+    {{else}}<div class="empty">No inventory assets in this group.</div>{{end}}
+  </div>
+{{else if eq $g.SubTab "rules"}}
+  <div class="grid">
+    <div class="card pad stack">
+      <h3>Context notes</h3>
+      {{range $g.Notes}}<div class="rule"><b>{{.Title}}</b><p>{{.Body}}</p></div>{{else}}<p class="muted">No group notes yet.</p>{{end}}
+      <form method="post" action="/rules/notes" class="stack">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="group_id" value="{{$g.ID}}">
+        <input class="small-input" name="title" required placeholder="Note title">
+        <textarea class="small-input" name="body" rows="3" required placeholder="Context guidance..."></textarea>
+        <div><button type="submit" class="primary">Save note</button></div>
+      </form>
+    </div>
+    <div class="card pad stack">
+      <h3>Standing rules</h3>
+      {{range $g.Rules}}<div class="rule"><b>{{.Title}}</b><p>{{.Body}}</p></div>{{else}}<p class="muted">No group rules yet.</p>{{end}}
+      <form method="post" action="/rules/standing" class="stack">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="group_id" value="{{$g.ID}}">
+        <input class="small-input" name="title" required placeholder="Rule title">
+        <textarea class="small-input" name="body" rows="3" required placeholder="Rule guidance..."></textarea>
+        <div><button type="submit" class="primary">Save rule</button></div>
+      </form>
+    </div>
+  </div>
+{{end}}
+
+<div class="card pad stack" style="margin-top:16px">
+  <h3>Members</h3>
+  <div class="row wrap" style="justify-content:flex-start;gap:6px">
+    {{range $g.Members}}<span class="tag">{{.DisplayName}} ({{.Role}})</span>{{end}}
+  </div>
+  {{if $g.Contacts}}
+  <form method="post" action="/groups/{{$g.ID}}/members" class="row wrap" style="justify-content:flex-start">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <select name="contact_id" class="small-input" required aria-label="Select contact to add">
+      <option value="">Add contact to group…</option>
+      {{range $g.Contacts}}<option value="{{.ID}}">{{.DisplayName}}</option>{{end}}
+    </select>
+    <button type="submit">+ Add member</button>
+  </form>
+  {{end}}
+</div>
+{{end}}

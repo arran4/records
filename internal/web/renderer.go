@@ -279,6 +279,261 @@ type RecordDetailView struct {
 	Actions                    ReviewActionsView
 }
 
+// AssetRowView formats one inventory/warranty asset.
+type AssetRowView struct {
+	ID               string
+	Name             string
+	Quantity         string
+	ScopeDisplayName string
+	OwnerLabel       string
+	VendorName       string
+	Model            string
+	Serial           string
+	PurchaseDate     string
+	WarrantyUntil    string
+	WarrantyDuration string
+	RecordURL        string
+}
+
+// InventoryView drives /inventory.
+type InventoryView struct {
+	Query          string
+	WarrantyActive bool
+	Assets         []AssetRowView
+	Groups         []GroupNavRow
+	PartyOptions   []PartyOptionView
+	Notice         string
+	Error          string
+}
+
+// GroupMemberView displays a group member row.
+type GroupMemberView struct {
+	DisplayName string
+	PartyKind   string
+	Role        string
+}
+
+// NoteRuleView formats a context note or standing rule.
+type NoteRuleView struct {
+	ID      string
+	Title   string
+	Body    string
+	Enabled bool
+}
+
+// GroupView drives /groups/{id}.
+type GroupView struct {
+	ID              string
+	DisplayName     string
+	DefaultCurrency string
+	IsPersonal      bool
+	SubTab          string
+	ActiveQueue     string
+	Query           string
+	SubTabs         []TabItem
+	QueueTabs       []TabItem
+	Members         []GroupMemberView
+	Contacts        []ContactRowView
+	Rows            []RecordRowView
+	Assets          []AssetRowView
+	Notes           []NoteRuleView
+	Rules           []NoteRuleView
+	Notice          string
+	Error           string
+}
+
+// BalanceRowView formats one party balance row in a group ledger.
+type BalanceRowView struct {
+	PartyLabel  string
+	Currency    string
+	Contributed string
+	Allocated   string
+	RepaidOut   string
+	RepaidIn    string
+	Net         string
+	NetClass    string
+}
+
+// PairwiseRowView formats one pairwise summary line.
+type PairwiseRowView struct {
+	Debtor   string
+	Creditor string
+	Amount   string
+}
+
+// RepaymentRowView formats one recorded repayment.
+type RepaymentRowView struct {
+	From      string
+	To        string
+	Amount    string
+	RepaidAt  string
+	Reference string
+	Note      string
+}
+
+// UnresolvedLedgerRow formats an approved split excluded from ledger balances.
+type UnresolvedLedgerRow struct {
+	RecordURL  string
+	VendorName string
+	RecordDate string
+	Total      string
+}
+
+// LedgerView drives /groups/{id}/ledger.
+type LedgerView struct {
+	GroupID           string
+	GroupDisplayName  string
+	DefaultCurrency   string
+	Note              string
+	Balances          []BalanceRowView
+	PairwiseSummaries []PairwiseRowView
+	Unresolved        []UnresolvedLedgerRow
+	Repayments        []RepaymentRowView
+	PartyOptions      []PartyOptionView
+	Notice            string
+	Error             string
+}
+
+// ContactRowView displays a contact row.
+type ContactRowView struct {
+	ID          string
+	DisplayName string
+	Email       string
+	Notes       string
+	Linked      bool
+}
+
+// ContactsView drives /contacts.
+type ContactsView struct {
+	Contacts []ContactRowView
+	Notice   string
+	Error    string
+}
+
+// MerchantRowView displays a merchant summary row.
+type MerchantRowView struct {
+	ID            string
+	CanonicalName string
+	Aliases       string
+	LocationCount int
+	URL           string
+}
+
+// MerchantsView drives /merchants.
+type MerchantsView struct {
+	Query     string
+	Merchants []MerchantRowView
+	Notice    string
+	Error     string
+}
+
+// MerchantLocationView displays a branch/store location.
+type MerchantLocationView struct {
+	DisplayName string
+	Address     string
+	Locality    string
+	Country     string
+	StoreNumber string
+}
+
+// MerchantDetailView drives /merchants/{id}.
+type MerchantDetailView struct {
+	ID            string
+	CanonicalName string
+	Aliases       string
+	Locations     []MerchantLocationView
+	Notice        string
+	Error         string
+}
+
+// RulesView drives /rules.
+type RulesView struct {
+	GroupID   string
+	GroupName string
+	Notes     []NoteRuleView
+	Rules     []NoteRuleView
+	Notice    string
+	Error     string
+}
+
+// RevealedSecretView displays a one-time generated token or OAuth client secret.
+type RevealedSecretView struct {
+	Title string
+	Note  string
+	Items []struct {
+		Label string
+		Value string
+	}
+}
+
+// TokenRowView displays a scoped agent API key row.
+type TokenRowView struct {
+	ID        string
+	Name      string
+	Prefix    string
+	Boundary  string
+	RevokedAt string
+}
+
+// OAuthClientRowView displays a registered OAuth client row.
+type OAuthClientRowView struct {
+	ID           string
+	Name         string
+	Source       string
+	AuthMethod   string
+	RedirectURIs []string
+	Boundary     string
+	RevokedAt    string
+}
+
+// OAuthGrantRowView displays an OAuth consent grant row.
+type OAuthGrantRowView struct {
+	ID         string
+	ClientID   string
+	ClientName string
+	Boundary   string
+	LastUsedAt string
+	RevokedAt  string
+}
+
+// ConnectionsView drives /connections.
+type ConnectionsView struct {
+	MCPURL       string
+	OAuthEnabled bool
+	AllowDCR     bool
+	Stories      []struct {
+		ID           string
+		Label        string
+		Description  string
+		Restrictions string
+		Default      bool
+		Implemented  bool
+	}
+	OAuthClients   []OAuthClientRowView
+	OAuthGrants    []OAuthGrantRowView
+	Tokens         []TokenRowView
+	RevealedSecret *RevealedSecretView
+	Notice         string
+	Error          string
+}
+
+// AccountRowView displays a local user account row.
+type AccountRowView struct {
+	DisplayName string
+	Email       string
+	IsAdmin     bool
+}
+
+// SettingsView drives /settings.
+type SettingsView struct {
+	ParentGroups []GroupNavRow
+	Contacts     []ContactRowView
+	IsAdmin      bool
+	Users        []AccountRowView
+	Notice       string
+	Error        string
+}
+
 // PageData is the typed root view model passed to SSR page and fragment templates.
 type PageData struct {
 	Title          string
@@ -296,6 +551,15 @@ type PageData struct {
 	Uncategorized  *UncategorizedView
 	RecordNew      *RecordNewView
 	RecordDetail   *RecordDetailView
+	Inventory      *InventoryView
+	Group          *GroupView
+	Ledger         *LedgerView
+	Contacts       *ContactsView
+	Merchants      *MerchantsView
+	MerchantDetail *MerchantDetailView
+	Rules          *RulesView
+	Connections    *ConnectionsView
+	Settings       *SettingsView
 	Error          *ErrorView
 }
 
@@ -313,6 +577,15 @@ var ssrPageFiles = []string{
 	"uncategorized.gohtml",
 	"record_new.gohtml",
 	"record_detail.gohtml",
+	"inventory.gohtml",
+	"group.gohtml",
+	"ledger.gohtml",
+	"contacts.gohtml",
+	"merchants.gohtml",
+	"merchant_detail.gohtml",
+	"rules.gohtml",
+	"connections.gohtml",
+	"settings.gohtml",
 	"error.gohtml",
 }
 

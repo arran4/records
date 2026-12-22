@@ -1,0 +1,86 @@
+{{define "content"}}
+{{$l := .Ledger}}
+<div class="bread"><a href="/groups/{{$l.GroupID}}" data-fragment>← Back to {{$l.GroupDisplayName}}</a> / Balances &amp; payments</div>
+<div class="heading">
+  <div>
+    <h1>{{$l.GroupDisplayName}} — Ledger</h1>
+    <p>Authoritative approved split balances, distinct from merchant payments and repayments.</p>
+  </div>
+</div>
+
+{{if $l.Notice}}<div class="callout" role="status" style="margin-bottom:12px">{{$l.Notice}}</div>{{end}}
+{{if $l.Error}}<div class="callout danger" role="alert" style="margin-bottom:12px">{{$l.Error}}</div>{{end}}
+{{if $l.Note}}<div class="callout" style="margin-bottom:12px">{{$l.Note}}</div>{{end}}
+
+<div class="card" style="margin-bottom:14px">
+  <div class="section"><h2>Participant balances</h2></div>
+  {{if $l.Balances}}
+  <div class="table">
+    <table>
+      <thead><tr><th>Participant</th><th>Currency</th><th class="num">Contributed</th><th class="num">Allocated</th><th class="num">Repaid out</th><th class="num">Repaid in</th><th class="num">Net</th></tr></thead>
+      <tbody>
+        {{range $l.Balances}}
+        <tr>
+          <td><strong>{{.PartyLabel}}</strong></td>
+          <td>{{.Currency}}</td>
+          <td class="num">{{.Contributed}}</td>
+          <td class="num">{{.Allocated}}</td>
+          <td class="num">{{.RepaidOut}}</td>
+          <td class="num">{{.RepaidIn}}</td>
+          <td class="num {{.NetClass}}"><b>{{.Net}}</b></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="empty">No approved split balances recorded yet.</div>{{end}}
+</div>
+
+{{if $l.PairwiseSummaries}}
+<div class="card pad stack" style="margin-bottom:14px">
+  <h3>Net pairwise summary</h3>
+  {{range $l.PairwiseSummaries}}
+  <div><strong>{{.Debtor}}</strong> owes <strong>{{.Creditor}}</strong> <b>{{.Amount}}</b></div>
+  {{end}}
+</div>
+{{end}}
+
+{{if $l.Unresolved}}
+<div class="card pad stack" style="margin-bottom:14px">
+  <h3>Excluded unresolved splits</h3>
+  {{range $l.Unresolved}}
+  <div class="row wrap"><a href="{{.RecordURL}}" data-fragment>{{if .VendorName}}{{.VendorName}}{{else}}Record{{end}}</a><small>{{.RecordDate}} · {{.Total}}</small></div>
+  {{end}}
+</div>
+{{end}}
+
+<div class="card pad stack" style="margin-bottom:14px">
+  <h3>Record repayment</h3>
+  <form method="post" action="/groups/{{$l.GroupID}}/repayments" class="fields">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label class="field">From<select name="from" required>{{range $l.PartyOptions}}<option value="{{.Key}}">{{.Label}}</option>{{end}}</select></label>
+    <label class="field">To<select name="to" required>{{range $l.PartyOptions}}<option value="{{.Key}}">{{.Label}}</option>{{end}}</select></label>
+    <label class="field">Currency<input name="currency" value="{{$l.DefaultCurrency}}" maxlength="3" required></label>
+    <label class="field">Amount<input name="amount" required placeholder="0.00"></label>
+    <label class="field">Date<input name="repaid_at" type="date"></label>
+    <label class="field">Reference / note<input name="note" placeholder="Bank transfer"></label>
+    <div class="full"><button type="submit" class="primary">Record repayment</button></div>
+  </form>
+</div>
+
+<div class="card">
+  <div class="section"><h2>Repayment history</h2></div>
+  {{if $l.Repayments}}
+  <div class="table">
+    <table>
+      <thead><tr><th>Date</th><th>From</th><th>To</th><th class="num">Amount</th><th>Note</th></tr></thead>
+      <tbody>
+        {{range $l.Repayments}}
+        <tr><td>{{.RepaidAt}}</td><td>{{.From}}</td><td>{{.To}}</td><td class="num">{{.Amount}}</td><td>{{if .Reference}}{{.Reference}} {{end}}{{.Note}}</td></tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="empty">No repayments recorded yet.</div>{{end}}
+</div>
+{{end}}

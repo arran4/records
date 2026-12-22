@@ -11,15 +11,24 @@ func TestRendererWithMapFSAndRealTemplates(t *testing.T) {
 	// 1. Verify programmable template seam with fstest.MapFS and zero DB/HTTP.
 	assets := mustBuildEmbeddedAssets()
 	mapFS := fstest.MapFS{
-		"layout.gohtml":        &fstest.MapFile{Data: []byte(`<!doctype html><html><head><title>{{.Title}}</title></head><body><main id="app-main">{{template "content" .}}</main></body></html>`)},
-		"fragment.gohtml":      &fstest.MapFile{Data: []byte(`<div id="app-main" data-page-title="{{.Title}}" data-active-nav="{{.ActiveNav}}">{{template "content" .}}</div>`)},
-		"auth.gohtml":          &fstest.MapFile{Data: []byte(`<form action="{{.Auth.ActionURL}}">{{.Auth.Error}}</form>`)},
-		"inbox.gohtml":         &fstest.MapFile{Data: []byte(`{{define "content"}}<h1>{{.Title}}</h1>{{range .Inbox.Rows}}<p>{{.Title}}</p>{{end}}{{end}}`)},
-		"records.gohtml":       &fstest.MapFile{Data: []byte(`{{define "content"}}<p>records</p>{{end}}`)},
-		"uncategorized.gohtml": &fstest.MapFile{Data: []byte(`{{define "content"}}<p>uncat</p>{{end}}`)},
-		"record_new.gohtml":    &fstest.MapFile{Data: []byte(`{{define "content"}}<p>new</p>{{end}}`)},
-		"record_detail.gohtml": &fstest.MapFile{Data: []byte(`{{define "content"}}<h1>{{.RecordDetail.Title}}</h1>{{end}}`)},
-		"error.gohtml":         &fstest.MapFile{Data: []byte(`{{define "content"}}<p>{{.Error.Message}}</p>{{end}}`)},
+		"layout.gohtml":          &fstest.MapFile{Data: []byte(`<!doctype html><html><head><title>{{.Title}}</title></head><body><main id="app-main">{{template "content" .}}</main></body></html>`)},
+		"fragment.gohtml":        &fstest.MapFile{Data: []byte(`<div id="app-main" data-page-title="{{.Title}}" data-active-nav="{{.ActiveNav}}">{{template "content" .}}</div>`)},
+		"auth.gohtml":            &fstest.MapFile{Data: []byte(`<form action="{{.Auth.ActionURL}}">{{.Auth.Error}}</form>`)},
+		"inbox.gohtml":           &fstest.MapFile{Data: []byte(`{{define "content"}}<h1>{{.Title}}</h1>{{range .Inbox.Rows}}<p>{{.Title}}</p>{{end}}{{end}}`)},
+		"records.gohtml":         &fstest.MapFile{Data: []byte(`{{define "content"}}<p>records</p>{{end}}`)},
+		"uncategorized.gohtml":   &fstest.MapFile{Data: []byte(`{{define "content"}}<p>uncat</p>{{end}}`)},
+		"record_new.gohtml":      &fstest.MapFile{Data: []byte(`{{define "content"}}<p>new</p>{{end}}`)},
+		"record_detail.gohtml":   &fstest.MapFile{Data: []byte(`{{define "content"}}<h1>{{.RecordDetail.Title}}</h1>{{end}}`)},
+		"inventory.gohtml":       &fstest.MapFile{Data: []byte(`{{define "content"}}<p>inv</p>{{end}}`)},
+		"group.gohtml":           &fstest.MapFile{Data: []byte(`{{define "content"}}<p>grp</p>{{end}}`)},
+		"ledger.gohtml":          &fstest.MapFile{Data: []byte(`{{define "content"}}<p>led</p>{{end}}`)},
+		"contacts.gohtml":        &fstest.MapFile{Data: []byte(`{{define "content"}}<p>ct</p>{{end}}`)},
+		"merchants.gohtml":       &fstest.MapFile{Data: []byte(`{{define "content"}}<p>m</p>{{end}}`)},
+		"merchant_detail.gohtml": &fstest.MapFile{Data: []byte(`{{define "content"}}<p>md</p>{{end}}`)},
+		"rules.gohtml":           &fstest.MapFile{Data: []byte(`{{define "content"}}<p>r</p>{{end}}`)},
+		"connections.gohtml":     &fstest.MapFile{Data: []byte(`{{define "content"}}<p>c</p>{{end}}`)},
+		"settings.gohtml":        &fstest.MapFile{Data: []byte(`{{define "content"}}<p>s</p>{{end}}`)},
+		"error.gohtml":           &fstest.MapFile{Data: []byte(`{{define "content"}}<p>{{.Error.Message}}</p>{{end}}`)},
 	}
 	r, err := newRenderer(mapFS, assets)
 	if err != nil {

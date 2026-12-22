@@ -1,0 +1,39 @@
+{{define "content"}}
+<div class="heading"><div><h1>Merchants</h1><p>Canonical merchants with aliases and store branches.</p></div></div>
+{{if .Merchants.Notice}}<div class="callout" role="status" style="margin-bottom:12px">{{.Merchants.Notice}}</div>{{end}}
+{{if .Merchants.Error}}<div class="callout danger" role="alert" style="margin-bottom:12px">{{.Merchants.Error}}</div>{{end}}
+
+<form method="post" action="/merchants" class="card pad stack" style="margin-bottom:14px">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <h3>Add canonical merchant</h3>
+  <div class="fields">
+    <label class="field">Canonical name<input name="canonical_name" required placeholder="Woolworths"></label>
+    <label class="field">Aliases (comma-separated)<input name="aliases" placeholder="Woolies, Woolworths Supermarket"></label>
+  </div>
+  <div><button type="submit" class="primary">Create merchant</button></div>
+</form>
+
+<form method="get" action="/merchants" data-fragment class="filters">
+  <input type="search" name="q" value="{{.Merchants.Query}}" placeholder="Filter merchants...">
+  <button type="submit">Search</button>
+</form>
+
+<div class="card">
+  {{if .Merchants.Merchants}}
+  <div class="table">
+    <table>
+      <thead><tr><th>Merchant</th><th>Aliases</th><th class="num">Branches</th></tr></thead>
+      <tbody>
+        {{range .Merchants.Merchants}}
+        <tr>
+          <td><a href="{{.URL}}" data-fragment><strong>{{.CanonicalName}}</strong></a></td>
+          <td>{{if .Aliases}}{{.Aliases}}{{else}}<span class="muted">none</span>{{end}}</td>
+          <td class="num">{{.LocationCount}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<div class="empty">No merchants defined yet.</div>{{end}}
+</div>
+{{end}}
