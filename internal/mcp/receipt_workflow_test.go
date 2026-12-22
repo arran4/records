@@ -84,7 +84,7 @@ func TestReceiptCaptureWorkflows(t *testing.T) {
 
 	// The baseline instructions and tool schema explain the workflow without an installed skill.
 	init := s.InitializeResult()
-	for _, want := range []string{"Workflow A", "records_capture_case", "itemisation", "idempotency_key", "do NOT claim the original was stored"} {
+	for _, want := range []string{"Workflow A", "records_capture_case", "itemisation", "idempotency_key", "do NOT claim the original was stored", "records_capture_record", "records_prepare_evidence_upload", "records://skill/SKILL.md"} {
 		if !strings.Contains(init.Instructions, want) {
 			t.Errorf("server instructions missing %q", want)
 		}
