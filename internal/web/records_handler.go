@@ -1,0 +1,1088 @@
+package web
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/arran4/records"
+	"github.com/arran4/records/internal/domain"
+	"github.com/arran4/records/internal/id"
+	"github.com/arran4/records/internal/money"
+	"github.com/arran4/records/internal/storage"
+)
+
+func parseFormAny(r *http.Request) error {
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		return r.ParseMultipartForm(4 << 20)
+	}
+	return r.ParseForm()
+}
+
+func parseScopeValue(raw string) (domain.Scope, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "uncategorized:" || s == "uncategorized" {
+		return domain.Scope{Kind: domain.ScopeUncategorized}, nil
+	}
+	if strings.HasPrefix(s, "group:") {
+		gid := strings.TrimSpace(strings.TrimPrefix(s, "group:"))
+		if gid == "" {
+			return domain.Scope{}, domain.ValidationError("missing_group_id", "group_id is required when filing in a group", nil)
+		}
+		return domain.Scope{Kind: domain.ScopeGroup, GroupID: gid}, nil
+	}
+	return domain.Scope{}, domain.ValidationError("invalid_scope", fmt.Sprintf("invalid scope %q", raw), nil)
+}
+
+func parsePartyKey(key string) domain.PartyRef {
+	kind, pid, ok := strings.Cut(strings.TrimSpace(key), ":")
+	if !ok {
+		return domain.PartyRef{Kind: domain.PartyKind(strings.TrimSpace(key))}
+	}
+	return domain.PartyRef{Kind: domain.PartyKind(kind), ID: strings.TrimSpace(pid)}
+}
+
+func formatPartyKey(ref domain.PartyRef) string {
+	return string(ref.Kind) + ":" + ref.ID
+}
+
+func (h *appHandler) handleRecordNewGet(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	data := h.basePageData(r, actor, sess, "Capture record", "inbox", 0)
+	selectedScope := "uncategorized:"
+	if gid := strings.TrimSpace(r.URL.Query().Get("group")); gid != "" {
+		selectedScope = "group:" + gid
+	}
+	data.RecordNew = &RecordNewView{
+		Groups:         data.Groups,
+		SelectedScope:  selectedScope,
+		ProcessingMode: string(domain.ModeNormal),
+	}
+	h.render(w, r, http.StatusOK, "record_new", data)
+}
+
+func (h *appHandler) handleRecordNewPost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	maxMem := h.cfg.MaxUploadBytes
+	if maxMem <= 0 {
+		maxMem = 50 << 20
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxMem+(4<<20))
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		h.renderNewRecordError(w, r, actor, sess, "uncategorized:", string(domain.ModeNormal), "", false, "Invalid upload form: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+
+	scopeVal := strings.TrimSpace(r.FormValue("scope"))
+	scope, err := parseScopeValue(scopeVal)
+	if err != nil {
+		h.renderNewRecordError(w, r, actor, sess, scopeVal, r.FormValue("processing_mode"), r.FormValue("capture_note"), r.FormValue("separate_cases") == "true", err.Error(), http.StatusBadRequest)
+		return
+	}
+	mode := strings.TrimSpace(r.FormValue("processing_mode"))
+	if mode == "" {
+		mode = string(domain.ModeNormal)
+	}
+	note := strings.TrimSpace(r.FormValue("capture_note"))
+	separate := r.FormValue("separate_cases") == "true"
+
+	var files []records.CaptureFileInput
+	var openClosers []io.Closer
+	defer func() {
+		for _, cl := range openClosers {
+			_ = cl.Close()
+		}
+	}()
+	if r.MultipartForm != nil {
+		for _, fh := range r.MultipartForm.File["files"] {
+			f, err := fh.Open()
+			if err != nil {
+				h.renderNewRecordError(w, r, actor, sess, scopeVal, mode, note, separate, "Failed to read uploaded file: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+			openClosers = append(openClosers, f)
+			files = append(files, records.CaptureFileInput{
+				Filename:     fh.Filename,
+				DeclaredMime: fh.Header.Get("Content-Type"),
+				Reader:       f,
+				Role:         storage.RoleOriginal,
+				Source:       "web",
+			})
+		}
+	}
+
+	if len(files) == 0 && note == "" {
+		h.renderNewRecordError(w, r, actor, sess, scopeVal, mode, note, separate, "Attach at least one file or enter a capture note.", http.StatusBadRequest)
+		return
+	}
+
+	created, err := h.svc.CaptureCases(r.Context(), actor, records.CaptureCaseInput{
+		Scope:          scope,
+		ProcessingMode: domain.ProcessingMode(mode),
+		CaptureNote:    note,
+		SeparateCases:  separate,
+		Files:          files,
+	})
+	if err != nil {
+		status := httpStatusForError(err)
+		h.renderNewRecordError(w, r, actor, sess, scopeVal, mode, note, separate, err.Error(), status)
+		return
+	}
+	if len(created) == 1 {
+		http.Redirect(w, r, "/records/"+url.PathEscape(created[0].ID)+"?notice="+url.QueryEscape("Captured successfully"), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/inbox", http.StatusSeeOther)
+}
+
+func (h *appHandler) renderNewRecordError(w http.ResponseWriter, r *http.Request, actor *domain.Actor, sess *domain.Session, scopeVal, mode, note string, separate bool, errMsg string, status int) {
+	data := h.basePageData(r, actor, sess, "Capture record", "inbox", 0)
+	data.RecordNew = &RecordNewView{
+		Groups:         data.Groups,
+		SelectedScope:  scopeVal,
+		ProcessingMode: mode,
+		CaptureNote:    note,
+		SeparateCases:  separate,
+		Error:          errMsg,
+	}
+	h.render(w, r, status, "record_new", data)
+}
+
+func httpStatusForError(err error) int {
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, domain.ErrForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, domain.ErrConflict):
+		return http.StatusConflict
+	case errors.Is(err, domain.ErrUnauthorized):
+		return http.StatusUnauthorized
+	case errors.Is(err, domain.ErrValidation):
+		return http.StatusBadRequest
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+func (h *appHandler) handleRecordDetail(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	rid := r.PathValue("id")
+	c, err := h.svc.GetCase(r.Context(), actor, rid)
+	if err != nil {
+		status := httpStatusForError(err)
+		heading := "Record unavailable"
+		if status == http.StatusNotFound {
+			heading = "Record not found"
+		} else if status == http.StatusForbidden {
+			heading = "Access denied"
+		}
+		h.renderError(w, r, actor, sess, status, heading, err.Error())
+		return
+	}
+	fileIdx, _ := strconv.Atoi(r.URL.Query().Get("file"))
+	attachMode := r.URL.Query().Get("attach") == "1" || strings.HasSuffix(r.URL.Path, "/evidence")
+	notice := strings.TrimSpace(r.URL.Query().Get("notice"))
+	errMsg := strings.TrimSpace(r.URL.Query().Get("error"))
+	h.renderRecordDetail(w, r, actor, sess, c, c.Facts, fileIdx, attachMode, notice, errMsg, "", http.StatusOK)
+}
+
+func (h *appHandler) renderRecordDetail(
+	w http.ResponseWriter, r *http.Request,
+	actor *domain.Actor, sess *domain.Session,
+	c *domain.Case, facts domain.RecordFacts,
+	fileIdx int, attachMode bool,
+	notice, errMsg, conflictNotice string,
+	status int,
+) {
+	ctxPayload, _ := h.svc.GetContext(r.Context(), actor, "", c.ID)
+	hist, _ := h.svc.GetCaseHistory(r.Context(), actor, c.ID)
+	revs, _ := h.svc.ListCaseRevisions(r.Context(), actor, c.ID)
+
+	cur := strings.ToUpper(strings.TrimSpace(facts.Currency))
+	if cur == "" {
+		cur = "AUD"
+	}
+	valReport := records.ValidateAndNormalizeFacts(&facts, c.Scope)
+
+	// Build party options and group shorthand options across all accessible groups and contacts.
+	var partyOpts []PartyOptionView
+	seenParty := map[string]bool{}
+	addParty := func(kind domain.PartyKind, pid, label string) {
+		k := string(kind) + ":" + pid
+		if seenParty[k] {
+			return
+		}
+		seenParty[k] = true
+		partyOpts = append(partyOpts, PartyOptionView{Key: k, Kind: string(kind), ID: pid, Label: label})
+	}
+	addParty(domain.PartyMember, actor.AccountID, actor.DisplayName+" (You)")
+	partyLabels := map[string]string{
+		string(domain.PartyMember) + ":" + actor.AccountID: actor.DisplayName + " (You)",
+	}
+	var splitGroups []SplitGroupOption
+	var vendors []string
+	var groupNavs []GroupNavRow
+	if ctxPayload != nil {
+		groupNavs = buildGroupNavRows(ctxPayload.Groups)
+		for _, g := range ctxPayload.Groups {
+			splitGroups = append(splitGroups, SplitGroupOption{
+				ID:          g.ID,
+				DisplayName: g.DisplayName,
+				MemberCount: len(g.Members),
+			})
+			for _, m := range g.Members {
+				lbl := m.DisplayName
+				if m.AccountID == actor.AccountID {
+					lbl = m.DisplayName + " (You)"
+				}
+				addParty(m.PartyKind, m.PartyID, lbl)
+				partyLabels[string(m.PartyKind)+":"+m.PartyID] = lbl
+			}
+			addParty(domain.PartyGroup, g.ID, g.DisplayName+" (Group)")
+			partyLabels[string(domain.PartyGroup)+":"+g.ID] = g.DisplayName + " (Group)"
+		}
+		for _, ct := range ctxPayload.Contacts {
+			addParty(domain.PartyContact, ct.ID, ct.DisplayName+" (Contact)")
+			partyLabels[string(domain.PartyContact)+":"+ct.ID] = ct.DisplayName + " (Contact)"
+		}
+		for _, v := range ctxPayload.Vendors {
+			vendors = append(vendors, v.CanonicalName)
+		}
+	}
+	var unresolvedProposed []string
+	for _, pc := range facts.ProposedContacts {
+		if pc.ResolvedContactID == "" && pc.TempID != "" && pc.DisplayName != "" {
+			lbl := pc.DisplayName + " (Proposed contact)"
+			addParty(domain.PartyContact, pc.TempID, lbl)
+			partyLabels[string(domain.PartyContact)+":"+pc.TempID] = lbl
+			unresolvedProposed = append(unresolvedProposed, pc.DisplayName)
+		}
+	}
+	addParty(domain.PartyUnknown, "", "Unknown")
+
+	// Attachments and inline preview.
+	atts := make([]AttachmentView, 0, len(c.Attachments))
+	if fileIdx < 0 || fileIdx >= len(c.Attachments) {
+		fileIdx = 0
+	}
+	var activeAtt *AttachmentView
+	var textPreview string
+	for i, a := range c.Attachments {
+		isImg := strings.HasPrefix(a.MimeType, "image/")
+		isPDF := a.MimeType == "application/pdf"
+		isTxt := strings.HasPrefix(a.MimeType, "text/") || a.MimeType == "message/rfc822" || a.MimeType == "application/json"
+		av := AttachmentView{
+			Index:      i,
+			ID:         a.ID,
+			Name:       a.Name,
+			Role:       a.Role,
+			MimeType:   a.MimeType,
+			SizeBytes:  a.SizeBytes,
+			SHA256:     a.SHA256,
+			ContentURL: fmt.Sprintf("/api/v1/cases/%s/attachments/%s/content", url.PathEscape(c.ID), url.PathEscape(a.ID)),
+			PreviewURL: fmt.Sprintf("/records/%s?file=%d", url.PathEscape(c.ID), i),
+			Active:     i == fileIdx,
+			IsImage:    isImg,
+			IsPDF:      isPDF,
+			IsText:     isTxt,
+		}
+		atts = append(atts, av)
+		if i == fileIdx {
+			cp := av
+			activeAtt = &cp
+			if isTxt {
+				if _, f, err := h.svc.OpenAttachment(r.Context(), actor, c.ID, a.ID); err == nil {
+					b, _ := io.ReadAll(io.LimitReader(f, 64<<10))
+					_ = f.Close()
+					textPreview = string(b)
+				}
+			}
+		}
+	}
+
+	// Lines, funding, whole-expense allocations.
+	lineViews := make([]LineItemView, 0, len(facts.Lines))
+	for i, ln := range facts.Lines {
+		totIn := ""
+		if ln.LineTotalMinor != nil {
+			totIn = money.FormatMinor(*ln.LineTotalMinor, cur)
+		}
+		lineViews = append(lineViews, LineItemView{
+			Index:      i,
+			ID:         ln.ID,
+			Kind:       ln.Kind,
+			Desc:       ln.Description,
+			Qty:        ln.Quantity,
+			TotalInput: totIn,
+		})
+	}
+	fundingViews := make([]FundingRowView, 0, len(facts.Funding))
+	var fundingSum int64
+	for i, fn := range facts.Funding {
+		amtIn := ""
+		if fn.AmountMinor != nil {
+			amtIn = money.FormatMinor(*fn.AmountMinor, cur)
+			fundingSum += *fn.AmountMinor
+		}
+		prov := fn.Provenance
+		if prov == "" {
+			prov = "explicit"
+		}
+		fundingViews = append(fundingViews, FundingRowView{
+			Index:       i,
+			PartyKey:    formatPartyKey(fn.Payer),
+			AmountInput: amtIn,
+			Provenance:  prov,
+		})
+	}
+	allocViews := make([]AllocationRowView, 0, len(facts.Allocations))
+	for _, a := range facts.Allocations {
+		pk := formatPartyKey(a.Participant)
+		lbl := partyLabels[pk]
+		if lbl == "" {
+			lbl = a.Participant.Label
+		}
+		if lbl == "" {
+			lbl = pk
+		}
+		resolvedDisp := "—"
+		if a.ResolvedMinor != nil {
+			resolvedDisp = cur + " " + money.FormatMinor(*a.ResolvedMinor, cur)
+		}
+		allocViews = append(allocViews, AllocationRowView{
+			PartyKey:        pk,
+			Label:           lbl,
+			Method:          a.Method,
+			Value:           a.Value,
+			ResolvedDisplay: resolvedDisp,
+		})
+	}
+
+	totalInput := ""
+	totalDisp := ""
+	if facts.TotalMinor != nil {
+		totalInput = money.FormatMinor(*facts.TotalMinor, cur)
+		totalDisp = cur + " " + totalInput
+	}
+
+	// Suggested scope label.
+	var sugLabel, sugKind, sugGID string
+	if c.SuggestedScope != nil {
+		sugKind = string(c.SuggestedScope.Kind)
+		sugGID = c.SuggestedScope.GroupID
+		sugLabel = "Uncategorized"
+		if c.SuggestedScope.Kind == domain.ScopeGroup {
+			sugLabel = sugGID
+			for _, g := range groupNavs {
+				if g.ID == sugGID {
+					sugLabel = g.DisplayName
+					break
+				}
+			}
+		}
+	}
+
+	// Validation summary.
+	var discViews, warnViews []DiscrepancyView
+	for _, d := range valReport.Discrepancies {
+		discViews = append(discViews, DiscrepancyView{Code: d.Code, Message: d.Message, Expected: d.Expected, Observed: d.Observed})
+	}
+	for _, wv := range valReport.Warnings {
+		warnViews = append(warnViews, DiscrepancyView{Code: wv.Code, Message: wv.Message})
+	}
+	valView := ValidationView{
+		Clean:               len(valReport.BlockingErrors) == 0 && len(discViews) == 0 && len(warnViews) == 0 && !c.FinancialUnresolved,
+		FinancialUnresolved: c.FinancialUnresolved,
+		BlockingErrors:      valReport.BlockingErrors,
+		Discrepancies:       discViews,
+		Warnings:            warnViews,
+	}
+
+	events := make([]EventView, 0, len(hist))
+	for _, ev := range hist {
+		ts := ev.CreatedAt
+		if len(ts) >= 19 {
+			ts = strings.Replace(ts[:19], "T", " ", 1)
+		}
+		events = append(events, EventView{
+			Type:      strings.ReplaceAll(ev.Type, "_", " "),
+			ActorName: ev.ActorName,
+			ActorKind: string(ev.ActorKind),
+			CreatedAt: ts,
+			Comment:   ev.Comment,
+			IsComment: ev.Type == "comment",
+		})
+	}
+	revViews := make([]RevisionView, 0, len(revs))
+	for _, rv := range revs {
+		revViews = append(revViews, RevisionView{
+			ID:             rv.ID,
+			RevisionNumber: rv.RevisionNumber,
+			Kind:           rv.Kind,
+			ActorKind:      rv.ActorKind,
+			Model:          rv.Model,
+		})
+	}
+
+	title := strings.TrimSpace(facts.VendorName)
+	if title == "" {
+		title = strings.TrimSpace(c.CaptureNote)
+	}
+	if title == "" {
+		title = "Record review"
+	}
+	revShort := c.RevisionID
+	if len(revShort) > 8 {
+		revShort = revShort[:8]
+	}
+	scopeVal := "uncategorized:"
+	if c.Scope.Kind == domain.ScopeGroup {
+		scopeVal = "group:" + c.Scope.GroupID
+	}
+
+	actions := deriveReviewActionsView(c, len(valReport.Discrepancies) > 0)
+	data := PageData{
+		Title:     title,
+		ActiveNav: "inbox",
+		Version:   h.svc.AppVersion(),
+		CSRFToken: sess.CSRFToken,
+		Actor: &ActorView{
+			AccountID:   actor.AccountID,
+			DisplayName: actor.DisplayName,
+			Email:       actor.Email,
+			IsAdmin:     actor.IsAdmin,
+		},
+		Groups: groupNavs,
+		RecordDetail: &RecordDetailView{
+			ID:                         c.ID,
+			RevisionID:                 c.RevisionID,
+			RevisionShort:              revShort,
+			Title:                      title,
+			ScopeKind:                  string(c.Scope.Kind),
+			ScopeGroupID:               c.Scope.GroupID,
+			ScopeValue:                 scopeVal,
+			ScopeDisplayName:           c.ScopeDisplayName,
+			ProcessingMode:             string(c.ProcessingMode),
+			ApprovalState:              string(c.ApprovalState),
+			ApprovalLabel:              strings.ReplaceAll(string(c.ApprovalState), "_", " "),
+			QueueTags:                  c.QueueMemberships,
+			CaptureNote:                c.CaptureNote,
+			AttachMode:                 attachMode,
+			Notice:                     notice,
+			Error:                      errMsg,
+			ConflictNotice:             conflictNotice,
+			SuggestedScopeLabel:        sugLabel,
+			SuggestedScopeKind:         sugKind,
+			SuggestedScopeGroupID:      sugGID,
+			Questions:                  c.Questions,
+			UnresolvedProposedContacts: unresolvedProposed,
+			Attachments:                atts,
+			ActiveAttachment:           activeAtt,
+			TextPreview:                textPreview,
+			Groups:                     groupNavs,
+			Vendors:                    vendors,
+			PartyOptions:               partyOpts,
+			SplitGroups:                splitGroups,
+			DocumentKind:               string(facts.DocumentKind),
+			VendorName:                 facts.VendorName,
+			VendorLocationName:         facts.VendorLocationName,
+			RecordDate:                 facts.RecordDate,
+			PaymentDate:                facts.PaymentDate,
+			Reference:                  facts.Reference,
+			Currency:                   cur,
+			TotalInput:                 totalInput,
+			PaymentStatus:              string(facts.PaymentStatus),
+			PaymentMethod:              facts.PaymentMethod,
+			LabelsInput:                strings.Join(facts.Labels, ", "),
+			Itemisation:                facts.Itemisation,
+			SplitEnabled:               facts.SplitEnabled,
+			Lines:                      lineViews,
+			Funding:                    fundingViews,
+			FundingTotalDisplay:        cur + " " + money.FormatMinor(fundingSum, cur),
+			TotalDisplay:               totalDisp,
+			WholeAllocations:           allocViews,
+			Validation:                 valView,
+			Events:                     events,
+			Revisions:                  revViews,
+			Actions:                    actions,
+		},
+	}
+	h.render(w, r, status, "record_detail", data)
+}
+
+func deriveReviewActionsView(c *domain.Case, hasDiscrepancies bool) ReviewActionsView {
+	isApproved := c.ApprovalState == domain.StateApproved || c.ApprovalState == domain.StateApprovedWithDiscrepancy
+	isArchived := c.ApprovalState == domain.StateArchived
+	canReject := c.HasPendingProposal && c.ApprovedRevisionID != ""
+	taskActive := c.PendingAITask != nil || c.AIStatus == "queued" || c.AIStatus == "in_progress"
+
+	if isArchived {
+		return ReviewActionsView{
+			StatusBanner: "Archived record (original evidence and revisions preserved).",
+			IsArchived:   true,
+		}
+	}
+	if c.ProcessingMode == domain.ModeHumanOnly {
+		return ReviewActionsView{
+			StatusBanner: "Human-only mode: concealed from AI agents.",
+			IsApproved:   isApproved,
+			CanApprove:   true,
+			CanOverride:  hasDiscrepancies,
+		}
+	}
+	if isApproved {
+		return ReviewActionsView{
+			StatusBanner:      map[bool]string{true: "AI enhancement is queued or in progress.", false: ""}[taskActive],
+			IsApproved:        true,
+			CanApprove:        true,
+			CanQueueAI:        !taskActive,
+			QueueAILabel:      "Request AI enhancement",
+			CanOverride:       hasDiscrepancies,
+			CanRejectProposal: canReject,
+		}
+	}
+	if !c.HasAIProposal {
+		if c.ProcessingMode == domain.ModeHumanFirst && !c.AIReleased {
+			return ReviewActionsView{
+				StatusBanner:     "Held in Human-first mode until released to AI.",
+				CanReleaseAI:     true,
+				CanQueueAI:       true,
+				QueueAILabel:     "Release to AI",
+				CanApproveSkipAI: true,
+				CanOverride:      hasDiscrepancies,
+			}
+		}
+		if taskActive {
+			return ReviewActionsView{
+				StatusBanner:     "Awaiting initial AI processing.",
+				CanApproveSkipAI: true,
+				CanOverride:      hasDiscrepancies,
+			}
+		}
+		return ReviewActionsView{
+			StatusBanner:     "Initial AI processing has not been queued yet.",
+			CanQueueAI:       true,
+			QueueAILabel:     "Add to AI queue",
+			CanApproveSkipAI: true,
+			CanOverride:      hasDiscrepancies,
+		}
+	}
+	return ReviewActionsView{
+		StatusBanner:      map[bool]string{true: "AI redo is queued or in progress.", false: ""}[taskActive],
+		CanApprove:        true,
+		CanQueueAI:        !taskActive,
+		QueueAILabel:      "Request AI redo",
+		CanOverride:       hasDiscrepancies,
+		CanRejectProposal: canReject,
+	}
+}
+
+func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.RecordFacts, error) {
+	facts := base
+	cur := strings.ToUpper(strings.TrimSpace(r.FormValue("currency")))
+	if cur == "" {
+		cur = "AUD"
+	}
+	facts.Currency = cur
+	if dk := strings.TrimSpace(r.FormValue("document_kind")); dk != "" {
+		facts.DocumentKind = domain.DocumentKind(dk)
+	}
+	facts.Itemisation = strings.TrimSpace(r.FormValue("itemisation"))
+	facts.VendorName = strings.TrimSpace(r.FormValue("vendor_name"))
+	facts.VendorLocationName = strings.TrimSpace(r.FormValue("vendor_location_name"))
+	facts.RecordDate = strings.TrimSpace(r.FormValue("record_date"))
+	facts.PaymentDate = strings.TrimSpace(r.FormValue("payment_date"))
+	facts.Reference = strings.TrimSpace(r.FormValue("reference"))
+	if ps := strings.TrimSpace(r.FormValue("payment_status")); ps != "" {
+		facts.PaymentStatus = domain.PaymentStatus(ps)
+	}
+	facts.PaymentMethod = strings.TrimSpace(r.FormValue("payment_method"))
+
+	rawLabels := strings.Split(r.FormValue("labels"), ",")
+	var labels []string
+	for _, lb := range rawLabels {
+		if t := strings.TrimSpace(lb); t != "" {
+			labels = append(labels, t)
+		}
+	}
+	facts.Labels = labels
+
+	if totStr := strings.TrimSpace(r.FormValue("total")); totStr == "" {
+		facts.TotalMinor = nil
+	} else {
+		m, err := money.ParseMajorToMinor(totStr, cur)
+		if err != nil {
+			return facts, fmt.Errorf("total: %w", err)
+		}
+		facts.TotalMinor = &m
+	}
+
+	// Lines
+	lineIDs := r.Form["line_id"]
+	lineKinds := r.Form["line_kind"]
+	lineDescs := r.Form["line_desc"]
+	lineQtys := r.Form["line_qty"]
+	lineTotals := r.Form["line_total"]
+	if len(lineDescs) > 0 || len(lineIDs) > 0 {
+		n := len(lineDescs)
+		if len(lineIDs) > n {
+			n = len(lineIDs)
+		}
+		lines := make([]domain.LineItem, 0, n)
+		for i := 0; i < n; i++ {
+			ln := domain.LineItem{}
+			if i < len(lineIDs) && strings.TrimSpace(lineIDs[i]) != "" {
+				ln.ID = strings.TrimSpace(lineIDs[i])
+			} else {
+				ln.ID = id.New()
+			}
+			if i < len(lineKinds) {
+				ln.Kind = strings.TrimSpace(lineKinds[i])
+			}
+			if i < len(lineDescs) {
+				ln.Description = strings.TrimSpace(lineDescs[i])
+			}
+			if i < len(lineQtys) {
+				ln.Quantity = strings.TrimSpace(lineQtys[i])
+			}
+			if i < len(lineTotals) && strings.TrimSpace(lineTotals[i]) != "" {
+				m, err := money.ParseMajorToMinor(lineTotals[i], cur)
+				if err != nil {
+					return facts, fmt.Errorf("line %d total: %w", i+1, err)
+				}
+				ln.LineTotalMinor = &m
+			}
+			lines = append(lines, ln)
+		}
+		facts.Lines = lines
+	} else {
+		facts.Lines = nil
+	}
+
+	// Funding
+	pParties := r.Form["payer_party"]
+	pAmts := r.Form["payer_amount"]
+	pProvs := r.Form["payer_prov"]
+	if len(pParties) > 0 {
+		funding := make([]domain.Contribution, 0, len(pParties))
+		for i := 0; i < len(pParties); i++ {
+			c := domain.Contribution{Payer: parsePartyKey(pParties[i]), Provenance: "explicit"}
+			if i < len(pProvs) && strings.TrimSpace(pProvs[i]) != "" {
+				c.Provenance = strings.TrimSpace(pProvs[i])
+			}
+			if i < len(pAmts) && strings.TrimSpace(pAmts[i]) != "" {
+				m, err := money.ParseMajorToMinor(pAmts[i], cur)
+				if err != nil {
+					return facts, fmt.Errorf("payer %d amount: %w", i+1, err)
+				}
+				c.AmountMinor = &m
+			}
+			funding = append(funding, c)
+		}
+		facts.Funding = funding
+	} else {
+		facts.Funding = nil
+	}
+
+	// Whole-expense allocations
+	facts.SplitEnabled = r.FormValue("split_enabled") == "true"
+	aParties := r.Form["alloc_party"]
+	aMethods := r.Form["alloc_method"]
+	aVals := r.Form["alloc_value"]
+	if len(aParties) > 0 {
+		allocs := make([]domain.Allocation, 0, len(aParties))
+		for i := 0; i < len(aParties); i++ {
+			a := domain.Allocation{
+				Participant: parsePartyKey(aParties[i]),
+				Method:      "shares",
+				Value:       "1",
+			}
+			if i < len(aMethods) && strings.TrimSpace(aMethods[i]) != "" {
+				a.Method = strings.TrimSpace(aMethods[i])
+			}
+			if i < len(aVals) && strings.TrimSpace(aVals[i]) != "" {
+				a.Value = strings.TrimSpace(aVals[i])
+			}
+			allocs = append(allocs, a)
+		}
+		facts.Allocations = allocs
+	} else {
+		facts.Allocations = nil
+	}
+
+	return facts, nil
+}
+
+func appendUniqueParticipant(facts *domain.RecordFacts, ref domain.PartyRef) {
+	if ref.Kind == "" || ref.ID == "" {
+		return
+	}
+	facts.SplitEnabled = true
+	pk := formatPartyKey(ref)
+	for _, a := range facts.Allocations {
+		if formatPartyKey(a.Participant) == pk {
+			return
+		}
+	}
+	facts.Allocations = append(facts.Allocations, domain.Allocation{
+		Participant: ref,
+		Method:      "shares",
+		Value:       "1",
+	})
+}
+
+func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+	if err := parseFormAny(r); err != nil {
+		http.Error(w, "invalid form submission", http.StatusBadRequest)
+		return
+	}
+	if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	rid := r.PathValue("id")
+	c, err := h.svc.GetCase(r.Context(), actor, rid)
+	if err != nil {
+		h.renderError(w, r, actor, sess, httpStatusForError(err), "Record unavailable", err.Error())
+		return
+	}
+	baseRev := strings.TrimSpace(r.FormValue("base_revision_id"))
+	if baseRev == "" {
+		baseRev = c.RevisionID
+	}
+
+	facts, err := parseFactsFromForm(r, c.Facts)
+	if err != nil {
+		h.renderRecordDetail(w, r, actor, sess, c, c.Facts, 0, false, "", err.Error(), "", http.StatusBadRequest)
+		return
+	}
+
+	action := strings.TrimSpace(r.FormValue("submit_action"))
+	switch {
+	case action == "add_line":
+		facts.Lines = append(facts.Lines, domain.LineItem{ID: id.New(), Quantity: "1"})
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		return
+	case strings.HasPrefix(action, "remove_line:"):
+		if idx, convErr := strconv.Atoi(strings.TrimPrefix(action, "remove_line:")); convErr == nil && idx >= 0 && idx < len(facts.Lines) {
+			facts.Lines = append(facts.Lines[:idx], facts.Lines[idx+1:]...)
+		}
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		return
+	case action == "default_paid":
+		amt := int64(0)
+		if facts.TotalMinor != nil {
+			amt = *facts.TotalMinor
+		}
+		facts.Funding = []domain.Contribution{{
+			Payer:       domain.PartyRef{Kind: domain.PartyMember, ID: actor.AccountID},
+			AmountMinor: &amt,
+			Provenance:  "explicit",
+		}}
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		return
+	case action == "add_payer":
+		zero := int64(0)
+		facts.Funding = append(facts.Funding, domain.Contribution{
+			Payer:       domain.PartyRef{Kind: domain.PartyMember, ID: actor.AccountID},
+			AmountMinor: &zero,
+			Provenance:  "explicit",
+		})
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		return
+	case strings.HasPrefix(action, "remove_payer:"):
+		if idx, convErr := strconv.Atoi(strings.TrimPrefix(action, "remove_payer:")); convErr == nil && idx >= 0 && idx < len(facts.Funding) {
+			facts.Funding = append(facts.Funding[:idx], facts.Funding[idx+1:]...)
+		}
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		return
+	case action == "add_split_party":
+		ref := parsePartyKey(r.FormValue("add_split_party"))
+		if ref.Kind == "" || ref.ID == "" {
+			h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "Choose a person or contact to add.", "", http.StatusBadRequest)
+			return
+		}
+		appendUniqueParticipant(&facts, ref)
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		return
+	case action == "add_split_group":
+		gid := strings.TrimSpace(r.FormValue("add_split_group"))
+		if gid == "" {
+			h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "Choose a group to expand its members.", "", http.StatusBadRequest)
+			return
+		}
+		grp, gErr := h.svc.GetGroup(r.Context(), actor, gid)
+		if gErr != nil {
+			h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "Selected group could not be loaded: "+gErr.Error(), "", httpStatusForError(gErr))
+			return
+		}
+		for _, m := range grp.Members {
+			appendUniqueParticipant(&facts, domain.PartyRef{Kind: m.PartyKind, ID: m.PartyID})
+		}
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "Added group members as participants without changing filing scope.", "", "", http.StatusOK)
+		return
+	case strings.HasPrefix(action, "remove_split_party:"):
+		pk := strings.TrimPrefix(action, "remove_split_party:")
+		filtered := facts.Allocations[:0]
+		for _, a := range facts.Allocations {
+			if formatPartyKey(a.Participant) != pk {
+				filtered = append(filtered, a)
+			}
+		}
+		facts.Allocations = filtered
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		return
+	case action == "equal_shares":
+		for i := range facts.Allocations {
+			facts.Allocations[i].Method = "shares"
+			facts.Allocations[i].Value = "1"
+		}
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		return
+	case action == "clear_split":
+		facts.SplitEnabled = false
+		facts.Allocations = nil
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		return
+	}
+
+	// Persistence actions.
+	handleErr := func(opErr error) {
+		if errors.Is(opErr, domain.ErrConflict) {
+			h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "Revision conflict: this record was modified elsewhere. Reload latest before saving.", http.StatusConflict)
+			return
+		}
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", opErr.Error(), "", httpStatusForError(opErr))
+	}
+
+	switch action {
+	case "", "save":
+		if _, err := h.svc.SaveDraft(r.Context(), actor, rid, records.RevisionActionInput{
+			BaseRevisionID: baseRev,
+			Facts:          &facts,
+		}); err != nil {
+			handleErr(err)
+			return
+		}
+		h.redirectAfterMutation(w, r, actor, sess, rid, "Draft saved")
+	case "needs_info":
+		if _, err := h.svc.NeedsInformation(r.Context(), actor, rid, records.RevisionActionInput{
+			BaseRevisionID: baseRev,
+			Comment:        "Needs additional information",
+			Facts:          &facts,
+		}); err != nil {
+			handleErr(err)
+			return
+		}
+		h.redirectAfterMutation(w, r, actor, sess, rid, "Marked needs information")
+	case "queue_ai":
+		if _, err := h.svc.QueueAI(r.Context(), actor, rid, records.RevisionActionInput{
+			BaseRevisionID: baseRev,
+			Facts:          &facts,
+		}); err != nil {
+			handleErr(err)
+			return
+		}
+		h.redirectAfterMutation(w, r, actor, sess, rid, "Queued for AI processing")
+	case "approve", "approve_skip_ai", "approve_override":
+		saved, err := h.svc.SaveDraft(r.Context(), actor, rid, records.RevisionActionInput{
+			BaseRevisionID: baseRev,
+			Facts:          &facts,
+		})
+		if err != nil {
+			handleErr(err)
+			return
+		}
+		in := records.ApproveInput{
+			BaseRevisionID: saved.RevisionID,
+		}
+		if action == "approve_skip_ai" {
+			in.SkipAI = true
+		} else if action == "approve_override" {
+			in.OverrideDiscrepancies = true
+			in.Reason = strings.TrimSpace(r.FormValue("override_reason"))
+			if saved.ProcessingMode != domain.ModeHumanOnly && !saved.HasAIProposal && saved.ApprovedRevisionID == "" {
+				in.SkipAI = true
+			}
+		}
+		if _, err := h.svc.ApproveRevision(r.Context(), actor, rid, in); err != nil {
+			c = saved
+			handleErr(err)
+			return
+		}
+		h.redirectAfterMutation(w, r, actor, sess, rid, "Record approved")
+	default:
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", fmt.Sprintf("Unknown action %q", action), "", http.StatusBadRequest)
+	}
+}
+
+func (h *appHandler) redirectAfterMutation(w http.ResponseWriter, r *http.Request, actor *domain.Actor, sess *domain.Session, rid, notice string) {
+	if isFragmentRequest(r) {
+		c, err := h.svc.GetCase(r.Context(), actor, rid)
+		if err == nil {
+			h.renderRecordDetail(w, r, actor, sess, c, c.Facts, 0, false, notice, "", "", http.StatusOK)
+			return
+		}
+	}
+	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape(notice), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleRecordAttachPost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	maxMem := h.cfg.MaxUploadBytes
+	if maxMem <= 0 {
+		maxMem = 50 << 20
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxMem+(4<<20))
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		http.Redirect(w, r, "/records/"+url.PathEscape(r.PathValue("id"))+"?error="+url.QueryEscape("Invalid upload form"), http.StatusSeeOther)
+		return
+	}
+	if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	rid := r.PathValue("id")
+	file, fh, err := r.FormFile("file")
+	if err != nil {
+		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape("Please select a file to attach."), http.StatusSeeOther)
+		return
+	}
+	defer file.Close()
+	if _, err := h.svc.AttachFile(r.Context(), actor, records.AttachFileInput{
+		CaseID:         rid,
+		BaseRevisionID: strings.TrimSpace(r.FormValue("base_revision_id")),
+		Role:           storage.RoleOriginal,
+		Filename:       fh.Filename,
+		DeclaredMime:   fh.Header.Get("Content-Type"),
+		Source:         "web",
+		Reader:         file,
+	}); err != nil {
+		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape("Original file attached"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleRecordScopePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	rid := r.PathValue("id")
+	scope, err := parseScopeValue(r.FormValue("scope"))
+	if err != nil {
+		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	if _, err := h.svc.MoveCaseScope(r.Context(), actor, rid, records.MoveCaseScopeInput{
+		BaseRevisionID: strings.TrimSpace(r.FormValue("base_revision_id")),
+		Scope:          scope,
+	}); err != nil {
+		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape("Moved record scope"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleRecordModePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	rid := r.PathValue("id")
+	mode := domain.ProcessingMode(strings.TrimSpace(r.FormValue("processing_mode")))
+	if _, err := h.svc.SetProcessingMode(r.Context(), actor, rid, mode); err != nil {
+		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape("Processing mode updated"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleRecordCommentPost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	_ = r.ParseForm()
+	if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	rid := r.PathValue("id")
+	if _, err := h.svc.AddComment(r.Context(), actor, rid, r.FormValue("comment")); err != nil {
+		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape("Comment added"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleRecordArchivePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
+		return
+	}
+	rid := r.PathValue("id")
+	action := strings.TrimSpace(r.FormValue("action"))
+	if action == "" {
+		action = "archive"
+	}
+	if _, err := h.svc.ArchiveOrReject(r.Context(), actor, rid, records.ArchiveOrRejectInput{
+		BaseRevisionID: strings.TrimSpace(r.FormValue("base_revision_id")),
+		Action:         action,
+	}); err != nil {
+		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	msg := "Record archived"
+	if action == "reject_proposal" {
+		msg = "Pending proposal rejected"
+	}
+	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape(msg), http.StatusSeeOther)
+}

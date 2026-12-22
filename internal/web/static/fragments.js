@@ -173,6 +173,9 @@ function initFragmentEnhancement() {
     if (method === 'GET') {
       e.preventDefault();
       const fd = new FormData(form);
+      if (e.submitter && e.submitter.name) {
+        fd.append(e.submitter.name, e.submitter.value);
+      }
       const url = buildFormURL(action, window.location.origin, [...fd.entries()]);
       loadFragment(url, { push: true });
       return;
@@ -180,6 +183,9 @@ function initFragmentEnhancement() {
     if (method === 'POST') {
       e.preventDefault();
       const fd = new FormData(form);
+      if (e.submitter && e.submitter.name) {
+        fd.append(e.submitter.name, e.submitter.value);
+      }
       loadFragment(action, { method: 'POST', body: fd, push: true });
     }
   });

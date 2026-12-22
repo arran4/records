@@ -1,0 +1,48 @@
+{{define "content"}}
+<div class="bread"><a href="/inbox" data-fragment>← Back to Inbox</a> / Capture record</div>
+<div class="heading">
+  <div>
+    <h1>Capture receipt or document</h1>
+    <p>Upload original evidence files verbatim. You can also create a note-only record and attach files later.</p>
+  </div>
+</div>
+
+{{if .RecordNew.Error}}
+<div class="callout danger" role="alert" style="margin-bottom:12px">{{.RecordNew.Error}}</div>
+{{end}}
+
+<form method="post" action="/records/new" enctype="multipart/form-data" class="card pad stack" style="max-width:720px">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <div class="fields">
+    <label class="field full">Files (receipt photos, PDFs, emails, text)
+      <input type="file" name="files" multiple>
+    </label>
+    <label class="field">Filing scope
+      <select name="scope">
+        <option value="uncategorized:"{{if eq .RecordNew.SelectedScope "uncategorized:"}} selected{{end}}>Uncategorized (Private)</option>
+        {{range .RecordNew.Groups}}
+        <option value="group:{{.ID}}"{{if eq $.RecordNew.SelectedScope (printf "group:%s" .ID)}} selected{{end}}>{{.DisplayName}}</option>
+        {{end}}
+      </select>
+    </label>
+    <label class="field">Processing mode
+      <select name="processing_mode">
+        <option value="normal"{{if eq .RecordNew.ProcessingMode "normal"}} selected{{end}}>Normal (allow AI queue)</option>
+        <option value="human_first"{{if eq .RecordNew.ProcessingMode "human_first"}} selected{{end}}>Human-first (hold until released)</option>
+        <option value="human_only"{{if eq .RecordNew.ProcessingMode "human_only"}} selected{{end}}>Human-only (concealed from AI)</option>
+      </select>
+    </label>
+    <label class="field full">Capture note
+      <textarea name="capture_note" rows="3" placeholder="Optional context for human reviewer or AI assistant...">{{.RecordNew.CaptureNote}}</textarea>
+    </label>
+    <label class="check-row full">
+      <input type="checkbox" name="separate_cases" value="true"{{if .RecordNew.SeparateCases}} checked{{end}}>
+      <span>Create one separate record per uploaded file</span>
+    </label>
+  </div>
+  <div class="row wrap">
+    <button type="submit" class="primary">Capture</button>
+    <a href="/inbox" data-fragment class="btn">Cancel</a>
+  </div>
+</form>
+{{end}}
