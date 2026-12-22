@@ -1,0 +1,377 @@
+{{define "content"}}
+{{$d := .RecordDetail}}
+<div class="bread">
+  <a href="/inbox" data-fragment>← Back to Inbox</a> / Record <code>{{$d.ID}}</code> · Rev <code>{{$d.RevisionShort}}</code>
+</div>
+
+<div class="heading">
+  <div>
+    <h1>{{$d.Title}}</h1>
+    <p>{{$d.ScopeDisplayName}} · Mode: <b>{{$d.ProcessingMode}}</b> · {{len $d.Attachments}} attachment(s)</p>
+  </div>
+  <div>
+    <span class="tag {{$d.ApprovalState}}">{{$d.ApprovalLabel}}</span>
+    {{range $d.QueueTags}} <span class="tag {{.}}">{{.}}</span>{{end}}
+  </div>
+</div>
+
+{{if $d.Notice}}
+<div class="callout" role="status" style="margin-bottom:12px">{{$d.Notice}}</div>
+{{end}}
+{{if $d.Error}}
+<div class="callout danger" role="alert" style="margin-bottom:12px">{{$d.Error}}</div>
+{{end}}
+{{if $d.ConflictNotice}}
+<div class="callout danger" role="alert" style="margin-bottom:12px">
+  <b>{{$d.ConflictNotice}}</b>
+  <a href="/records/{{$d.ID}}" data-fragment class="btn" style="margin-left:8px">Reload latest</a>
+</div>
+{{end}}
+{{if $d.SuggestedScopeLabel}}
+<div class="callout row wrap" style="margin-bottom:12px">
+  <span><b>Agent suggested scope:</b> {{$d.SuggestedScopeLabel}}</span>
+  <form method="post" action="/records/{{$d.ID}}/scope" style="margin:0">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="base_revision_id" value="{{$d.RevisionID}}">
+    <input type="hidden" name="scope" value="{{if eq $d.SuggestedScopeKind "group"}}group:{{$d.SuggestedScopeGroupID}}{{else}}uncategorized:{{end}}">
+    <button type="submit">Apply move</button>
+  </form>
+</div>
+{{end}}
+{{if $d.Questions}}
+<div class="callout warn" style="margin-bottom:12px">
+  <b>Agent questions:</b>
+  <ul style="margin:6px 0 0 18px">{{range $d.Questions}}<li>{{.}}</li>{{end}}</ul>
+</div>
+{{end}}
+{{if or $d.AttachMode (eq (len $d.Attachments) 0)}}
+<div class="callout warn" style="margin-bottom:12px">
+  <b>{{if eq (len $d.Attachments) 0}}Original receipt missing.{{else}}Attach original receipt.{{end}}</b>
+  Upload the original photo or PDF below to attach it directly to this existing record without creating a duplicate or losing extracted facts.
+</div>
+{{end}}
+
+<div class="review-grid">
+  <div class="card">
+    <div class="section row"><h2>Evidence ({{len $d.Attachments}})</h2></div>
+    {{if $d.Attachments}}
+    <div class="filelist">
+      {{range $d.Attachments}}
+      <a href="{{.PreviewURL}}" data-fragment class="file{{if .Active}} active{{end}}" style="text-decoration:none;color:inherit">
+        <span class="ext">{{.Role}}</span>
+        <span><b>{{.Name}}</b><small>{{.MimeType}} · {{.SizeBytes}} B</small></span>
+      </a>
+      {{end}}
+    </div>
+    {{if $d.ActiveAttachment}}
+    <div class="preview">
+      {{if $d.ActiveAttachment.IsImage}}
+        <img src="{{$d.ActiveAttachment.ContentURL}}" alt="{{$d.ActiveAttachment.Name}}">
+      {{else if $d.ActiveAttachment.IsPDF}}
+        <iframe src="{{$d.ActiveAttachment.ContentURL}}" title="{{$d.ActiveAttachment.Name}}"></iframe>
+      {{else if $d.ActiveAttachment.IsText}}
+        <pre>{{$d.TextPreview}}</pre>
+      {{else}}
+        <div class="card pad"><strong>No inline preview for {{$d.ActiveAttachment.MimeType}}</strong><p class="muted" style="margin-top:6px">Open or download original safely below.</p></div>
+      {{end}}
+    </div>
+    <div class="pad row wrap">
+      <a href="{{$d.ActiveAttachment.ContentURL}}" target="_blank" rel="noopener">Open in new tab</a>
+      <a href="{{$d.ActiveAttachment.ContentURL}}?download=1">Download original</a>
+    </div>
+    {{end}}
+    {{else}}
+    <div class="preview"><div class="empty">No attachments on this record.</div></div>
+    {{end}}
+    <form method="post" action="/records/{{$d.ID}}/attachments" enctype="multipart/form-data" class="pad stack" style="border-top:1px solid var(--line)">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="base_revision_id" value="{{$d.RevisionID}}">
+      <label class="field">Attach original file
+        <input type="file" name="file" required>
+      </label>
+      <div><button type="submit">+ Attach file</button></div>
+    </form>
+  </div>
+
+  <div class="stack">
+    <div class="card">
+      <div class="section row wrap">
+        <h2>Filing &amp; processing</h2>
+        <div class="row wrap" style="gap:8px">
+          <form method="post" action="/records/{{$d.ID}}/processing-mode" class="row" style="margin:0;gap:4px">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <select name="processing_mode" class="small-input" aria-label="Processing mode">
+              <option value="normal"{{if eq $d.ProcessingMode "normal"}} selected{{end}}>Mode: Normal</option>
+              <option value="human_first"{{if eq $d.ProcessingMode "human_first"}} selected{{end}}>Mode: Human-first</option>
+              <option value="human_only"{{if eq $d.ProcessingMode "human_only"}} selected{{end}}>Mode: Human-only</option>
+            </select>
+            <button type="submit">Update mode</button>
+          </form>
+          <form method="post" action="/records/{{$d.ID}}/scope" class="row" style="margin:0;gap:4px">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <input type="hidden" name="base_revision_id" value="{{$d.RevisionID}}">
+            <select name="scope" class="small-input" aria-label="Filing scope">
+              <option value="uncategorized:"{{if eq $d.ScopeValue "uncategorized:"}} selected{{end}}>Uncategorized (Private)</option>
+              {{range $d.Groups}}
+              <option value="group:{{.ID}}"{{if eq $d.ScopeValue (printf "group:%s" .ID)}} selected{{end}}>{{.DisplayName}}</option>
+              {{end}}
+            </select>
+            <button type="submit">Move</button>
+          </form>
+        </div>
+      </div>
+      {{if $d.CaptureNote}}<div class="pad"><div class="callout"><b>Capture note:</b> {{$d.CaptureNote}}</div></div>{{end}}
+    </div>
+
+    <form method="post" action="/records/{{$d.ID}}/draft" data-fragment class="stack">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="base_revision_id" value="{{$d.RevisionID}}">
+      <input type="hidden" name="split_enabled" value="{{if $d.SplitEnabled}}true{{else}}false{{end}}">
+
+      <div class="card">
+        <div class="section"><h2>Record details</h2></div>
+        <div class="pad fields">
+          <label class="field">Document kind
+            <select name="document_kind">
+              <option value="receipt"{{if eq $d.DocumentKind "receipt"}} selected{{end}}>receipt</option>
+              <option value="invoice"{{if eq $d.DocumentKind "invoice"}} selected{{end}}>invoice</option>
+              <option value="message"{{if eq $d.DocumentKind "message"}} selected{{end}}>message</option>
+              <option value="document"{{if eq $d.DocumentKind "document"}} selected{{end}}>document</option>
+              <option value="other"{{if eq $d.DocumentKind "other"}} selected{{end}}>other</option>
+            </select>
+          </label>
+          <label class="field">Itemisation
+            <select name="itemisation">
+              <option value=""{{if eq $d.Itemisation ""}} selected{{end}}>Not specified</option>
+              <option value="complete"{{if eq $d.Itemisation "complete"}} selected{{end}}>complete</option>
+              <option value="partial"{{if eq $d.Itemisation "partial"}} selected{{end}}>partial</option>
+              <option value="summary_only"{{if eq $d.Itemisation "summary_only"}} selected{{end}}>summary_only</option>
+              <option value="unreadable"{{if eq $d.Itemisation "unreadable"}} selected{{end}}>unreadable</option>
+            </select>
+          </label>
+          <label class="field">Vendor / merchant<input name="vendor_name" list="vendorList" value="{{$d.VendorName}}"></label>
+          <label class="field">Branch / location<input name="vendor_location_name" value="{{$d.VendorLocationName}}"></label>
+          <label class="field">Record date<input name="record_date" type="date" value="{{$d.RecordDate}}"></label>
+          <label class="field">Payment date<input name="payment_date" type="date" value="{{$d.PaymentDate}}"></label>
+          <label class="field">Reference / invoice #<input name="reference" value="{{$d.Reference}}"></label>
+          <label class="field">Currency<input name="currency" value="{{$d.Currency}}" maxlength="3"></label>
+          <label class="field">Total ({{$d.Currency}})<input name="total" value="{{$d.TotalInput}}" placeholder="0.00"></label>
+          <label class="field">Payment status
+            <select name="payment_status">
+              <option value="paid"{{if eq $d.PaymentStatus "paid"}} selected{{end}}>paid</option>
+              <option value="unpaid"{{if eq $d.PaymentStatus "unpaid"}} selected{{end}}>unpaid</option>
+              <option value="partial"{{if eq $d.PaymentStatus "partial"}} selected{{end}}>partial</option>
+              <option value="unknown"{{if eq $d.PaymentStatus "unknown"}} selected{{end}}>unknown</option>
+            </select>
+          </label>
+          <label class="field">Payment method<input name="payment_method" value="{{$d.PaymentMethod}}" placeholder="Card, EFT, Cash..."></label>
+          <label class="field">Labels (comma-separated)<input name="labels" value="{{$d.LabelsInput}}"></label>
+        </div>
+        <datalist id="vendorList">{{range $d.Vendors}}<option value="{{.}}">{{end}}</datalist>
+      </div>
+
+      <div class="card">
+        <div class="section row"><h2>Itemized lines</h2><button type="submit" name="submit_action" value="add_line">+ Line</button></div>
+        <div class="pad stack">
+          {{if $d.Lines}}
+          {{range $d.Lines}}
+          <div class="line-card row wrap">
+            <input type="hidden" name="line_id" value="{{.ID}}">
+            <select class="small-input" name="line_kind" aria-label="Line kind">
+              <option value=""{{if eq .Kind ""}} selected{{end}}>item</option>
+              <option value="discount"{{if eq .Kind "discount"}} selected{{end}}>discount</option>
+              <option value="adjustment"{{if eq .Kind "adjustment"}} selected{{end}}>adjustment</option>
+            </select>
+            <input class="small-input" style="flex:2;min-width:160px" name="line_desc" value="{{.Desc}}" placeholder="Item description">
+            <input class="small-input" style="width:70px" name="line_qty" value="{{.Qty}}" placeholder="Qty">
+            <input class="small-input" style="width:110px" name="line_total" value="{{.TotalInput}}" placeholder="0.00">
+            <button type="submit" name="submit_action" value="remove_line:{{.Index}}" title="Remove line">×</button>
+          </div>
+          {{end}}
+          {{else}}
+          <p class="muted">No itemized lines yet. Click + Line to add purchased items or discounts.</p>
+          {{end}}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section row">
+          <h2>Payments to merchant (funding)</h2>
+          <div class="row wrap" style="gap:6px">
+            {{if and (eq $d.PaymentStatus "paid") (eq (len $d.Funding) 0) $d.TotalInput}}
+            <button type="submit" name="submit_action" value="default_paid">Default paid by You</button>
+            {{end}}
+            <button type="submit" name="submit_action" value="add_payer">+ Payer</button>
+          </div>
+        </div>
+        <div class="pad stack">
+          {{if $d.Funding}}
+          {{range $d.Funding}}
+          {{$fn := .}}
+          <div class="row wrap">
+            <select class="small-input" name="payer_party" aria-label="Payer">
+              {{range $d.PartyOptions}}
+              <option value="{{.Key}}"{{if eq .Key $fn.PartyKey}} selected{{end}}>{{.Label}}</option>
+              {{end}}
+            </select>
+            <input class="small-input" style="width:120px" name="payer_amount" value="{{.AmountInput}}" placeholder="0.00">
+            <select class="small-input" name="payer_prov" aria-label="Provenance">
+              <option value="explicit"{{if eq .Provenance "explicit"}} selected{{end}}>explicit</option>
+              <option value="inferred"{{if eq .Provenance "inferred"}} selected{{end}}>inferred</option>
+              <option value="unknown"{{if eq .Provenance "unknown"}} selected{{end}}>unknown</option>
+            </select>
+            <button type="submit" name="submit_action" value="remove_payer:{{.Index}}" title="Remove payer">×</button>
+          </div>
+          {{end}}
+          {{else}}
+          <p class="muted">No payer rows recorded.</p>
+          {{end}}
+          <small>Funding total: <b>{{$d.FundingTotalDisplay}}</b>{{if $d.TotalDisplay}} / {{$d.TotalDisplay}}{{end}}</small>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section row">
+          <h2>Optional expense allocation</h2>
+          {{if $d.SplitEnabled}}<button type="submit" name="submit_action" value="clear_split">Remove split</button>{{end}}
+        </div>
+        <div class="pad stack">
+          {{if $d.UnresolvedProposedContacts}}
+          <div class="callout warn"><b>Proposed new contact(s):</b> {{range $i, $name := $d.UnresolvedProposedContacts}}{{if $i}}, {{end}}{{$name}}{{end}} — created (or matched without mutating existing contacts) only on human approval.</div>
+          {{end}}
+          <div class="stack" style="gap:8px;padding:8px;border:1px solid var(--line);border-radius:5px;background:var(--bg)">
+            <div class="row wrap" style="gap:6px;align-items:center">
+              <select name="add_split_party" class="small-input" aria-label="Add individual participant">
+                <option value="">Choose person or contact…</option>
+                {{range $d.PartyOptions}}
+                {{if ne .Kind "unknown"}}<option value="{{.Key}}">{{.Label}}</option>{{end}}
+                {{end}}
+              </select>
+              <button type="submit" name="submit_action" value="add_split_party">+ Add person</button>
+            </div>
+            {{if $d.SplitGroups}}
+            <div class="row wrap" style="gap:6px;align-items:center">
+              <select name="add_split_group" class="small-input" aria-label="Add group members as shorthand">
+                <option value="">Choose group shorthand…</option>
+                {{range $d.SplitGroups}}
+                <option value="{{.ID}}">{{.DisplayName}} ({{.MemberCount}} members)</option>
+                {{end}}
+              </select>
+              <button type="submit" name="submit_action" value="add_split_group">+ Add group members</button>
+            </div>
+            <small class="muted">Shorthand only: adds group members as participants without moving or disclosing this record.</small>
+            {{end}}
+          </div>
+          {{if $d.WholeAllocations}}
+          <div class="row wrap">
+            <span class="muted">Whole-expense allocation</span>
+            <button type="submit" name="submit_action" value="equal_shares">Equal shares</button>
+          </div>
+          <div class="table">
+            <table>
+              <thead><tr><th>Participant</th><th>Method</th><th>Value</th><th class="num">Resolved</th><th></th></tr></thead>
+              <tbody>
+                {{range $d.WholeAllocations}}
+                <tr>
+                  <td><strong>{{.Label}}</strong><input type="hidden" name="alloc_party" value="{{.PartyKey}}"></td>
+                  <td>
+                    <select class="small-input" name="alloc_method" aria-label="Allocation method">
+                      <option value="shares"{{if eq .Method "shares"}} selected{{end}}>shares</option>
+                      <option value="percent"{{if eq .Method "percent"}} selected{{end}}>percent</option>
+                      <option value="amount"{{if eq .Method "amount"}} selected{{end}}>amount</option>
+                    </select>
+                  </td>
+                  <td><input class="small-input" style="width:100px" name="alloc_value" value="{{.Value}}"></td>
+                  <td class="num">{{.ResolvedDisplay}}</td>
+                  <td><button type="submit" name="submit_action" value="remove_split_party:{{.PartyKey}}" title="Remove participant">×</button></td>
+                </tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+          {{else}}
+          <p class="muted">Not split. Splitting is independent of filing scope — add people or expand a group shorthand above.</p>
+          {{end}}
+        </div>
+      </div>
+
+      <div class="card actions">
+        <div class="row wrap" style="width:100%;justify-content:space-between;gap:8px">
+          <div class="row wrap">
+            {{if $d.Actions.StatusBanner}}<span class="tag">{{$d.Actions.StatusBanner}}</span>{{end}}
+          </div>
+          <div class="right">
+            <button type="submit" name="submit_action" value="save">Save draft</button>
+            <button type="submit" name="submit_action" value="needs_info">Needs info</button>
+            {{if $d.Actions.CanQueueAI}}<button type="submit" name="submit_action" value="queue_ai">{{$d.Actions.QueueAILabel}}</button>{{end}}
+            {{if $d.Actions.CanApproveSkipAI}}<button type="submit" name="submit_action" value="approve_skip_ai">Approve &amp; skip AI</button>{{end}}
+            {{if $d.Actions.CanApprove}}<button type="submit" name="submit_action" value="approve" class="primary">Approve</button>{{end}}
+          </div>
+        </div>
+        {{if $d.Actions.CanOverride}}
+        <div class="row wrap" style="width:100%;gap:8px;padding-top:8px;border-top:1px solid var(--line)">
+          <input class="small-input" style="flex:1;min-width:200px" name="override_reason" placeholder="Reason required to approve despite discrepancies...">
+          <button type="submit" name="submit_action" value="approve_override" class="warn">Approve regardless</button>
+        </div>
+        {{end}}
+      </div>
+    </form>
+
+    <div class="row wrap" style="justify-content:flex-start">
+      {{if $d.Actions.CanRejectProposal}}
+      <form method="post" action="/records/{{$d.ID}}/archive" style="margin:0">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="base_revision_id" value="{{$d.RevisionID}}">
+        <input type="hidden" name="action" value="reject_proposal">
+        <button type="submit">Reject pending proposal</button>
+      </form>
+      {{end}}
+      {{if not $d.Actions.IsArchived}}
+      <form method="post" action="/records/{{$d.ID}}/archive" style="margin:0">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="base_revision_id" value="{{$d.RevisionID}}">
+        <input type="hidden" name="action" value="archive">
+        <button type="submit">Archive</button>
+      </form>
+      {{end}}
+    </div>
+
+    {{if $d.Validation.Clean}}
+    <div class="callout"><b>Validation clean.</b> Save draft to recompute after edits.</div>
+    {{else}}
+    <div class="card pad stack">
+      <h3>Validation &amp; completeness</h3>
+      {{if $d.Validation.FinancialUnresolved}}<div class="callout danger">This approved split record has unresolved financial discrepancies and is excluded from authoritative group balances until corrected.</div>{{end}}
+      {{if $d.Validation.BlockingErrors}}<div class="callout danger"><b>Blocking errors:</b><ul style="margin:6px 0 0 18px">{{range $d.Validation.BlockingErrors}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
+      {{if $d.Validation.Discrepancies}}<div class="callout warn"><b>Discrepancies:</b><ul style="margin:6px 0 0 18px">{{range $d.Validation.Discrepancies}}<li><b>{{.Code}}:</b> {{.Message}}{{if .Expected}} (expected {{.Expected}}, observed {{.Observed}}){{end}}</li>{{end}}</ul></div>{{end}}
+      {{if $d.Validation.Warnings}}<div class="callout"><b>Advisory completeness warnings (does not block approval):</b><ul style="margin:6px 0 0 18px">{{range $d.Validation.Warnings}}<li><b>{{.Code}}:</b> {{.Message}}</li>{{end}}</ul></div>{{end}}
+    </div>
+    {{end}}
+
+    <div class="card pad stack">
+      <div class="row"><h2>Comments &amp; event timeline</h2><small>{{len $d.Events}} events</small></div>
+      <div class="stack">
+        {{range $d.Events}}
+        <div class="timeline-item{{if .IsComment}} comment{{end}}">
+          <strong>{{.Type}}</strong> · <small>{{.ActorName}} ({{.ActorKind}}) · {{.CreatedAt}}</small>
+          {{if .Comment}}<div style="margin-top:3px">{{.Comment}}</div>{{end}}
+        </div>
+        {{end}}
+      </div>
+      <form method="post" action="/records/{{$d.ID}}/comments" class="stack">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <label class="field">Add comment<textarea name="comment" rows="2" required placeholder="Add note, missing info request, or instructions for AI redo..."></textarea></label>
+        <div><button type="submit">Add comment</button></div>
+      </form>
+      <details>
+        <summary>Immutable revisions ({{len $d.Revisions}})</summary>
+        <div class="stack" style="margin-top:8px">
+          {{range $d.Revisions}}
+          <div class="rule"><b>Rev #{{.RevisionNumber}} ({{.Kind}})</b> · <small>{{.ID}} · {{.ActorKind}}{{if .Model}} · model: {{.Model}}{{end}}</small></div>
+          {{end}}
+        </div>
+      </details>
+    </div>
+  </div>
+</div>
+{{end}}

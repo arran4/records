@@ -5,7 +5,7 @@
     <p>Private records not filed in a shared group. Splitting with contacts stays private unless you move the record.</p>
   </div>
   <div class="row wrap">
-    <a href="/app?view=upload" class="btn primary">+ Capture receipt</a>
+    <a href="/records/new" data-fragment class="btn primary">+ Capture receipt</a>
   </div>
 </div>
 
@@ -46,7 +46,7 @@
         {{range .Uncategorized.Rows}}
         <tr>
           <td>
-            <a href="{{.URL}}"><strong>{{.Title}}</strong></a>
+            <a href="{{.URL}}" data-fragment><strong>{{.Title}}</strong></a>
             <small>{{.Subtitle}}{{if gt .AttachmentCount 0}} · {{.AttachmentCount}} file(s){{end}}{{if .SplitEnabled}} · Split{{end}}</small>
           </td>
           <td>{{if .RecordDate}}{{.RecordDate}}{{else}}<span class="muted">—</span>{{end}}</td>

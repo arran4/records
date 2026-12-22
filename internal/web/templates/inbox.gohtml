@@ -5,7 +5,7 @@
     <p>Triage, review, and monitor active records across your private workspace and accessible groups.</p>
   </div>
   <div class="row wrap">
-    <a href="/app?view=upload" class="btn primary">+ Capture receipt</a>
+    <a href="/records/new" data-fragment class="btn primary">+ Capture receipt</a>
   </div>
 </div>
 
@@ -39,7 +39,7 @@
         {{range .Inbox.Rows}}
         <tr>
           <td>
-            <a href="{{.URL}}"><strong>{{.Title}}</strong></a>
+            <a href="{{.URL}}" data-fragment><strong>{{.Title}}</strong></a>
             <small>{{.Subtitle}}{{if gt .AttachmentCount 0}} · {{.AttachmentCount}} file(s){{end}}{{if .SplitEnabled}} · Split{{end}}</small>
           </td>
           <td>{{.ScopeDisplayName}}</td>
@@ -58,7 +58,7 @@
   <div class="actions"><span class="muted">More matching records available</span><a href="{{.Inbox.NextURL}}" data-fragment class="btn">Next page →</a></div>
   {{end}}
   {{else}}
-  <div class="empty">No records in this queue. <a href="/app?view=upload">Capture a receipt</a> to get started.</div>
+  <div class="empty">No records in this queue. <a href="/records/new" data-fragment>Capture a receipt</a> to get started.</div>
   {{end}}
 </div>
 {{end}}

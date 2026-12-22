@@ -105,6 +105,180 @@ type ErrorView struct {
 	BackLabel  string
 }
 
+// RecordNewView drives /records/new.
+type RecordNewView struct {
+	Groups         []GroupNavRow
+	SelectedScope  string
+	ProcessingMode string
+	CaptureNote    string
+	SeparateCases  bool
+	Error          string
+}
+
+// AttachmentView represents an evidence file attached to a record.
+type AttachmentView struct {
+	Index      int
+	ID         string
+	Name       string
+	Role       string
+	MimeType   string
+	SizeBytes  int64
+	SHA256     string
+	ContentURL string
+	PreviewURL string
+	Active     bool
+	IsImage    bool
+	IsPDF      bool
+	IsText     bool
+}
+
+// PartyOptionView represents a selectable payer or split participant.
+type PartyOptionView struct {
+	Key   string
+	Kind  string
+	ID    string
+	Label string
+}
+
+// SplitGroupOption represents an accessible group available as split shorthand.
+type SplitGroupOption struct {
+	ID          string
+	DisplayName string
+	MemberCount int
+}
+
+// LineItemView represents one editable line item in record review.
+type LineItemView struct {
+	Index      int
+	ID         string
+	Kind       string
+	Desc       string
+	Qty        string
+	TotalInput string
+}
+
+// FundingRowView represents one merchant payment/funding row.
+type FundingRowView struct {
+	Index       int
+	PartyKey    string
+	AmountInput string
+	Provenance  string
+}
+
+// AllocationRowView represents one whole-expense split participant row.
+type AllocationRowView struct {
+	PartyKey        string
+	Label           string
+	Method          string
+	Value           string
+	ResolvedDisplay string
+}
+
+// DiscrepancyView formats a validation discrepancy or warning.
+type DiscrepancyView struct {
+	Code     string
+	Message  string
+	Expected string
+	Observed string
+}
+
+// ValidationView separates blocking errors, discrepancies, and advisory warnings.
+type ValidationView struct {
+	Clean               bool
+	FinancialUnresolved bool
+	BlockingErrors      []string
+	Discrepancies       []DiscrepancyView
+	Warnings            []DiscrepancyView
+}
+
+// EventView represents one timeline event/comment entry.
+type EventView struct {
+	Type      string
+	ActorName string
+	ActorKind string
+	CreatedAt string
+	Comment   string
+	IsComment bool
+}
+
+// RevisionView represents one immutable revision entry.
+type RevisionView struct {
+	ID             string
+	RevisionNumber int
+	Kind           string
+	ActorKind      string
+	Model          string
+}
+
+// ReviewActionsView governs which review actions are offered (mirrors deriveReviewActions).
+type ReviewActionsView struct {
+	StatusBanner      string
+	IsArchived        bool
+	IsApproved        bool
+	CanApprove        bool
+	CanApproveSkipAI  bool
+	CanQueueAI        bool
+	QueueAILabel      string
+	CanReleaseAI      bool
+	CanOverride       bool
+	CanRejectProposal bool
+}
+
+// RecordDetailView drives /records/{id}, /records/{id}/review, and /records/{id}/evidence.
+type RecordDetailView struct {
+	ID                         string
+	RevisionID                 string
+	RevisionShort              string
+	Title                      string
+	ScopeKind                  string
+	ScopeGroupID               string
+	ScopeValue                 string
+	ScopeDisplayName           string
+	ProcessingMode             string
+	ApprovalState              string
+	ApprovalLabel              string
+	QueueTags                  []string
+	CaptureNote                string
+	AttachMode                 bool
+	Notice                     string
+	Error                      string
+	ConflictNotice             string
+	SuggestedScopeLabel        string
+	SuggestedScopeKind         string
+	SuggestedScopeGroupID      string
+	Questions                  []string
+	UnresolvedProposedContacts []string
+	Attachments                []AttachmentView
+	ActiveAttachment           *AttachmentView
+	TextPreview                string
+	Groups                     []GroupNavRow
+	Vendors                    []string
+	PartyOptions               []PartyOptionView
+	SplitGroups                []SplitGroupOption
+	DocumentKind               string
+	VendorName                 string
+	VendorLocationName         string
+	RecordDate                 string
+	PaymentDate                string
+	Reference                  string
+	Currency                   string
+	TotalInput                 string
+	PaymentStatus              string
+	PaymentMethod              string
+	LabelsInput                string
+	Itemisation                string
+	SplitEnabled               bool
+	Lines                      []LineItemView
+	Funding                    []FundingRowView
+	FundingTotalDisplay        string
+	TotalDisplay               string
+	WholeAllocations           []AllocationRowView
+	Validation                 ValidationView
+	Events                     []EventView
+	Revisions                  []RevisionView
+	Actions                    ReviewActionsView
+}
+
 // PageData is the typed root view model passed to SSR page and fragment templates.
 type PageData struct {
 	Title          string
@@ -120,6 +294,8 @@ type PageData struct {
 	Inbox          *InboxView
 	Records        *RecordsView
 	Uncategorized  *UncategorizedView
+	RecordNew      *RecordNewView
+	RecordDetail   *RecordDetailView
 	Error          *ErrorView
 }
 
@@ -135,6 +311,8 @@ var ssrPageFiles = []string{
 	"inbox.gohtml",
 	"records.gohtml",
 	"uncategorized.gohtml",
+	"record_new.gohtml",
+	"record_detail.gohtml",
 	"error.gohtml",
 }
 

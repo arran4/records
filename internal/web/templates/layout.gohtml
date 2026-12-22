@@ -40,13 +40,13 @@
         <a href="/inbox" data-fragment data-nav-key="inbox" class="nav-link{{if eq .ActiveNav "inbox"}} active"{{else}}"{{end}}>Inbox</a>
         <a href="/records" data-fragment data-nav-key="records" class="nav-link{{if eq .ActiveNav "records"}} active"{{else}}"{{end}}>Records</a>
         <a href="/uncategorized" data-fragment data-nav-key="uncategorized" class="nav-link{{if eq .ActiveNav "uncategorized"}} active"{{else}}"{{end}}>Uncategorized</a>
-        <a href="/app?view=upload" class="nav-link">+ Capture</a>
+        <a href="/records/new" data-fragment class="nav-link">+ Capture</a>
         <a href="/app?view=connections" class="nav-link">AI</a>
       </nav>
       <header class="top">
         <div class="muted">{{if .Actor}}Signed in as <b>{{.Actor.DisplayName}}</b>{{end}}</div>
         <div class="right">
-          <a href="/app?view=upload" class="btn primary">+ Capture</a>
+          <a href="/records/new" data-fragment class="btn primary">+ Capture</a>
           {{if .Actor}}
           <form method="post" action="/logout" style="margin:0">
             <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">

@@ -80,6 +80,17 @@ func (h *appHandler) registerRoutes() {
 
 	h.mux.HandleFunc("GET /inbox", h.handleInbox)
 	h.mux.HandleFunc("GET /records", h.handleRecords)
+	h.mux.HandleFunc("GET /records/new", h.handleRecordNewGet)
+	h.mux.HandleFunc("POST /records/new", h.handleRecordNewPost)
+	h.mux.HandleFunc("GET /records/{id}", h.handleRecordDetail)
+	h.mux.HandleFunc("GET /records/{id}/review", h.handleRecordDetail)
+	h.mux.HandleFunc("GET /records/{id}/evidence", h.handleRecordDetail)
+	h.mux.HandleFunc("POST /records/{id}/draft", h.handleRecordDraftPost)
+	h.mux.HandleFunc("POST /records/{id}/attachments", h.handleRecordAttachPost)
+	h.mux.HandleFunc("POST /records/{id}/scope", h.handleRecordScopePost)
+	h.mux.HandleFunc("POST /records/{id}/processing-mode", h.handleRecordModePost)
+	h.mux.HandleFunc("POST /records/{id}/comments", h.handleRecordCommentPost)
+	h.mux.HandleFunc("POST /records/{id}/archive", h.handleRecordArchivePost)
 	h.mux.HandleFunc("GET /uncategorized", h.handleUncategorized)
 
 	h.mux.HandleFunc("/", h.handleNotFound)
@@ -230,12 +241,16 @@ func (h *appHandler) clearSessionCookie(w http.ResponseWriter) {
 }
 
 func (h *appHandler) handleRoot(w http.ResponseWriter, r *http.Request) {
-	// Preserve existing /?case=<id>[&action=attach] deep links until Slice 3 migrates /records/{id}.
-	if strings.TrimSpace(r.URL.Query().Get("case")) != "" {
+	// Migrate existing /?case=<id>[&action=attach] deep links cleanly to /records/{id}[?attach=1].
+	if cid := strings.TrimSpace(r.URL.Query().Get("case")); cid != "" {
 		if _, _, ok := h.requireHuman(w, r); !ok {
 			return
 		}
-		serveRenderedIndex(w, r, h.index)
+		target := "/records/" + url.PathEscape(cid)
+		if r.URL.Query().Get("action") == "attach" {
+			target += "?attach=1"
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
 		return
 	}
 	needs, err := h.svc.NeedsBootstrap(r.Context())
@@ -528,7 +543,7 @@ func toRecordRows(items []domain.Case) []RecordRowView {
 		}
 		rows = append(rows, RecordRowView{
 			ID:               c.ID,
-			URL:              "/?case=" + url.QueryEscape(c.ID),
+			URL:              "/records/" + url.PathEscape(c.ID),
 			Title:            title,
 			Subtitle:         subtitle,
 			ScopeDisplayName: c.ScopeDisplayName,

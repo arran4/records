@@ -5,7 +5,7 @@
     <p>Approved and archived receipts, invoices, messages, and documents.</p>
   </div>
   <div class="row wrap">
-    <a href="/app?view=upload" class="btn primary">+ Capture receipt</a>
+    <a href="/records/new" data-fragment class="btn primary">+ Capture receipt</a>
   </div>
 </div>
 
@@ -46,7 +46,7 @@
         {{range .Records.Rows}}
         <tr>
           <td>
-            <a href="{{.URL}}"><strong>{{.Title}}</strong></a>
+            <a href="{{.URL}}" data-fragment><strong>{{.Title}}</strong></a>
             <small>{{.Subtitle}}{{if gt .AttachmentCount 0}} · {{.AttachmentCount}} file(s){{end}}{{if .SplitEnabled}} · Split{{end}}</small>
           </td>
           <td>{{.ScopeDisplayName}}</td>
