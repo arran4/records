@@ -47,6 +47,24 @@ func parsePartyKey(key string) domain.PartyRef {
 	return domain.PartyRef{Kind: domain.PartyKind(kind), ID: strings.TrimSpace(pid)}
 }
 
+func toProvenanceView(p *domain.Provenance) *ProvenanceView {
+	if p == nil {
+		return nil
+	}
+	ts := p.ObservedAt
+	if len(ts) >= 19 {
+		ts = strings.Replace(ts[:19], "T", " ", 1)
+	}
+	return &ProvenanceView{
+		Channel:           p.Channel,
+		ActorName:         p.ActorName,
+		ActorKind:         p.ActorKind,
+		ClientName:        p.ClientName,
+		ObservedAt:        ts,
+		SelfReportedModel: p.SelfReportedModel,
+	}
+}
+
 func formatPartyKey(ref domain.PartyRef) string {
 	return string(ref.Kind) + ":" + ref.ID
 }
@@ -327,12 +345,14 @@ func (h *appHandler) renderRecordDetail(
 			totIn = money.FormatMinor(*ln.LineTotalMinor, cur)
 		}
 		lineViews = append(lineViews, LineItemView{
-			Index:      i,
-			ID:         ln.ID,
-			Kind:       ln.Kind,
-			Desc:       ln.Description,
-			Qty:        ln.Quantity,
-			TotalInput: totIn,
+			Index:               i,
+			ID:                  ln.ID,
+			Kind:                ln.Kind,
+			Desc:                ln.Description,
+			ObservedDescription: ln.ObservedDescription,
+			NormalizedName:      ln.NormalizedName,
+			Qty:                 ln.Quantity,
+			TotalInput:          totIn,
 		})
 	}
 	fundingViews := make([]FundingRowView, 0, len(facts.Funding))
@@ -443,7 +463,10 @@ func (h *appHandler) renderRecordDetail(
 		})
 	}
 
-	title := strings.TrimSpace(facts.VendorName)
+	title := strings.TrimSpace(facts.Title)
+	if title == "" {
+		title = strings.TrimSpace(facts.VendorName)
+	}
 	if title == "" {
 		title = strings.TrimSpace(c.CaptureNote)
 	}
@@ -477,6 +500,10 @@ func (h *appHandler) renderRecordDetail(
 			RevisionID:                 c.RevisionID,
 			RevisionShort:              revShort,
 			Title:                      title,
+			TitleInput:                 facts.Title,
+			MerchantLocation:           formatMerchantLocation(facts.VendorName, facts.VendorLocationName),
+			CaptureProvenance:          toProvenanceView(c.CaptureProvenance),
+			LastProcessingProvenance:   toProvenanceView(c.LastProcessingProvenance),
 			ScopeKind:                  string(c.Scope.Kind),
 			ScopeGroupID:               c.Scope.GroupID,
 			ScopeValue:                 scopeVal,
@@ -612,6 +639,7 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 	if dk := strings.TrimSpace(r.FormValue("document_kind")); dk != "" {
 		facts.DocumentKind = domain.DocumentKind(dk)
 	}
+	facts.Title = strings.TrimSpace(r.FormValue("title"))
 	facts.Itemisation = strings.TrimSpace(r.FormValue("itemisation"))
 	facts.VendorName = strings.TrimSpace(r.FormValue("vendor_name"))
 	facts.VendorLocationName = strings.TrimSpace(r.FormValue("vendor_location_name"))
@@ -646,12 +674,16 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 	lineIDs := r.Form["line_id"]
 	lineKinds := r.Form["line_kind"]
 	lineDescs := r.Form["line_desc"]
+	lineNorms := r.Form["line_normalized"]
+	lineObs := r.Form["line_observed"]
 	lineQtys := r.Form["line_qty"]
 	lineTotals := r.Form["line_total"]
-	if len(lineDescs) > 0 || len(lineIDs) > 0 {
+	if len(lineDescs) > 0 || len(lineIDs) > 0 || len(lineNorms) > 0 || len(lineObs) > 0 {
 		n := len(lineDescs)
-		if len(lineIDs) > n {
-			n = len(lineIDs)
+		for _, l := range []int{len(lineIDs), len(lineNorms), len(lineObs)} {
+			if l > n {
+				n = l
+			}
 		}
 		lines := make([]domain.LineItem, 0, n)
 		for i := 0; i < n; i++ {
@@ -666,6 +698,19 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 			}
 			if i < len(lineDescs) {
 				ln.Description = strings.TrimSpace(lineDescs[i])
+			}
+			if i < len(lineNorms) {
+				ln.NormalizedName = strings.TrimSpace(lineNorms[i])
+			}
+			if i < len(lineObs) {
+				ln.ObservedDescription = strings.TrimSpace(lineObs[i])
+			}
+			if ln.Description == "" {
+				if ln.NormalizedName != "" {
+					ln.Description = ln.NormalizedName
+				} else if ln.ObservedDescription != "" {
+					ln.Description = ln.ObservedDescription
+				}
 			}
 			if i < len(lineQtys) {
 				ln.Quantity = strings.TrimSpace(lineQtys[i])

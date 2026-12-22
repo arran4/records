@@ -374,6 +374,79 @@ func TestCopyAIPromptControl_DetailAndQueueViews(t *testing.T) {
 	}
 }
 
+func TestTitlesItemNamesAndProvenanceSSR(t *testing.T) {
+	ctx := context.Background()
+	svc, ts := newSSRTestServer(t)
+
+	aliceAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		DisplayName: "Alice",
+		Email:       "alice@example.test",
+		Password:    "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := &domain.Actor{Kind: domain.ActorHuman, AccountID: aliceAcc.ID, DisplayName: aliceAcc.DisplayName, Email: aliceAcc.Email, IsAdmin: true}
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectHTTPClient(jar)
+	loginSSR(t, hc, ts.URL, "alice@example.test", "password123")
+
+	tot := int64(1850)
+	capRes, err := svc.CaptureCases(records.WithProvenance(ctx, domain.Provenance{Channel: "web"}), alice, records.CaptureCaseInput{
+		ProcessingMode: domain.ModeNormal,
+		Facts: &domain.RecordFacts{
+			Title:              "Wednesday lunch",
+			DocumentKind:       domain.KindReceipt,
+			VendorName:         "Subway",
+			VendorLocationName: "Central",
+			RecordDate:         "2026-12-16",
+			Currency:           "AUD",
+			TotalMinor:         &tot,
+			Itemisation:        "complete",
+			PaymentStatus:      domain.PaymentPaid,
+			Funding:            []domain.Contribution{{Payer: domain.PartyRef{Kind: domain.PartyMember, ID: aliceAcc.ID}, AmountMinor: &tot, Provenance: "explicit"}},
+			Lines: []domain.LineItem{{
+				ObservedDescription: "FTL ITL BMT",
+				NormalizedName:      "Footlong Italian BMT",
+				Quantity:            "1",
+				LineTotalMinor:      &tot,
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rid := capRes[0].ID
+
+	getPage := func(u string) string {
+		t.Helper()
+		resp, err := hc.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d", u, resp.StatusCode)
+		}
+		return string(b)
+	}
+
+	inboxBody := getPage(ts.URL + "/inbox")
+	for _, want := range []string{"Merchant / Location", "Wednesday lunch", "Subway — Central"} {
+		if !strings.Contains(inboxBody, want) {
+			t.Fatalf("inbox missing %q", want)
+		}
+	}
+
+	detailBody := getPage(ts.URL + "/records/" + rid)
+	for _, want := range []string{"Wednesday lunch", "name=\"title\"", "FTL ITL BMT", "Footlong Italian BMT", "Provenance:", "Captured via <b>web</b>"} {
+		if !strings.Contains(detailBody, want) {
+			t.Fatalf("record detail missing %q", want)
+		}
+	}
+}
+
 func TestWorkflowLifecycleAIQueueAndInfoRequests(t *testing.T) {
 	ctx := context.Background()
 	svc, ts := newSSRTestServer(t)

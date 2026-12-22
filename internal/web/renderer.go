@@ -42,6 +42,7 @@ type RecordRowView struct {
 	ID               string
 	URL              string
 	Title            string
+	MerchantLocation string
 	Subtitle         string
 	ScopeDisplayName string
 	DocumentKind     string
@@ -157,12 +158,14 @@ type SplitGroupOption struct {
 
 // LineItemView represents one editable line item in record review.
 type LineItemView struct {
-	Index      int
-	ID         string
-	Kind       string
-	Desc       string
-	Qty        string
-	TotalInput string
+	Index               int
+	ID                  string
+	Kind                string
+	Desc                string
+	ObservedDescription string
+	NormalizedName      string
+	Qty                 string
+	TotalInput          string
 }
 
 // FundingRowView represents one merchant payment/funding row.
@@ -232,6 +235,16 @@ type ReviewActionsView struct {
 	CanRejectProposal bool
 }
 
+// ProvenanceView summarizes server-observed capture or processing origin.
+type ProvenanceView struct {
+	Channel           string
+	ActorName         string
+	ActorKind         string
+	ClientName        string
+	ObservedAt        string
+	SelfReportedModel string
+}
+
 // InfoRequestView represents one explicit information request on a record.
 type InfoRequestView struct {
 	ID             string
@@ -252,6 +265,10 @@ type RecordDetailView struct {
 	RevisionID                 string
 	RevisionShort              string
 	Title                      string
+	TitleInput                 string
+	MerchantLocation           string
+	CaptureProvenance          *ProvenanceView
+	LastProcessingProvenance   *ProvenanceView
 	ScopeKind                  string
 	ScopeGroupID               string
 	ScopeValue                 string
