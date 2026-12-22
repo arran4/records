@@ -12,36 +12,36 @@
       <div class="brand">Records{{if .Actor}}<small>{{.Actor.DisplayName}}</small>{{end}}</div>
       <nav class="nav" aria-label="Workspace">
         <label>Workspace</label>
-        <a href="/inbox" data-fragment data-nav-key="inbox" class="nav-link{{if eq .ActiveNav "inbox"}} active"{{else}}"{{end}}>All Inbox{{if gt .ActiveCount 0}} <span class="count">{{.ActiveCount}}</span>{{end}}</a>
-        <a href="/records" data-fragment data-nav-key="records" class="nav-link{{if eq .ActiveNav "records"}} active"{{else}}"{{end}}>All Records</a>
-        <a href="/app?view=inventory" data-nav-key="inventory" class="nav-link{{if eq .ActiveNav "inventory"}} active"{{else}}"{{end}}>All Inventory</a>
-        <a href="/uncategorized" data-fragment data-nav-key="uncategorized" class="nav-link{{if eq .ActiveNav "uncategorized"}} active"{{else}}"{{end}}>Uncategorized</a>
+        <a href="/inbox" data-fragment data-nav-key="inbox" class="nav-link{{if eq .ActiveNav "inbox"}} active{{end}}">All Inbox{{if gt .ActiveCount 0}} <span class="count">{{.ActiveCount}}</span>{{end}}</a>
+        <a href="/records" data-fragment data-nav-key="records" class="nav-link{{if eq .ActiveNav "records"}} active{{end}}">All Records</a>
+        <a href="/inventory" data-fragment data-nav-key="inventory" class="nav-link{{if eq .ActiveNav "inventory"}} active{{end}}">All Inventory</a>
+        <a href="/uncategorized" data-fragment data-nav-key="uncategorized" class="nav-link{{if eq .ActiveNav "uncategorized"}} active{{end}}">Uncategorized</a>
       </nav>
       {{if .Groups}}
       <nav class="nav" aria-label="Groups">
         <label>Groups</label>
         {{range .Groups}}
-        <a href="{{.URL}}" data-nav-key="group:{{.ID}}" class="nav-link{{if .DepthClass}} {{.DepthClass}}{{end}}{{if .Active}} active{{end}}">{{.DisplayName}}</a>
+        <a href="{{.URL}}" data-fragment data-nav-key="group:{{.ID}}" class="nav-link{{if .DepthClass}} {{.DepthClass}}{{end}}{{if .Active}} active{{end}}">{{.DisplayName}}</a>
         {{end}}
       </nav>
       {{end}}
       <nav class="nav" aria-label="Library">
         <label>Library</label>
-        <a href="/app?view=contacts" class="nav-link">Contacts</a>
-        <a href="/app?view=vendors" class="nav-link">Merchants</a>
-        <a href="/app?view=rules" class="nav-link">Rules &amp; notes</a>
-        <a href="/app?view=connections" class="nav-link">AI Connections &amp; MCP</a>
-        <a href="/app?view=settings" class="nav-link">Settings</a>
+        <a href="/contacts" data-fragment data-nav-key="contacts" class="nav-link{{if eq .ActiveNav "contacts"}} active{{end}}">Contacts</a>
+        <a href="/merchants" data-fragment data-nav-key="merchants" class="nav-link{{if eq .ActiveNav "merchants"}} active{{end}}">Merchants</a>
+        <a href="/rules" data-fragment data-nav-key="rules" class="nav-link{{if eq .ActiveNav "rules"}} active{{end}}">Rules &amp; notes</a>
+        <a href="/connections" data-fragment data-nav-key="connections" class="nav-link{{if eq .ActiveNav "connections"}} active{{end}}">AI Connections &amp; MCP</a>
+        <a href="/settings" data-fragment data-nav-key="settings" class="nav-link{{if eq .ActiveNav "settings"}} active{{end}}">Settings</a>
       </nav>
       <div class="foot">Records {{.Version}}</div>
     </aside>
     <div class="body">
       <nav class="mobile-nav" aria-label="Mobile navigation">
-        <a href="/inbox" data-fragment data-nav-key="inbox" class="nav-link{{if eq .ActiveNav "inbox"}} active"{{else}}"{{end}}>Inbox</a>
-        <a href="/records" data-fragment data-nav-key="records" class="nav-link{{if eq .ActiveNav "records"}} active"{{else}}"{{end}}>Records</a>
-        <a href="/uncategorized" data-fragment data-nav-key="uncategorized" class="nav-link{{if eq .ActiveNav "uncategorized"}} active"{{else}}"{{end}}>Uncategorized</a>
+        <a href="/inbox" data-fragment data-nav-key="inbox" class="nav-link{{if eq .ActiveNav "inbox"}} active{{end}}">Inbox</a>
+        <a href="/records" data-fragment data-nav-key="records" class="nav-link{{if eq .ActiveNav "records"}} active{{end}}">Records</a>
+        <a href="/uncategorized" data-fragment data-nav-key="uncategorized" class="nav-link{{if eq .ActiveNav "uncategorized"}} active{{end}}">Uncategorized</a>
         <a href="/records/new" data-fragment class="nav-link">+ Capture</a>
-        <a href="/app?view=connections" class="nav-link">AI</a>
+        <a href="/connections" data-fragment class="nav-link">AI</a>
       </nav>
       <header class="top">
         <div class="muted">{{if .Actor}}Signed in as <b>{{.Actor.DisplayName}}</b>{{end}}</div>

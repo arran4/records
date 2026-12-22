@@ -1,0 +1,65 @@
+{{define "content"}}
+<div class="heading">
+  <div>
+    <h1>All Inventory</h1>
+    <p>Tracked purchases, serial numbers, and warranty records with independent ownership.</p>
+  </div>
+</div>
+
+{{if .Inventory.Notice}}<div class="callout" role="status" style="margin-bottom:12px">{{.Inventory.Notice}}</div>{{end}}
+{{if .Inventory.Error}}<div class="callout danger" role="alert" style="margin-bottom:12px">{{.Inventory.Error}}</div>{{end}}
+
+<form method="get" action="/inventory" data-fragment class="filters">
+  <input type="search" name="q" value="{{.Inventory.Query}}" placeholder="Search asset name, model, serial, vendor..." aria-label="Search inventory">
+  <label class="check-row" style="white-space:nowrap"><input type="checkbox" name="warranty" value="true"{{if .Inventory.WarrantyActive}} checked{{end}}> <span>Active warranty</span></label>
+  <button type="submit">Filter</button>
+  <a href="/inventory" data-fragment class="btn">Reset</a>
+</form>
+
+<div class="card" style="margin-bottom:14px">
+  {{if .Inventory.Assets}}
+  {{range .Inventory.Assets}}
+  <div class="asset">
+    <div class="asset-icon">A</div>
+    <div>
+      <strong>{{.Name}}{{if and .Quantity (ne .Quantity "1")}} × {{.Quantity}}{{end}}</strong>
+      <small>{{.ScopeDisplayName}} · Owner: {{.OwnerLabel}}{{if .VendorName}} · {{.VendorName}}{{end}}{{if .Model}} · {{.Model}}{{end}}{{if .Serial}} · S/N {{.Serial}}{{end}}</small>
+      {{if or .WarrantyUntil .WarrantyDuration}}<div><small class="positive">Warranty: {{if .WarrantyUntil}}until {{.WarrantyUntil}}{{else}}{{.WarrantyDuration}}{{end}}</small></div>{{end}}
+    </div>
+    <div>{{if .RecordURL}}<a href="{{.RecordURL}}" data-fragment class="btn">Source record</a>{{end}}</div>
+  </div>
+  {{end}}
+  {{else}}
+  <div class="empty">No inventory assets tracked yet.</div>
+  {{end}}
+</div>
+
+<details class="card pad stack">
+  <summary style="cursor:pointer;font-weight:600">Add inventory asset manually</summary>
+  <form method="post" action="/inventory" class="stack" style="margin-top:10px">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <div class="fields">
+      <label class="field">Asset name<input name="name" required placeholder="Espresso machine"></label>
+      <label class="field">Quantity<input name="quantity" value="1"></label>
+      <label class="field">Filing scope
+        <select name="scope">
+          <option value="uncategorized:">Uncategorized (Private)</option>
+          {{range .Inventory.Groups}}<option value="group:{{.ID}}">{{.DisplayName}}</option>{{end}}
+        </select>
+      </label>
+      <label class="field">Owner (independent of group)
+        <select name="owner">
+          {{range .Inventory.PartyOptions}}<option value="{{.Key}}">{{.Label}}</option>{{end}}
+        </select>
+      </label>
+      <label class="field">Merchant<input name="vendor_name"></label>
+      <label class="field">Model<input name="model"></label>
+      <label class="field">Serial number<input name="serial"></label>
+      <label class="field">Purchase date<input name="purchase_date" type="date"></label>
+      <label class="field">Warranty until<input name="warranty_until" type="date"></label>
+      <label class="field">Warranty notes<input name="warranty_notes"></label>
+    </div>
+    <div><button type="submit" class="primary">Add asset</button></div>
+  </form>
+</details>
+{{end}}
