@@ -429,3 +429,56 @@ export function renderValidationCard(c) {
     </div>
   `;
 }
+
+/**
+ * Parses deep-link query parameters for opening a case (optionally in attach mode).
+ * @param {string} search
+ * @returns {{ caseId: string, attachMode: boolean } | null}
+ */
+export function parseDeepLink(search) {
+  const params = new URLSearchParams(search || '');
+  const caseId = (params.get('case') || '').trim();
+  if (!caseId) return null;
+  return {
+    caseId,
+    attachMode: params.get('action') === 'attach',
+  };
+}
+
+/**
+ * Renders the mobile-friendly attach-original-receipt banner on a case detail view.
+ * @param {object} c
+ * @param {boolean} attachMode
+ */
+export function renderAttachEvidenceBanner(c, attachMode) {
+  const atts = c?.attachments || [];
+  const originals = atts.filter((a) => a.role === 'original');
+  const previews = atts.filter((a) => a.role === 'preview');
+  if (originals.length === 0) {
+    if (!attachMode && previews.length === 0) {
+      return '';
+    }
+    let heading = 'Original receipt not attached yet.';
+    if (attachMode && previews.length > 0) {
+      heading = 'Original receipt not attached yet (preview only).';
+    } else if (!attachMode && previews.length > 0) {
+      heading = 'Preview attached, but original receipt is missing.';
+    }
+    return `
+      <div class="callout warn" style="margin-bottom:12px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+        <div><b>${heading}</b> Upload the original photo or PDF here to attach it to this case without creating a duplicate. Your extracted facts and review status will be preserved.</div>
+        <label class="btn primary" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px"><input type="file" id="attachOriginalBannerInput" accept="image/*,application/pdf" class="hidden">Attach original receipt</label>
+      </div>
+    `;
+  }
+  if (attachMode) {
+    const previewSuffix = previews.length ? `, ${previews.length} preview${previews.length === 1 ? '' : 's'}` : '';
+    return `
+      <div class="callout" style="margin-bottom:12px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+        <div><b>Original evidence attached (${originals.length} original file${originals.length === 1 ? '' : 's'}${previewSuffix}).</b> All extracted facts are preserved.</div>
+        <label class="btn" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px"><input type="file" id="attachOriginalBannerInput" accept="image/*,application/pdf" class="hidden">Attach another scan/page</label>
+      </div>
+    `;
+  }
+  return '';
+}

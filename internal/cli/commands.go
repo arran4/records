@@ -31,7 +31,10 @@ func loadConfig(dataDirOverride string) AppConfig {
 func (cfg AppConfig) openRecords(ctx context.Context) (*records.Records, error) {
 	return records.Open(ctx, records.OpenOptions{
 		DatabasePath: cfg.DBPath, BlobsPath: cfg.BlobsDir, MaxUploadBytes: cfg.MaxUploadMB << 20,
-		Config: records.Config{LeaseDuration: time.Duration(cfg.LeaseMinutes) * time.Minute},
+		Config: records.Config{
+			LeaseDuration: time.Duration(cfg.LeaseMinutes) * time.Minute,
+			PublicURL:     cfg.PublicURL,
+		},
 	})
 }
 

@@ -7,7 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -691,5 +693,379 @@ func TestInboxFallbackThenAgentProcesses(t *testing.T) {
 	}
 	if c.ApprovalState != domain.StatePendingReview || len(c.Facts.Lines) != 2 || len(c.Attachments) != 1 || c.Attachments[0].SHA256 != sum {
 		t.Fatalf("inbox fallback result: state=%s lines=%d att=%+v", c.ApprovalState, len(c.Facts.Lines), c.Attachments)
+	}
+}
+
+// TestHostedFileTransferAndAttachFallback covers issue #57:
+//   - Tiny valid PNG, realistic receipt PNG, and minimal PDF uploaded with exact SHA-256 verification.
+//   - expect_evidence=true without files returns evidence_status=missing and an authenticated attach_url (no tokens).
+//   - Flat records_upload_attachment attaches the original to the existing case without duplicating it,
+//     preserving extracted facts and review state, and retrying idempotently.
+//   - Invalid base64, oversized payload, and cross-group/capture-only authorization boundaries.
+func TestHostedFileTransferAndAttachFallback(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	sqlDB, err := db.Open(ctx, filepath.Join(tmp, "records.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	blobs, err := storage.New(filepath.Join(tmp, "blobs"), 128<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const publicURL = "https://records.example.test"
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{PublicURL: publicURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		Email: "owner@example.test", DisplayName: "Owner", Password: "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	human := &domain.Actor{
+		Kind: domain.ActorHuman, AccountID: acc.ID, DisplayName: acc.DisplayName,
+		Email: acc.Email, SelfContactID: acc.SelfContactID, AllowUncategorized: true, IsAdmin: true,
+	}
+	groups, err := svc.ListGroups(ctx, human)
+	if err != nil || len(groups) == 0 {
+		t.Fatal(err)
+	}
+	groupA := groups[0].ID
+	gBName := "Restricted Group"
+	gB, err := svc.CreateGroup(ctx, human, records.CreateGroupInput{Name: &gBName, DefaultCurrency: "AUD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupB := gB.ID
+
+	token, _, err := svc.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{Name: "hosted-probe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := api.NewServer(svc, api.ServerConfig{PublicURL: publicURL, MCPHandler: mcpserver.NewHTTPHandler(svc)})
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	s := connectMCP(t, ts.URL, token)
+
+	// Minimal valid 1x1 PNG.
+	tinyPNG, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tinySum := sha256Hex(tinyPNG)
+	receiptB64, receiptSum, receiptRaw := receiptImage(t, "grocer.png")
+	pdfRaw := []byte("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n")
+	pdfSum := sha256Hex(pdfRaw)
+
+	// 1. Direct upload of tiny PNG, realistic receipt PNG, and minimal PDF preserves exact bytes.
+	for _, tc := range []struct {
+		name string
+		mime string
+		raw  []byte
+		sum  string
+	}{
+		{"tiny.png", "image/png", tinyPNG, tinySum},
+		{"grocer.png", "image/png", receiptRaw, receiptSum},
+		{"receipt.pdf", "application/pdf", pdfRaw, pdfSum},
+	} {
+		t.Run("exact_capture_"+tc.name, func(t *testing.T) {
+			out := callToolJSON(t, s, "records_capture_case", map[string]any{
+				"expect_evidence": true,
+				"files": []any{map[string]any{
+					"filename": tc.name, "mime_type": tc.mime, "content_base64": base64.StdEncoding.EncodeToString(tc.raw),
+				}},
+				"facts": grocerFacts(),
+			})
+			if out["evidence_status"] != "retained" {
+				t.Fatalf("evidence_status=%v, want retained", out["evidence_status"])
+			}
+			cObj := out["cases"].([]any)[0].(map[string]any)
+			caseID := cObj["id"].(string)
+			wantCaseURL := publicURL + "/?case=" + caseID
+			if out["case_url"] != wantCaseURL || strings.Contains(out["attach_url"].(string), token) {
+				t.Fatalf("unexpected URLs: case_url=%v attach_url=%v", out["case_url"], out["attach_url"])
+			}
+			persisted, err := svc.GetCase(ctx, human, caseID)
+			if err != nil || len(persisted.Attachments) != 1 {
+				t.Fatalf("persisted case: %v %+v", err, persisted)
+			}
+			att := persisted.Attachments[0]
+			if att.SHA256 != tc.sum || att.SizeBytes != int64(len(tc.raw)) {
+				t.Fatalf("stored hash/size mismatch: got %s (%d), want %s (%d)", att.SHA256, att.SizeBytes, tc.sum, len(tc.raw))
+			}
+		})
+	}
+
+	// 2. Facts-only capture with expect_evidence=true reports missing evidence + attach_url;
+	//    flat records_upload_attachment attaches original to the SAME case without duplicating it.
+	missingOut := callToolJSON(t, s, "records_capture_case", map[string]any{
+		"scope_kind": "group", "group_id": groupA,
+		"expect_evidence": true,
+		"capture_note":    "Gemini could not forward bytes",
+		"facts":           grocerFacts(),
+	})
+	if missingOut["evidence_status"] != "missing" {
+		t.Fatalf("evidence_status=%v, want missing", missingOut["evidence_status"])
+	}
+	missingCase := missingOut["cases"].([]any)[0].(map[string]any)
+	missingID := missingCase["id"].(string)
+	wantAttachURL := publicURL + "/?case=" + missingID + "&action=attach"
+	if missingOut["attach_url"] != wantAttachURL {
+		t.Fatalf("attach_url=%v, want %s", missingOut["attach_url"], wantAttachURL)
+	}
+	outcomes := missingOut["outcomes"].([]any)
+	if len(outcomes) != 1 || outcomes[0].(map[string]any)["original_attachment_count"].(float64) != 0 {
+		t.Fatalf("unexpected outcomes: %v", outcomes)
+	}
+
+	beforeAttach, err := svc.GetCase(ctx, human, missingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line0ID := beforeAttach.Facts.Lines[0].ID
+
+	// Attach original via flat schema (idempotent retry returns same attachment ID).
+	upArgs := map[string]any{
+		"case_id":         missingID,
+		"filename":        "grocer.png",
+		"mime_type":       "image/png",
+		"content_base64":  receiptB64,
+		"idempotency_key": "attach-grocer-1",
+	}
+	att1 := callToolJSON(t, s, "records_upload_attachment", upArgs)
+	att2 := callToolJSON(t, s, "records_upload_attachment", upArgs)
+	if att1["id"] != att2["id"] || att1["sha256"] != receiptSum {
+		t.Fatalf("flat attachment upload/retry mismatch: %v / %v", att1, att2)
+	}
+	if msg := callExpectError(t, s, "records_upload_attachment", map[string]any{
+		"case_id":         missingID,
+		"filename":        "grocer.png",
+		"mime_type":       "image/png",
+		"content_base64":  base64.StdEncoding.EncodeToString(tinyPNG),
+		"idempotency_key": "attach-grocer-1",
+	}); !strings.Contains(msg, "Idempotency-Key") {
+		t.Fatalf("reused upload key with different bytes did not conflict: %s", msg)
+	}
+
+	afterAttach, err := svc.GetCase(ctx, human, missingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterAttach.Attachments) != 1 || afterAttach.Attachments[0].SHA256 != receiptSum {
+		t.Fatalf("expected 1 original attachment with exact hash, got %+v", afterAttach.Attachments)
+	}
+	if afterAttach.ApprovalState != domain.StatePendingReview || afterAttach.Facts.VendorName != "Example Grocer" || len(afterAttach.Facts.Lines) != 3 || afterAttach.Facts.Lines[0].ID != line0ID {
+		t.Fatalf("attaching original altered extracted facts or review state: %+v", afterAttach)
+	}
+	allGroupA, _ := svc.ListCases(ctx, human, records.ListCasesFilter{View: "group", GroupID: groupA})
+	if len(allGroupA.Items) != 1 {
+		t.Fatalf("expected exactly 1 case in groupA (no duplicate), got %d", len(allGroupA.Items))
+	}
+
+	// 3. Invalid base64 and oversized upload are rejected without adding attachments.
+	if msg := callExpectError(t, s, "records_upload_attachment", map[string]any{
+		"case_id": missingID, "filename": "bad.png", "content_base64": "!!!not-base64!!!",
+	}); !strings.Contains(msg, "base64") {
+		t.Fatalf("invalid base64: %s", msg)
+	}
+	if msg := callExpectError(t, s, "records_upload_attachment", map[string]any{
+		"case_id": missingID, "filename": "huge.bin", "content_base64": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("Z"), 130<<10)),
+	}); !strings.Contains(msg, "maximum upload size") {
+		t.Fatalf("oversized upload: %s", msg)
+	}
+
+	// 4. Restricted capture-only token can attach & retry in groupA, denied on groupB.
+	gBCases, err := svc.CaptureCases(ctx, human, records.CaptureCaseInput{
+		Scope: domain.Scope{Kind: domain.ScopeGroup, GroupID: groupB}, CaptureNote: "Restricted case",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	denyPrivate := false
+	capOnlyTok, _, err := svc.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{
+		Name: "cap-only-attach", PermissionStories: []string{"upload_receipts"},
+		GroupAccessMode: "selected", AllowedGroupIDs: []string{groupA}, AllowUncategorized: &denyPrivate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capClient := connectMCP(t, ts.URL, capOnlyTok)
+	capUp := map[string]any{
+		"case_id": missingID, "filename": "tiny.png", "mime_type": "image/png",
+		"content_base64": base64.StdEncoding.EncodeToString(tinyPNG), "idempotency_key": "cap-attach-1",
+	}
+	ca1 := callToolJSON(t, capClient, "records_upload_attachment", capUp)
+	ca2 := callToolJSON(t, capClient, "records_upload_attachment", capUp)
+	if ca1["id"] != ca2["id"] || ca1["sha256"] != tinySum {
+		t.Fatalf("capture-only attach retry mismatch: %v / %v", ca1, ca2)
+	}
+	if msg := callExpectError(t, capClient, "records_upload_attachment", map[string]any{
+		"case_id": gBCases[0].ID, "filename": "tiny.png", "content_base64": base64.StdEncoding.EncodeToString(tinyPNG),
+	}); msg == "" {
+		t.Fatal("restricted token attached file to unauthorized groupB case")
+	}
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func TestEmptyPayloadsAndIngestDiagnostics(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	sqlDB, err := db.Open(ctx, filepath.Join(tmp, "records.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	blobs, err := storage.New(filepath.Join(tmp, "blobs"), 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := records.New(ctx, sqlDB, blobs, records.Config{PublicURL: "https://records.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		Email: "owner@example.test", DisplayName: "Owner", Password: "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	human := &domain.Actor{
+		Kind: domain.ActorHuman, AccountID: acc.ID, DisplayName: acc.DisplayName,
+		Email: acc.Email, SelfContactID: acc.SelfContactID, AllowUncategorized: true, IsAdmin: true,
+	}
+	token, _, err := svc.CreateAgentToken(ctx, human, records.CreateAgentTokenInput{Name: "diag-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	srv := api.NewServer(svc, api.ServerConfig{PublicURL: "https://records.example.test", MCPHandler: mcpserver.NewHTTPHandler(svc)})
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	s := connectMCP(t, ts.URL, token)
+
+	const secretName = "canary-secret-receipt-999.png"
+	const secretText = "CANARY_PAYLOAD_TEXT_DO_NOT_LOG"
+
+	// 1. Nested filename-only entry in records_capture_case is rejected without creating a case.
+	if msg := callExpectError(t, s, "records_capture_case", map[string]any{
+		"expect_evidence": true,
+		"files":           []any{map[string]any{"filename": secretName, "mime_type": "image/png"}},
+		"facts":           grocerFacts(),
+	}); !strings.Contains(msg, "empty") && !strings.Contains(msg, "required") {
+		t.Fatalf("filename-only capture error: %s", msg)
+	}
+	if list, _ := svc.ListCases(ctx, human, records.ListCasesFilter{View: "all"}); len(list.Items) != 0 {
+		t.Fatalf("filename-only capture created %d cases", len(list.Items))
+	}
+
+	// 2. Legitimate non-empty UTF-8 text document still succeeds.
+	textOut := callToolJSON(t, s, "records_capture_case", map[string]any{
+		"files": []any{map[string]any{"filename": "receipt.txt", "mime_type": "text/plain", "text": secretText}},
+	})
+	caseID := textOut["cases"].([]any)[0].(map[string]any)["id"].(string)
+
+	// 3. Flat records_upload_attachment rejects filename-only, newline-only base64 (decodes to 0 bytes), and whitespace base64.
+	if msg := callExpectError(t, s, "records_upload_attachment", map[string]any{
+		"case_id": caseID, "filename": secretName, "mime_type": "image/png",
+	}); !strings.Contains(msg, "required") {
+		t.Fatalf("flat filename-only upload: %s", msg)
+	}
+	if msg := callExpectError(t, s, "records_upload_attachment", map[string]any{
+		"case_id": caseID, "filename": secretName, "mime_type": "image/png", "content_base64": "\n\n",
+	}); !strings.Contains(msg, "empty") {
+		t.Fatalf("flat empty-decoded base64 upload: %s", msg)
+	}
+	if msg := callExpectError(t, s, "records_upload_attachment", map[string]any{
+		"case_id": caseID, "filename": secretName, "mime_type": "image/png", "content_base64": "   ",
+	}); !strings.Contains(msg, "base64") {
+		t.Fatalf("flat whitespace base64 upload: %s", msg)
+	}
+
+	// 4. Reject invalid base64 and oversized payloads (all emit rejected diagnostics).
+	callExpectError(t, s, "records_upload_attachment", map[string]any{
+		"case_id": caseID, "filename": secretName, "content_base64": "!!!bad!!!",
+	})
+	callExpectError(t, s, "records_upload_attachment", map[string]any{
+		"case_id": caseID, "filename": secretName, "content_base64": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), 2048)),
+	})
+
+	// 5. Preview upload logs attachment_role=preview and evidence_status=preview_only (not retained).
+	tinyPNG, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	callToolJSON(t, s, "records_upload_attachment", map[string]any{
+		"case_id": caseID, "role": "preview", "filename": "preview.png",
+		"mime_type": "image/png", "content_base64": base64.StdEncoding.EncodeToString(tinyPNG),
+	})
+
+	// 6. Local stdio rejects 0-byte regular file on both capture and upload.
+	zeroPath := filepath.Join(tmp, "empty.png")
+	if err := os.WriteFile(zeroPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	actor, err := svc.AuthenticateBearerToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cT, sT := mcp.NewInMemoryTransports()
+	sctx, cancel := context.WithCancel(api.WithActor(ctx, actor))
+	defer cancel()
+	go func() { _ = mcpserver.NewLocalServer(svc).Run(sctx, sT) }()
+	ls, err := mcp.NewClient(&mcp.Implementation{Name: "zero-test", Version: "1"}, nil).Connect(ctx, cT, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ls.Close()
+	if msg := callExpectError(t, ls, "records_capture_case", map[string]any{
+		"files": []any{map[string]any{"path": zeroPath}},
+	}); !strings.Contains(msg, "empty") {
+		t.Fatalf("0-byte local capture: %s", msg)
+	}
+	if msg := callExpectError(t, ls, "records_upload_attachment", map[string]any{
+		"case_id": caseID, "path": zeroPath,
+	}); !strings.Contains(msg, "empty") {
+		t.Fatalf("0-byte local upload: %s", msg)
+	}
+
+	// Verify case only has the legitimate text attachment + preview (zero empty attachments).
+	persisted, err := svc.GetCase(ctx, human, caseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted.Attachments) != 2 {
+		t.Fatalf("expected 2 attachments (text original + preview), got %d: %+v", len(persisted.Attachments), persisted.Attachments)
+	}
+	for _, a := range persisted.Attachments {
+		if a.SizeBytes <= 0 {
+			t.Fatalf("found zero-byte attachment: %+v", a)
+		}
+	}
+
+	// Verify bounded, secret-free diagnostic events.
+	logs := logBuf.String()
+	if strings.Contains(logs, secretName) || strings.Contains(logs, secretText) {
+		t.Fatalf("diagnostic logs leaked filename or payload text:\n%s", logs)
+	}
+	for _, want := range []string{
+		`"reason":"empty_payload"`,
+		`"reason":"invalid_base64"`,
+		`"reason":"file_too_large"`,
+		`"result":"rejected"`,
+		`"attachment_role":"preview"`,
+		`"evidence_status":"preview_only"`,
+	} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("diagnostics missing %s\nlogs:\n%s", want, logs)
+		}
 	}
 }

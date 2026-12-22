@@ -3,7 +3,11 @@ package web_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -353,5 +357,165 @@ process.stdout.write(renderValidationCard(c));
 		if !strings.Contains(partialHTML, want) {
 			t.Errorf("partial_itemisation HTML missing %q: %s", want, partialHTML)
 		}
+	}
+}
+
+func TestAttachOriginalFallbackPreservesFactsAndDeepLink(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node executable not available; skipping attach fallback UI check")
+	}
+	ctx := context.Background()
+	ar, err := scenario.LoadDefaultDogfood()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := scenario.Apply(ctx, ar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer loaded.Cleanup()
+
+	_, _, acc, err := loaded.Service.Login(ctx, "you@dogfood.local", "dogfood-pass-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	human := &domain.Actor{
+		Kind: domain.ActorHuman, AccountID: acc.ID, DisplayName: acc.DisplayName,
+		Email: acc.Email, SelfContactID: acc.SelfContactID, AllowUncategorized: true, IsAdmin: acc.IsAdmin,
+	}
+	total := int64(1258)
+	created, err := loaded.Service.CaptureCases(ctx, human, records.CaptureCaseInput{
+		Scope:       domain.Scope{Kind: domain.ScopeUncategorized},
+		CaptureNote: "Facts captured before photo upload",
+		Facts: &domain.RecordFacts{
+			DocumentKind: domain.KindReceipt,
+			VendorName:   "Example Grocer Fallback",
+			RecordDate:   "2026-03-14",
+			Currency:     "AUD",
+			TotalMinor:   &total,
+			Itemisation:  "complete",
+			Lines:        []domain.LineItem{{Description: "Milk 2L", LineTotalMinor: &total}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caseID := created[0].ID
+
+	srv := httptest.NewServer(api.NewServer(loaded.Service, api.ServerConfig{
+		MaxUploadBytes: 50 << 20,
+		WebHandler:     web.NewHandler(),
+	}))
+	defer srv.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	// Deep link serves the authenticated web shell (no tokens in URL).
+	dlResp, err := client.Get(srv.URL + "/?case=" + caseID + "&action=attach")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = dlResp.Body.Close()
+	if dlResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET deep link status = %d, want 200", dlResp.StatusCode)
+	}
+
+	loginResp, err := client.Post(srv.URL+"/api/v1/auth/login", "application/json", strings.NewReader(`{"email":"you@dogfood.local","password":"dogfood-pass-123"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loginPayload struct {
+		CSRFToken string `json:"csrf_token"`
+	}
+	_ = json.NewDecoder(loginResp.Body).Decode(&loginPayload)
+	_ = loginResp.Body.Close()
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, want 200", loginResp.StatusCode)
+	}
+
+	renderBanner := func(caseJSON []byte) string {
+		t.Helper()
+		cmd := exec.Command("node", "--input-type=module", "-e", `
+import fs from 'node:fs';
+import { renderAttachEvidenceBanner } from './static/helpers.js';
+const c = JSON.parse(fs.readFileSync(0, 'utf8'));
+process.stdout.write(renderAttachEvidenceBanner(c, true));
+`)
+		cmd.Stdin = bytes.NewReader(caseJSON)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("renderAttachEvidenceBanner via node failed: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+
+	getCaseJSON := func() []byte {
+		t.Helper()
+		resp, err := client.Get(srv.URL + "/api/v1/cases/" + caseID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET case status = %d", resp.StatusCode)
+		}
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		return buf.Bytes()
+	}
+
+	beforeHTML := renderBanner(getCaseJSON())
+	if !strings.Contains(beforeHTML, "Original receipt not attached yet") || !strings.Contains(beforeHTML, "attachOriginalBannerInput") {
+		t.Fatalf("unexpected pre-attach banner: %s", beforeHTML)
+	}
+
+	// Upload original PNG directly to existing case via multipart endpoint used by the UI.
+	pngBytes, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	wantSum := sha256.Sum256(pngBytes)
+	var formBuf bytes.Buffer
+	mw := multipart.NewWriter(&formBuf)
+	_ = mw.WriteField("role", "original")
+	_ = mw.WriteField("base_revision_id", created[0].RevisionID)
+	fw, err := mw.CreateFormFile("file", "receipt.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write(pngBytes)
+	_ = mw.Close()
+
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/cases/"+caseID+"/attachments", &formBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-CSRF-Token", loginPayload.CSRFToken)
+	upResp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = upResp.Body.Close()
+	if upResp.StatusCode != http.StatusCreated {
+		t.Fatalf("attach upload status = %d, want 201", upResp.StatusCode)
+	}
+
+	afterHTML := renderBanner(getCaseJSON())
+	if !strings.Contains(afterHTML, "Original evidence attached (1 original file)") {
+		t.Fatalf("unexpected post-attach banner: %s", afterHTML)
+	}
+
+	persisted, err := loaded.Service.GetCase(ctx, human, caseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.ApprovalState != domain.StatePendingReview || persisted.Facts.VendorName != "Example Grocer Fallback" || len(persisted.Facts.Lines) != 1 {
+		t.Fatalf("facts or review state changed on attach: %+v", persisted)
+	}
+	if len(persisted.Attachments) != 1 || persisted.Attachments[0].SHA256 != hex.EncodeToString(wantSum[:]) {
+		t.Fatalf("attachment hash mismatch: %+v", persisted.Attachments)
+	}
+	list, _ := loaded.Service.ListCases(ctx, human, records.ListCasesFilter{View: "all", Query: "Example Grocer Fallback"})
+	if len(list.Items) != 1 {
+		t.Fatalf("expected 1 case (no duplicate), got %d", len(list.Items))
 	}
 }

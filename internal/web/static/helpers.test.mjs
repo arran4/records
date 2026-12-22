@@ -21,6 +21,8 @@ import {
   classifySessionTransition,
   shouldReloadOnSessionTransition,
   renderValidationCard,
+  parseDeepLink,
+  renderAttachEvidenceBanner,
 } from './helpers.js';
 
 test('currency formatting and parsing across exponents', () => {
@@ -361,4 +363,38 @@ test('renderValidationCard displays advisory completeness warnings separately fr
   assert.match(combined, /partial_itemisation/);
   assert.match(combined, /Some lines &lt;missing&gt;/);
   assert.equal((combined.match(/class="callout/g) || []).length, 4);
+});
+
+test('parseDeepLink and renderAttachEvidenceBanner handle attach-to-case fallback', () => {
+  assert.equal(parseDeepLink(''), null);
+  assert.equal(parseDeepLink('?action=attach'), null);
+  assert.deepEqual(parseDeepLink('?case=abc-123'), { caseId: 'abc-123', attachMode: false });
+  assert.deepEqual(parseDeepLink('?case=abc-123&action=attach'), { caseId: 'abc-123', attachMode: true });
+
+  const missing = renderAttachEvidenceBanner({ id: 'c1', attachments: [] }, true);
+  assert.match(missing, /Original receipt not attached yet\./);
+  assert.match(missing, /without creating a duplicate/);
+  assert.match(missing, /id="attachOriginalBannerInput"/);
+
+  // Ordinary intentionally facts-only cases outside attach mode do not warn.
+  assert.equal(renderAttachEvidenceBanner({ id: 'c1', attachments: [] }, false), '');
+
+  // Preview-only cases must still report the original as missing in both modes.
+  const previewAttach = renderAttachEvidenceBanner({ id: 'c1', attachments: [{ id: 'p1', role: 'preview' }] }, true);
+  assert.match(previewAttach, /Original receipt not attached yet \(preview only\)\./);
+  assert.match(previewAttach, /id="attachOriginalBannerInput"/);
+  const previewNormal = renderAttachEvidenceBanner({ id: 'c1', attachments: [{ id: 'p1', role: 'preview' }] }, false);
+  assert.match(previewNormal, /Preview attached, but original receipt is missing\./);
+  assert.match(previewNormal, /id="attachOriginalBannerInput"/);
+
+  // Mixed original + preview in attach mode counts originals and previews separately.
+  const mixed = renderAttachEvidenceBanner({ id: 'c1', attachments: [{ id: 'o1', role: 'original' }, { id: 'p1', role: 'preview' }] }, true);
+  assert.match(mixed, /Original evidence attached \(1 original file, 1 preview\)\./);
+  assert.match(mixed, /Attach another scan\/page/);
+
+  const attachedMode = renderAttachEvidenceBanner({ id: 'c1', attachments: [{ id: 'a1', role: 'original' }] }, true);
+  assert.match(attachedMode, /Original evidence attached \(1 original file\)\./);
+  assert.match(attachedMode, /Attach another scan\/page/);
+
+  assert.equal(renderAttachEvidenceBanner({ id: 'c1', attachments: [{ id: 'a1', role: 'original' }] }, false), '');
 });

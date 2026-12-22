@@ -24,6 +24,7 @@ type Config struct {
 	OAuthRefreshTTL  time.Duration
 	OAuthAuthCodeTTL time.Duration
 	AppVersion       string
+	PublicURL        string
 	Now              func() time.Time
 }
 
@@ -94,6 +95,7 @@ func New(ctx context.Context, db *sql.DB, blobs *storage.Store, cfg Config) (*Re
 	if cfg.AppVersion == "" {
 		cfg.AppVersion = version.String()
 	}
+	cfg.PublicURL = strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/")
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -122,6 +124,18 @@ func (s *Records) InstanceID() string {
 
 // AppVersion returns the runtime version used for browser session validation.
 func (s *Records) AppVersion() string { return s.cfg.AppVersion }
+
+// PublicURL returns the configured public base URL with any trailing slash removed.
+func (s *Records) PublicURL() string { return s.cfg.PublicURL }
+
+// AuthorizeCaseAttach verifies that actor holds cases:capture and can access caseID.
+func (s *Records) AuthorizeCaseAttach(ctx context.Context, actor *domain.Actor, caseID string) error {
+	if err := requireScope(actor, domain.ScopeCasesCapture); err != nil {
+		return err
+	}
+	_, _, err := requireCaseVisible(ctx, s.q, actor, caseID)
+	return err
+}
 
 // Blobs returns the underlying blob store.
 func (s *Records) Blobs() *storage.Store {

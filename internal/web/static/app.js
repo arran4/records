@@ -19,6 +19,8 @@ import {
   classifySessionTransition,
   shouldReloadOnSessionTransition,
   renderValidationCard,
+  parseDeepLink,
+  renderAttachEvidenceBanner,
 } from './helpers.js';
 
 const $ = (s) => document.querySelector(s);
@@ -27,6 +29,8 @@ const state = {
   auth: null,
   context: { groups: [], contacts: [], vendors: [], notes: [], rules: [] },
   page: 'inbox', // home | inbox | records | inventory | uncat | group | detail | upload | contacts | vendors | rules | connections | settings
+  pendingDeepLink: parseDeepLink(window.location.search),
+  attachMode: false,
   scopeView: 'all', // all | uncategorized | group
   subTab: 'Inbox', // Inbox | Records | Inventory | Balances & payments | Rules & notes
   groupId: '',
@@ -199,12 +203,13 @@ async function loadCurrentViewData() {
   }
 }
 
-async function openCase(id) {
+async function openCase(id, opts = {}) {
   try {
     const [c, hist, revs] = await Promise.all([api.getCase(id), api.getHistory(id), api.getRevisions(id)]);
     state.activeCase = c;
     state.activeHistory = hist.items || [];
     state.activeRevisions = revs.items || [];
+    state.attachMode = Boolean(opts.attachMode);
     state.fileIndex = 0;
     state.draftComment = '';
     state.conflictNotice = '';
@@ -217,9 +222,26 @@ async function openCase(id) {
     state.page = 'detail';
     render();
     preloadTextPreview();
+    return true;
   } catch (err) {
-    handleErr(err);
+    if (!opts.silentError) handleErr(err);
+    return false;
   }
+}
+
+async function resolvePendingDeepLink() {
+  const dl = state.pendingDeepLink;
+  if (!dl?.caseId) return false;
+  state.pendingDeepLink = null;
+  const ok = await openCase(dl.caseId, { attachMode: dl.attachMode, silentError: true });
+  if (!ok) {
+    if (window.location.search) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+    await navigate('inbox');
+    toast('That record is unavailable or you do not have access to it.');
+  }
+  return true;
 }
 
 async function preloadTextPreview() {
@@ -638,6 +660,7 @@ function renderDetail() {
     ${state.conflictNotice ? `<div class="callout danger" style="margin-bottom:12px"><b>${esc(state.conflictNotice)}</b> <button id="reloadCaseBtn" style="margin-left:8px">Reload latest</button></div>` : ''}
     ${c.suggested_scope ? `<div class="callout" style="margin-bottom:12px"><b>Agent suggested scope:</b> ${esc(c.suggested_scope.kind === 'group' ? (state.context.groups.find((g) => g.id === c.suggested_scope.group_id)?.display_name || c.suggested_scope.group_id) : 'Uncategorized')} <button id="applySuggestedScopeBtn" style="margin-left:8px">Apply move</button></div>` : ''}
     ${(c.questions || []).length ? `<div class="callout warn" style="margin-bottom:12px"><b>Agent questions:</b><ul style="margin:6px 0 0 18px">${c.questions.map((q) => `<li>${esc(q)}</li>`).join('')}</ul></div>` : ''}
+    ${renderAttachEvidenceBanner(c, state.attachMode)}
 
     <div class="review-grid">
       <div class="card">
@@ -1325,7 +1348,9 @@ document.addEventListener('submit', async (e) => {
       }
       await refreshAuthAndContext();
       notifySessionChanged();
-      await navigate('inbox');
+      if (!(await resolvePendingDeepLink())) {
+        await navigate('inbox');
+      }
     } catch (err) {
       handleErr(err);
     }
@@ -1998,14 +2023,14 @@ document.addEventListener('change', async (e) => {
       render();
       return;
     }
-    if (t.id === 'addCaseAttachment' && t.files?.[0] && state.activeCase) {
+    if ((t.id === 'addCaseAttachment' || t.id === 'attachOriginalBannerInput') && t.files?.[0] && state.activeCase) {
       const fd = new FormData();
       fd.set('role', 'original');
       fd.set('base_revision_id', state.activeCase.revision_id);
       fd.set('file', t.files[0]);
       await api.attachFile(state.activeCase.id, fd);
-      await openCase(state.activeCase.id);
-      toast('Attachment uploaded');
+      await openCase(state.activeCase.id, { attachMode: state.attachMode });
+      toast('Original receipt attached');
       return;
     }
     if (t.id === 'modeSelect' && state.activeCase) {
@@ -2119,6 +2144,9 @@ authChannel?.addEventListener('message', (e) => {
   try {
     await refreshAuthAndContext();
     if (state.auth?.authenticated) {
+      if (await resolvePendingDeepLink()) {
+        return;
+      }
       await loadCurrentViewData();
     }
     render();
