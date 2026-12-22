@@ -8,6 +8,10 @@ import {
   inputToMinor,
   buildGroupTreeRows,
   buildPartyOptions,
+  buildGroupShorthandMembers,
+  buildSplitParticipants,
+  addSplitParticipants,
+  removeSplitParticipant,
   buildSplitMembers,
   upsertAllocationList,
   deriveReviewActions,
@@ -101,6 +105,45 @@ test('buildPartyOptions and buildSplitMembers reflect scope and viewer', () => {
     ['You (You)', 'Alex'],
   );
   assert.deepEqual(buildSplitMembers({ scope: { kind: 'uncategorized' } }, actor, ctx), []);
+
+  // Filing-independent helpers: group shorthand, proposed contacts, add/remove participants.
+  const privCase = {
+    scope: { kind: 'uncategorized' },
+    facts: {
+      lines: [{ id: 'ln-1', description: 'Dinner', allocations: [] }],
+      proposed_contacts: [{ temp_id: 'prop-1', display_name: 'Pat' }],
+    },
+  };
+  const privOpts = buildPartyOptions(privCase, actor, ctx);
+  assert.equal(privOpts.some((o) => o.key === 'contact:prop-1' && o.label === 'Pat (Proposed contact)'), true);
+
+  const expanded = buildGroupShorthandMembers('grp-1', actor, ctx);
+  assert.deepEqual(expanded.map((m) => m.key), ['member:acc-1', 'member:acc-2']);
+  assert.equal(privCase.scope.kind, 'uncategorized');
+
+  addSplitParticipants(privCase.facts, 'whole', [
+    ...expanded,
+    { kind: 'contact', id: 'ct-1', key: 'contact:ct-1' },
+    { kind: 'contact', id: 'prop-1', key: 'contact:prop-1' },
+  ]);
+  assert.equal(privCase.facts.split_enabled, true);
+  assert.equal(privCase.facts.allocations.length, 4);
+  // Adding the same participant again does not duplicate.
+  addSplitParticipants(privCase.facts, 'whole', [{ kind: 'contact', id: 'ct-1', key: 'contact:ct-1' }]);
+  assert.equal(privCase.facts.allocations.length, 4);
+
+  const active = buildSplitParticipants(privCase, actor, ctx);
+  assert.deepEqual(active.map((p) => p.label), ['You (You)', 'Alex', 'Sam (Contact)', 'Pat (Proposed contact)']);
+
+  removeSplitParticipant(privCase.facts, 'whole', 'member:acc-2');
+  assert.equal(privCase.facts.allocations.length, 3);
+  assert.equal(buildSplitParticipants(privCase, actor, ctx).some((p) => p.key === 'member:acc-2'), false);
+  // Per-line add/remove keeps existing line structure intact.
+  privCase.facts.allocations = [];
+  addSplitParticipants(privCase.facts, 'per_line', [{ kind: 'member', id: 'acc-1' }, { kind: 'contact', id: 'ct-1' }]);
+  assert.equal(privCase.facts.lines[0].allocations.length, 2);
+  removeSplitParticipant(privCase.facts, 'per_line', 'contact:ct-1');
+  assert.equal(privCase.facts.lines[0].allocations.length, 1);
 });
 
 test('upsertAllocationList adds and updates entries for whole and line scopes', () => {
@@ -233,11 +276,9 @@ test('permission controls keep group, Uncategorized and persistent OAuth access 
   };
   const groups = [{ id: 'g1', display_name: 'Household' }];
   const manual = renderPermissionFields(policy, 't', groups);
-  assert.match(manual, /type="radio" name="tGroupMode" value="none" checked/);
-  assert.match(manual, /type="radio" name="tGroupMode" value="all"/);
-  assert.match(manual, /type="radio" name="tGroupMode" value="selected"/);
-  assert.match(manual, /class="t-group" value="g1"\s+disabled/);
-  assert.match(manual, /id="tUncat"/);
+  assert.match(manual, /id="tDataAccessAll" checked/);
+  assert.match(manual, /Access all my groups, contacts and merchants/);
+  assert.doesNotMatch(manual, /name="tGroupMode"|class="t-group"|id="tUncat"/);
   assert.match(manual, /class="t-story" value="process_inbox" checked/);
   assert.doesNotMatch(manual, /human:approve|tOffline/);
   // Raw machine scopes appear only inside the Advanced <details> disclosure.
@@ -245,10 +286,11 @@ test('permission controls keep group, Uncategorized and persistent OAuth access 
   assert.doesNotMatch(beforeAdvanced, /<code>cases:read<\/code>/);
 
   const oauth = renderPermissionFields(policy, 'oc', groups, true);
+  assert.match(oauth, /id="ocDataAccessAll" checked/);
   assert.match(oauth, /id="ocOffline"/);
   assert.doesNotMatch(oauth, /class="oc-scope" value="offline_access"/);
 
-  // Edit mode pre-populates existing values and enables group checkboxes only for selected mode.
+  // Edit mode preserves an existing restricted boundary without silently expanding it.
   const edit = renderPermissionFields(policy, 'eoc', groups, true, {
     scopes: ['cases:read', 'attachments:read', 'offline_access'],
     group_access_mode: 'selected',
@@ -256,14 +298,17 @@ test('permission controls keep group, Uncategorized and persistent OAuth access 
     allow_uncategorized: true,
     offline_access: true,
   });
-  assert.match(edit, /type="radio" name="eocGroupMode" value="selected" checked/);
-  assert.match(edit, /class="eoc-group" value="g1" checked/);
-  assert.doesNotMatch(edit, /class="eoc-group" value="g1" checked disabled/);
-  assert.match(edit, /id="eocUncat" checked/);
+  assert.match(edit, /id="eocDataAccessAll"\s*>/);
+  assert.doesNotMatch(edit, /id="eocDataAccessAll" checked/);
+  assert.match(edit, /id="eocLegacyBoundary"/);
+  assert.match(edit, /data-group-mode="selected"/);
+  assert.match(edit, /data-group-ids="g1"/);
+  assert.match(edit, /data-allow-uncat="true"/);
   assert.match(edit, /id="eocOffline" checked/);
   assert.match(edit, /class="eoc-scope" value="attachments:read" checked/);
   assert.doesNotMatch(edit, /class="eoc-scope" value="cases:read" checked/);
 
+  assert.equal(credentialBoundaryText({ group_access_mode: 'all', allowed_group_ids: [], allow_uncategorized: true }, groups), 'All my groups, contacts and merchants (incl. private)');
   assert.equal(credentialBoundaryText({ group_access_mode: 'none', allowed_group_ids: [], allow_uncategorized: true }, groups), 'No groups / Uncategorized allowed');
   assert.equal(credentialBoundaryText({ group_access_mode: 'selected', allowed_group_ids: ['g1'], allow_uncategorized: false }, groups), 'Household / No Uncategorized');
   assert.equal(credentialBoundaryText({ allowed_group_ids: [], allow_uncategorized: false }, groups), 'All accessible groups / No Uncategorized');

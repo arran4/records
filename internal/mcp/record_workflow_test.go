@@ -3,6 +3,7 @@ package mcpserver_test
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -101,7 +102,7 @@ func TestRecordOrientedWorkflowToolsAndValidation(t *testing.T) {
 	defer ts.Close()
 
 	session := connectMCP(t, ts.URL, rawTok)
-	imgB64, imgSum, _ := receiptImage(t, "grocer.png")
+	imgB64, imgSum, imgRaw := receiptImage(t, "grocer.png")
 
 	// 1. Capture validation: empty capture rejected.
 	if msg := callExpectError(t, session, "records_capture_record", map[string]any{}); !strings.Contains(msg, "empty_capture") && !strings.Contains(msg, "at least one") {
@@ -257,6 +258,53 @@ func TestRecordOrientedWorkflowToolsAndValidation(t *testing.T) {
 	})
 	if len(factsOnly["outcomes"].([]any)) != 1 {
 		t.Fatalf("expected facts-only capture to succeed, got %+v", factsOnly)
+	}
+
+	// 6. Staged evidence-only capture is not empty. Both aliases must share
+	// the attachment handling and idempotency contract introduced by PR #60.
+	for _, toolName := range []string{"records_capture_record", "records_capture_case"} {
+		t.Run(toolName+"_staged_evidence", func(t *testing.T) {
+			prepared := callJSONMap(t, session, "records_prepare_evidence_upload", map[string]any{
+				"filename":        "grocer.png",
+				"mime_type":       "image/png",
+				"expected_sha256": imgSum,
+			})
+			artifactID := prepared["artifact_id"].(string)
+			url := rewriteToTestServer(t, prepared["upload_url"].(string), ts.URL)
+			resp, body := doMultipartUpload(t, url, "grocer.png", imgRaw, "")
+			if resp.StatusCode != http.StatusOK || body["sha256"] != imgSum {
+				t.Fatalf("staged upload failed: %d %v", resp.StatusCode, body)
+			}
+			args := map[string]any{
+				"artifact_ids":    []string{artifactID},
+				"expect_evidence": true,
+				"idempotency_key": "staged-" + toolName,
+			}
+			got := callJSONMap(t, session, toolName, args)
+			outcomes := got["outcomes"].([]any)
+			if len(outcomes) != 1 || got["evidence_status"] != "retained" {
+				t.Fatalf("expected one retained staged artifact: %+v", got)
+			}
+			createdID := outcomes[0].(map[string]any)["record_id"].(string)
+			read := callJSONMap(t, session, "records_get_record", map[string]any{"record_id": createdID})
+			attachments := read["record"].(map[string]any)["attachments"].([]any)
+			if len(attachments) != 1 || attachments[0].(map[string]any)["sha256"] != imgSum {
+				t.Fatalf("expected exact staged evidence: %+v", attachments)
+			}
+			// Retry through the other alias without creating another record.
+			otherName := "records_capture_case"
+			if toolName == otherName {
+				otherName = "records_capture_record"
+			}
+			replayed := callJSONMap(t, session, otherName, args)
+			if replayed["replayed"] != true || replayed["outcomes"].([]any)[0].(map[string]any)["record_id"] != createdID {
+				t.Fatalf("expected shared capture idempotency: %+v", replayed)
+			}
+		})
+	}
+	if !strings.Contains(strings.Join(toStrings(noteOnly["upload_options"]), " "), "records_prepare_evidence_upload") ||
+		!strings.Contains(strings.Join(toStrings(noteOnly["next_steps"]), " "), "records_prepare_evidence_upload") {
+		t.Fatalf("expected both upload options and next steps to advertise staged uploads: %+v", noteOnly)
 	}
 }
 

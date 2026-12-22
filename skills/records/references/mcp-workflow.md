@@ -79,7 +79,11 @@ Original evidence bytes on the server remain immutable regardless of how preview
 
 ## 5. Receipt photos: capture and itemise in one call
 
-Local stdio servers (`records mcp`) accept `files[].path` (absolute) so the original bytes are stored verbatim without being re-typed by the model. Hosted HTTP servers do not read server paths; send `content_base64`, or, if the client cannot transmit the image, have the user upload it in the web inbox and process the queue (section 6).
+When inline base64 transfer is unavailable but the client can issue HTTP requests, call `records_prepare_evidence_upload` to obtain a short-lived `upload_url` (supports direct binary `PUT` or `multipart/form-data` `POST` with a `file` field):
+- **Before record creation:** omit `record_id`, upload bytes to `upload_url`, then pass the returned `artifact_id` values in `records_capture_record` (or `records_capture_case`) `artifact_ids`.
+- **After record creation:** pass `record_id`, upload bytes to `upload_url`, and the file attaches directly to that existing record with no second MCP call.
+
+Local stdio servers (`records mcp`) accept `files[].path` (absolute) so the original bytes are stored verbatim without being re-typed by the model. Hosted HTTP servers do not read server paths; send `content_base64`, use `records_prepare_evidence_upload`, or pass `expect_evidence: true` and share `attach_url` so the user can attach the original in the web UI.
 
 ```json
 {
@@ -97,7 +101,7 @@ Local stdio servers (`records mcp`) accept `files[].path` (absolute) so the orig
 }
 ```
 
-The result lists each record with `outcomes[].record_id`, `record_url`, `next_steps`, `attachments[].sha256`, `approval_state: "pending_review"` and `validation` (`discrepancies` need review; `warnings` are advisory completeness notes). Record-oriented tools (`records_capture_record`, `records_get_record`, `records_search_records`) accept `record_id` and coexist with compatibility aliases (`records_capture_case`, `records_get_case`, `records_search_cases`). Supplying `group_id` requires `scope_kind: "group"`; empty captures are rejected. Negative discount/adjustment lines use `kind: "discount"` or `"adjustment"`. Resending the same `idempotency_key` and payload returns the same record with `replayed: true`; this is not an exactly-once guarantee for concurrent duplicate calls.
+The result lists each record with `outcomes[].record_id`, `record_url`, `next_steps`, `attachments[].sha256`, `approval_state: "pending_review"` and `validation` (`discrepancies` need review; `warnings` are advisory completeness notes). Record-oriented tools (`records_capture_record`, `records_get_record`, `records_search_records`) accept `record_id` and coexist with compatibility aliases (`records_capture_case`, `records_get_case`, `records_search_cases`). Supplying `group_id` requires `scope_kind: "group"`; empty captures without files, staged artifacts, facts or a capture note are rejected. Negative discount/adjustment lines use `kind: "discount"` or `"adjustment"`. Resending the same `idempotency_key` and payload returns the same record with `replayed: true`; this is not an exactly-once guarantee for concurrent duplicate calls.
 
 ## 6. Submitting a Proposal Example
 

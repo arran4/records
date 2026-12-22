@@ -115,9 +115,6 @@ func (s *Records) MoveCaseScope(ctx context.Context, actor *domain.Actor, caseID
 		}
 
 		facts := state.Facts
-		if in.Scope.Kind == domain.ScopeUncategorized && facts.SplitEnabled {
-			facts.SplitEnabled = false
-		}
 		validation := ValidateAndNormalizeFacts(&facts, in.Scope)
 		if len(validation.BlockingErrors) > 0 {
 			return domain.ValidationError("invalid_facts", strings.Join(validation.BlockingErrors, "; "), map[string]any{
@@ -555,6 +552,11 @@ func (s *Records) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 		if err := s.canonicalizeFactsVendorTx(ctx, q, actor, scope, &facts); err != nil {
 			return err
 		}
+		now := nowUTC()
+		resolvedContactIDs, err := s.resolveProposedContactsTx(ctx, q, ownerAccountID, &facts, now)
+		if err != nil {
+			return err
+		}
 		validation := ValidateAndNormalizeFacts(&facts, scope)
 		if len(validation.BlockingErrors) > 0 {
 			return domain.ValidationError("blocking_validation_errors", strings.Join(validation.BlockingErrors, "; "), map[string]any{
@@ -571,7 +573,6 @@ func (s *Records) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 			})
 		}
 
-		now := nowUTC()
 		appState := domain.StateApproved
 		revKind := "approved"
 		var finUnres int64
@@ -580,6 +581,9 @@ func (s *Records) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 		evComment := strings.TrimSpace(in.Reason)
 		evPayload := map[string]any{
 			"revision_number": state.MaxRevNum + 1,
+		}
+		if len(resolvedContactIDs) > 0 {
+			evPayload["resolved_contact_ids"] = resolvedContactIDs
 		}
 		if skippedAI {
 			evPayload["skipped_ai"] = true
@@ -941,4 +945,102 @@ func (s *Records) updateCaseFactsAndStateTx(
 		UpdatedAt:          now,
 		ID:                 caseID,
 	})
+}
+
+// resolveProposedContactsTx matches or creates owner-scoped contacts declared in
+// facts.ProposedContacts during human approval only. Existing contacts are never
+// mutated; matching is case-insensitive on non-empty email or display_name.
+func (s *Records) resolveProposedContactsTx(ctx context.Context, q *sqlc.Queries, ownerAccountID string, facts *domain.RecordFacts, now string) ([]string, error) {
+	if len(facts.ProposedContacts) == 0 {
+		return nil, nil
+	}
+	existing, err := q.ListContactsByOwner(ctx, ownerAccountID)
+	if err != nil {
+		return nil, fmt.Errorf("list contacts for proposed resolution: %w", err)
+	}
+	rewrite := map[string]domain.PartyRef{}
+	resolvedIDs := make([]string, 0, len(facts.ProposedContacts))
+	for i := range facts.ProposedContacts {
+		pc := &facts.ProposedContacts[i]
+		pc.TempID = strings.TrimSpace(pc.TempID)
+		pc.DisplayName = strings.TrimSpace(pc.DisplayName)
+		pc.Email = strings.TrimSpace(strings.ToLower(pc.Email))
+		pc.Notes = strings.TrimSpace(pc.Notes)
+		if pc.TempID == "" || pc.DisplayName == "" {
+			continue
+		}
+		if pc.ResolvedContactID != "" {
+			continue
+		}
+		var matchedID, matchedName string
+		for _, c := range existing {
+			if pc.Email != "" && c.Email != "" && strings.EqualFold(c.Email, pc.Email) {
+				matchedID = c.ID
+				matchedName = c.DisplayName
+				break
+			}
+		}
+		if matchedID == "" {
+			for _, c := range existing {
+				if strings.EqualFold(strings.TrimSpace(c.DisplayName), pc.DisplayName) {
+					matchedID = c.ID
+					matchedName = c.DisplayName
+					break
+				}
+			}
+		}
+		if matchedID == "" {
+			matchedID = id.New()
+			matchedName = pc.DisplayName
+			if err := q.InsertContact(ctx, sqlc.InsertContactParams{
+				ID:             matchedID,
+				OwnerAccountID: ownerAccountID,
+				DisplayName:    matchedName,
+				Email:          pc.Email,
+				Notes:          pc.Notes,
+				CreatedAt:      now,
+				UpdatedAt:      now,
+			}); err != nil {
+				return nil, fmt.Errorf("create proposed contact %q: %w", pc.DisplayName, err)
+			}
+			existing = append(existing, sqlc.ListContactsByOwnerRow{
+				ID:             matchedID,
+				OwnerAccountID: ownerAccountID,
+				DisplayName:    matchedName,
+				Email:          pc.Email,
+				Notes:          pc.Notes,
+				CreatedAt:      now,
+				UpdatedAt:      now,
+			})
+		}
+		pc.ResolvedContactID = matchedID
+		rewrite[pc.TempID] = domain.PartyRef{Kind: domain.PartyContact, ID: matchedID, Label: matchedName}
+		resolvedIDs = append(resolvedIDs, matchedID)
+	}
+	if len(rewrite) == 0 {
+		return nil, nil
+	}
+	rewriteRef := func(ref domain.PartyRef) domain.PartyRef {
+		if ref.Kind == domain.PartyContact {
+			if target, ok := rewrite[ref.ID]; ok {
+				return target
+			}
+		}
+		return ref
+	}
+	for i := range facts.Funding {
+		facts.Funding[i].Payer = rewriteRef(facts.Funding[i].Payer)
+	}
+	for i := range facts.Allocations {
+		facts.Allocations[i].Participant = rewriteRef(facts.Allocations[i].Participant)
+	}
+	for i := range facts.Lines {
+		for j := range facts.Lines[i].Allocations {
+			facts.Lines[i].Allocations[j].Participant = rewriteRef(facts.Lines[i].Allocations[j].Participant)
+		}
+	}
+	for i := range facts.AssetProposals {
+		facts.AssetProposals[i].Owner = rewriteRef(facts.AssetProposals[i].Owner)
+	}
+	return resolvedIDs, nil
 }

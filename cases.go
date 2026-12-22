@@ -10,6 +10,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
@@ -32,6 +33,7 @@ type CaptureCaseInput struct {
 	CaptureNote    string                `json:"capture_note,omitempty"`
 	Facts          *domain.RecordFacts   `json:"facts,omitempty"`
 	Files          []CaptureFileInput    `json:"-"`
+	ArtifactIDs    []string              `json:"artifact_ids,omitempty"`
 	SeparateCases  bool                  `json:"separate_cases,omitempty"`
 	Model          string                `json:"model,omitempty"`
 	RawExtraction  map[string]any        `json:"raw_extraction,omitempty"`
@@ -68,12 +70,64 @@ func (s *Records) CaptureCases(ctx context.Context, actor *domain.Actor, in Capt
 		return nil, domain.ValidationError("invalid_processing_mode", fmt.Sprintf("invalid processing_mode %q", in.ProcessingMode), nil)
 	}
 
-	// Preflight file roles and facts validation BEFORE persisting any blob files.
+	// Preflight file roles, staged artifact IDs, and facts validation BEFORE persisting any blob files.
 	for _, f := range in.Files {
 		role := nonEmptyRole(f.Role)
 		if role != storage.RoleOriginal && role != storage.RolePreview {
 			return nil, domain.ValidationError("invalid_role", "attachment role must be original or preview", nil)
 		}
+	}
+	stagedMetas := make([]storedFileMeta, 0, len(in.ArtifactIDs))
+	seenArtifacts := make(map[string]bool, len(in.ArtifactIDs))
+	for _, rawID := range in.ArtifactIDs {
+		artID := strings.TrimSpace(rawID)
+		if artID == "" {
+			continue
+		}
+		if seenArtifacts[artID] {
+			return nil, domain.ValidationError("duplicate_artifact_id", fmt.Sprintf("duplicate artifact_id %q", artID), nil)
+		}
+		seenArtifacts[artID] = true
+		uRow, err := s.q.GetEvidenceUploadByID(ctx, artID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, domain.ValidationError("artifact_not_found", fmt.Sprintf("upload artifact %q not found", artID), nil)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if uRow.OwnerAccountID != actor.AccountID {
+			return nil, domain.ValidationError("artifact_not_found", fmt.Sprintf("upload artifact %q not found", artID), nil)
+		}
+		if uRow.CaseID.Valid && uRow.CaseID.String != "" {
+			return nil, domain.ValidationError("artifact_already_attached", fmt.Sprintf("upload artifact %q is already bound to another record", artID), nil)
+		}
+		switch uRow.State {
+		case "uploaded":
+		case "pending":
+			if exp, pErr := time.Parse(time.RFC3339Nano, uRow.ExpiresAt); pErr == nil && s.now().After(exp) {
+				return nil, domain.ValidationError("upload_expired", fmt.Sprintf("upload artifact %q expired before upload completed", artID), nil)
+			}
+			return nil, domain.ValidationError("artifact_not_uploaded", fmt.Sprintf("upload artifact %q has not received file bytes yet", artID), nil)
+		case "attached":
+			return nil, domain.ValidationError("artifact_already_attached", fmt.Sprintf("upload artifact %q is already attached to a record", artID), nil)
+		default:
+			return nil, domain.ValidationError("invalid_artifact_state", fmt.Sprintf("upload artifact %q has invalid state %q", artID, uRow.State), nil)
+		}
+		if uRow.SizeBytes <= 0 || uRow.Sha256 == "" {
+			return nil, domain.ValidationError("empty_file_payload", fmt.Sprintf("upload artifact %q has no stored bytes", artID), nil)
+		}
+		stagedMetas = append(stagedMetas, storedFileMeta{
+			blob: &storage.StoredBlob{
+				SHA256:      uRow.Sha256,
+				SizeBytes:   uRow.SizeBytes,
+				MimeType:    uRow.MimeType,
+				DisplayName: uRow.Filename,
+			},
+			role:        storage.Role(uRow.Role),
+			derivedFrom: uRow.DerivedFromID.String,
+			source:      "upload_url",
+			artifactID:  uRow.ID,
+		})
 	}
 	if in.Facts != nil {
 		raw, err := json.Marshal(in.Facts)
@@ -106,24 +160,7 @@ func (s *Records) CaptureCases(ctx context.Context, actor *domain.Actor, in Capt
 		storedFiles = append(storedFiles, sb)
 	}
 
-	if in.SeparateCases && len(storedFiles) > 1 {
-		out := make([]domain.Case, 0, len(storedFiles))
-		for i, sb := range storedFiles {
-			c, err := s.createSingleCase(ctx, actor, in, []storedFileMeta{{
-				blob:        sb,
-				role:        nonEmptyRole(in.Files[i].Role),
-				derivedFrom: in.Files[i].DerivedFrom,
-				source:      nonEmptyStr(in.Files[i].Source, "capture"),
-			}})
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, *c)
-		}
-		return out, nil
-	}
-
-	metas := make([]storedFileMeta, 0, len(storedFiles))
+	metas := make([]storedFileMeta, 0, len(storedFiles)+len(stagedMetas))
 	for i, sb := range storedFiles {
 		metas = append(metas, storedFileMeta{
 			blob:        sb,
@@ -131,6 +168,19 @@ func (s *Records) CaptureCases(ctx context.Context, actor *domain.Actor, in Capt
 			derivedFrom: in.Files[i].DerivedFrom,
 			source:      nonEmptyStr(in.Files[i].Source, "capture"),
 		})
+	}
+	metas = append(metas, stagedMetas...)
+
+	if in.SeparateCases && len(metas) > 1 {
+		out := make([]domain.Case, 0, len(metas))
+		for _, m := range metas {
+			c, err := s.createSingleCase(ctx, actor, in, []storedFileMeta{m})
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, *c)
+		}
+		return out, nil
 	}
 	c, err := s.createSingleCase(ctx, actor, in, metas)
 	if err != nil {
@@ -144,6 +194,7 @@ type storedFileMeta struct {
 	role        storage.Role
 	derivedFrom string
 	source      string
+	artifactID  string
 }
 
 func nonEmptyRole(r storage.Role) storage.Role {
@@ -251,6 +302,15 @@ func (s *Records) createSingleCase(ctx context.Context, actor *domain.Actor, in 
 		for _, f := range files {
 			attID := id.New()
 			attIDs = append(attIDs, attID)
+			if f.artifactID != "" {
+				curUpload, err := q.GetEvidenceUploadByID(ctx, f.artifactID)
+				if err != nil {
+					return err
+				}
+				if curUpload.OwnerAccountID != actor.AccountID || curUpload.State != "uploaded" || (curUpload.CaseID.Valid && curUpload.CaseID.String != "") {
+					return domain.ConflictError("artifact_already_attached", fmt.Sprintf("upload artifact %q is no longer available to attach", f.artifactID), nil)
+				}
+			}
 			if err := q.InsertAttachment(ctx, sqlc.InsertAttachmentParams{
 				ID:                attID,
 				CaseID:            caseID,
@@ -265,6 +325,20 @@ func (s *Records) createSingleCase(ctx context.Context, actor *domain.Actor, in 
 				CreatedAt:         now,
 			}); err != nil {
 				return fmt.Errorf("insert attachment: %w", err)
+			}
+			if f.artifactID != "" {
+				if err := q.MarkEvidenceUploadAttached(ctx, sqlc.MarkEvidenceUploadAttachedParams{
+					CaseID:       nullStr(caseID),
+					AttachmentID: nullStr(attID),
+					Sha256:       f.blob.SHA256,
+					MimeType:     f.blob.MimeType,
+					SizeBytes:    f.blob.SizeBytes,
+					UploadedAt:   nullStr(now),
+					AttachedAt:   nullStr(now),
+					ID:           f.artifactID,
+				}); err != nil {
+					return fmt.Errorf("mark staged artifact attached: %w", err)
+				}
 			}
 		}
 
@@ -991,20 +1065,35 @@ func (s *Records) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain
 	_ = json.Unmarshal([]byte(revRow.QuestionsJson), &c.Questions)
 	_ = json.Unmarshal([]byte(revRow.ValidationJson), &c.Validation)
 
-	// Hydrate party labels for UI/API clarity.
+	// Hydrate party labels for UI/API clarity, flagging unresolved proposed contacts.
+	proposedLabels := make(map[string]string, len(c.Facts.ProposedContacts))
+	for _, pc := range c.Facts.ProposedContacts {
+		if pc.ResolvedContactID == "" && pc.TempID != "" && pc.DisplayName != "" {
+			proposedLabels[pc.TempID] = fmt.Sprintf("%s (proposed contact)", pc.DisplayName)
+		}
+	}
+	resolveRef := func(ref domain.PartyRef) domain.PartyRef {
+		if ref.Kind == domain.PartyContact {
+			if lbl, ok := proposedLabels[ref.ID]; ok {
+				ref.Label = lbl
+				return ref
+			}
+		}
+		return s.resolvePartyLabel(ctx, q, ref)
+	}
 	for i := range c.Facts.Funding {
-		c.Facts.Funding[i].Payer = s.resolvePartyLabel(ctx, q, c.Facts.Funding[i].Payer)
+		c.Facts.Funding[i].Payer = resolveRef(c.Facts.Funding[i].Payer)
 	}
 	for i := range c.Facts.Allocations {
-		c.Facts.Allocations[i].Participant = s.resolvePartyLabel(ctx, q, c.Facts.Allocations[i].Participant)
+		c.Facts.Allocations[i].Participant = resolveRef(c.Facts.Allocations[i].Participant)
 	}
 	for i := range c.Facts.Lines {
 		for j := range c.Facts.Lines[i].Allocations {
-			c.Facts.Lines[i].Allocations[j].Participant = s.resolvePartyLabel(ctx, q, c.Facts.Lines[i].Allocations[j].Participant)
+			c.Facts.Lines[i].Allocations[j].Participant = resolveRef(c.Facts.Lines[i].Allocations[j].Participant)
 		}
 	}
 	for i := range c.Facts.AssetProposals {
-		c.Facts.AssetProposals[i].Owner = s.resolvePartyLabel(ctx, q, c.Facts.AssetProposals[i].Owner)
+		c.Facts.AssetProposals[i].Owner = resolveRef(c.Facts.AssetProposals[i].Owner)
 	}
 
 	// Load attachments.

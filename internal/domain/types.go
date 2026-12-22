@@ -342,6 +342,17 @@ type AttributeValue struct {
 	Confidence string `json:"confidence,omitempty"`
 }
 
+// ProposedContact describes a contact referenced in a record's funding, allocations,
+// or asset ownership that has not yet been created in the owner's contact list.
+// Contacts are created (or matched without mutation) only when a human approves.
+type ProposedContact struct {
+	TempID            string `json:"temp_id"`
+	DisplayName       string `json:"display_name"`
+	Email             string `json:"email,omitempty"`
+	Notes             string `json:"notes,omitempty"`
+	ResolvedContactID string `json:"resolved_contact_id,omitempty"`
+}
+
 type RecordFacts struct {
 	DocumentKind       DocumentKind  `json:"document_kind"`
 	VendorID           string        `json:"vendor_id,omitempty"`
@@ -362,12 +373,13 @@ type RecordFacts struct {
 	// Itemisation records extraction completeness: complete, partial,
 	// summary_only (document has no purchase lines) or unreadable. Empty means
 	// not yet attempted. It is never a substitute for lines when they are legible.
-	Itemisation    string                    `json:"itemisation,omitempty"`
-	Funding        []Contribution            `json:"funding,omitempty"`
-	SplitEnabled   bool                      `json:"split_enabled,omitempty"`
-	Allocations    []Allocation              `json:"allocations,omitempty"` // optional whole-expense allocations
-	AssetProposals []AssetProposal           `json:"asset_proposals,omitempty"`
-	Attributes     map[string]AttributeValue `json:"attributes,omitempty"`
+	Itemisation      string                    `json:"itemisation,omitempty"`
+	Funding          []Contribution            `json:"funding,omitempty"`
+	SplitEnabled     bool                      `json:"split_enabled,omitempty"`
+	Allocations      []Allocation              `json:"allocations,omitempty"` // optional whole-expense allocations
+	ProposedContacts []ProposedContact         `json:"proposed_contacts,omitempty"`
+	AssetProposals   []AssetProposal           `json:"asset_proposals,omitempty"`
+	Attributes       map[string]AttributeValue `json:"attributes,omitempty"`
 }
 
 type Discrepancy struct {
@@ -406,6 +418,31 @@ type Attachment struct {
 	Source            string `json:"source"`
 	UploadedByActorID string `json:"uploaded_by_actor_id"`
 	CreatedAt         string `json:"created_at"`
+}
+
+// EvidenceUpload represents a short-lived scoped upload target for direct binary PUT or multipart POST.
+// When RecordID is empty, uploaded bytes are staged under ArtifactID until passed to capture;
+// when RecordID is set, uploading attaches the evidence directly to that existing record.
+type EvidenceUpload struct {
+	ArtifactID     string   `json:"artifact_id"`
+	Status         string   `json:"status"` // pending | uploaded | attached | expired
+	Role           string   `json:"role"`   // original | preview
+	RecordID       string   `json:"record_id,omitempty"`
+	AttachmentID   string   `json:"attachment_id,omitempty"`
+	Filename       string   `json:"filename"`
+	MimeType       string   `json:"mime_type,omitempty"`
+	SizeBytes      int64    `json:"size_bytes"`
+	SHA256         string   `json:"sha256,omitempty"`
+	MaxBytes       int64    `json:"max_bytes"`
+	ExpectedSHA256 string   `json:"expected_sha256,omitempty"`
+	UploadURL      string   `json:"upload_url,omitempty"`
+	UploadMethods  []string `json:"upload_methods,omitempty"`
+	RecordURL      string   `json:"record_url,omitempty"`
+	AttachURL      string   `json:"attach_url,omitempty"`
+	ExpiresAt      string   `json:"expires_at"`
+	UploadedAt     string   `json:"uploaded_at,omitempty"`
+	AttachedAt     string   `json:"attached_at,omitempty"`
+	CreatedAt      string   `json:"created_at"`
 }
 
 type CaseRevision struct {

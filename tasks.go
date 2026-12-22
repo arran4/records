@@ -329,13 +329,8 @@ func (s *Records) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 		if err := s.canonicalizeFactsVendorTx(ctx, q, actor, scope, &facts); err != nil {
 			return err
 		}
-		// Keep split_enabled valid for current scope during proposal; if agent proposed split on uncategorized,
-		// normalize/validate against suggested_scope only as a suggestion, never silently moving scope!
-		valScope := scope
-		if in.SuggestedScope != nil && facts.SplitEnabled {
-			valScope = *in.SuggestedScope
-		}
-		validation := ValidateAndNormalizeFacts(&facts, valScope)
+		// Splits are independent of filing scope; validate against the current scope.
+		validation := ValidateAndNormalizeFacts(&facts, scope)
 		if len(validation.BlockingErrors) > 0 {
 			return domain.ValidationError("invalid_proposal_facts", strings.Join(validation.BlockingErrors, "; "), map[string]any{
 				"blocking_errors": validation.BlockingErrors,

@@ -88,13 +88,18 @@ export function buildPartyOptions(c, authActor, ctx) {
   for (const ct of ctx?.contacts || []) {
     add('contact', ct.id, `${ct.display_name} (Contact)`);
   }
+  for (const pc of c?.facts?.proposed_contacts || []) {
+    if (!pc.resolved_contact_id && pc.temp_id && pc.display_name) {
+      add('contact', pc.temp_id, `${pc.display_name} (Proposed contact)`);
+    }
+  }
   add('unknown', '', 'Unknown');
   return out;
 }
 
-export function buildSplitMembers(c, authActor, ctx) {
-  if (!c || c.scope?.kind !== 'group') return [];
-  const g = (ctx?.groups || []).find((x) => x.id === c.scope.group_id);
+export function buildGroupShorthandMembers(groupId, authActor, ctx) {
+  if (!groupId) return [];
+  const g = (ctx?.groups || []).find((x) => x.id === groupId);
   if (!g) return [];
   return (g.members || []).map((m) => ({
     kind: m.party_kind,
@@ -102,6 +107,110 @@ export function buildSplitMembers(c, authActor, ctx) {
     label: m.account_id === authActor?.account_id ? `${m.display_name} (You)` : m.display_name,
     key: `${m.party_kind}:${m.party_id}`,
   }));
+}
+
+function resolveParticipantLabel(ref, authActor, ctx, proposedByTempId) {
+  if (ref.kind === 'member' && ref.id === authActor?.account_id) {
+    return `${authActor.display_name} (You)`;
+  }
+  if (ref.kind === 'contact') {
+    const pc = proposedByTempId.get(ref.id);
+    if (pc) return `${pc.display_name} (Proposed contact)`;
+    const ct = (ctx?.contacts || []).find((x) => x.id === ref.id);
+    if (ct) return `${ct.display_name} (Contact)`;
+  }
+  for (const g of ctx?.groups || []) {
+    if (ref.kind === 'group' && g.id === ref.id) return `${g.display_name} (Group)`;
+    const m = (g.members || []).find((x) => x.party_kind === ref.kind && x.party_id === ref.id);
+    if (m) return m.account_id === authActor?.account_id ? `${m.display_name} (You)` : m.display_name;
+  }
+  return ref.label || ref.id || 'Unknown';
+}
+
+export function buildSplitParticipants(c, authActor, ctx) {
+  const f = c?.facts;
+  if (!f) return [];
+  const proposedByTempId = new Map(
+    (f.proposed_contacts || [])
+      .filter((pc) => !pc.resolved_contact_id && pc.temp_id && pc.display_name)
+      .map((pc) => [pc.temp_id, pc]),
+  );
+  const out = [];
+  const seen = new Set();
+  const pushRef = (ref) => {
+    if (!ref?.kind || !ref?.id) return;
+    const key = `${ref.kind}:${ref.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({
+      kind: ref.kind,
+      id: ref.id,
+      label: resolveParticipantLabel(ref, authActor, ctx, proposedByTempId),
+      key,
+    });
+  };
+  for (const a of f.allocations || []) pushRef(a.participant);
+  for (const ln of f.lines || []) {
+    for (const a of ln.allocations || []) pushRef(a.participant);
+  }
+  return out;
+}
+
+export function addSplitParticipants(facts, allocScope, participants) {
+  if (!facts) return facts;
+  facts.split_enabled = true;
+  const list = Array.isArray(participants) ? participants : [];
+  if (allocScope === 'whole') {
+    facts.allocations = Array.isArray(facts.allocations) ? facts.allocations : [];
+    for (const p of list) {
+      const key = p.key || `${p.kind}:${p.id}`;
+      if (!facts.allocations.some((x) => `${x.participant?.kind}:${x.participant?.id}` === key)) {
+        facts.allocations.push({
+          participant: { kind: p.kind, id: p.id },
+          method: 'shares',
+          value: '1',
+        });
+      }
+    }
+  } else {
+    facts.lines = Array.isArray(facts.lines) ? facts.lines : [];
+    for (const ln of facts.lines) {
+      ln.allocations = Array.isArray(ln.allocations) ? ln.allocations : [];
+      for (const p of list) {
+        const key = p.key || `${p.kind}:${p.id}`;
+        if (!ln.allocations.some((x) => `${x.participant?.kind}:${x.participant?.id}` === key)) {
+          ln.allocations.push({
+            participant: { kind: p.kind, id: p.id },
+            line_id: ln.id,
+            method: 'shares',
+            value: '1',
+          });
+        }
+      }
+    }
+  }
+  return facts;
+}
+
+export function removeSplitParticipant(facts, allocScope, partyKey) {
+  if (!facts || !partyKey) return facts;
+  const keep = (x) => `${x.participant?.kind}:${x.participant?.id}` !== partyKey;
+  if (allocScope === 'whole') {
+    facts.allocations = (facts.allocations || []).filter(keep);
+  } else {
+    for (const ln of facts.lines || []) {
+      ln.allocations = (ln.allocations || []).filter(keep);
+    }
+  }
+  return facts;
+}
+
+export function buildSplitMembers(c, authActor, ctx) {
+  if (c?.scope?.kind === 'group') {
+    const members = buildGroupShorthandMembers(c.scope.group_id, authActor, ctx);
+    if (members.length) return members;
+  }
+  return buildSplitParticipants(c, authActor, ctx);
 }
 
 export function upsertAllocationList(allocs, partyKey, method, value, lineId = null) {
@@ -280,9 +389,12 @@ export function renderPermissionFields(policy, prefix, groups, oauth = false, in
       if (story.implemented && story.default) checkedStories.add(story.id);
     }
   }
-  const groupMode = initial?.group_access_mode || 'none';
-  const selectedGroups = new Set(initial?.allowed_group_ids || []);
-  const allowUncat = Boolean(initial?.allow_uncategorized);
+  const groupMode = initial?.group_access_mode || (initial ? 'none' : 'all');
+  const selectedGroups = Array.isArray(initial?.allowed_group_ids) ? initial.allowed_group_ids : [];
+  const allowUncat = initial ? Boolean(initial.allow_uncategorized) : true;
+  const allDataChecked = initial ? (groupMode === 'all' && allowUncat) : true;
+  const hasLegacyRestriction = Boolean(initial && !allDataChecked && (groupMode !== 'none' || allowUncat));
+  const legacyText = hasLegacyRestriction ? credentialBoundaryText(initial, groups) : '';
   const offlineChecked = Boolean(initial?.offline_access || (initial && initScopes.has('offline_access')));
 
   return `
@@ -295,18 +407,12 @@ export function renderPermissionFields(policy, prefix, groups, oauth = false, in
         </label>`).join('')}
     </div>
     <div class="stack" style="gap:6px">
-      <small><b>Group access</b></small>
-      <div class="row wrap" style="gap:12px">
-        <label class="check-row"><input type="radio" name="${prefix}GroupMode" value="none" ${groupMode === 'none' ? 'checked' : ''}> <span>No groups</span></label>
-        <label class="check-row"><input type="radio" name="${prefix}GroupMode" value="all" ${groupMode === 'all' ? 'checked' : ''}> <span>All accessible groups</span></label>
-        <label class="check-row"><input type="radio" name="${prefix}GroupMode" value="selected" ${groupMode === 'selected' ? 'checked' : ''}> <span>Selected groups</span></label>
-      </div>
-      <div class="row wrap" style="gap:10px" data-group-list="${prefix}">
-        ${groups.map((group) => `<label class="check-row"><input type="checkbox" class="${prefix}-group" value="${esc(group.id)}" ${selectedGroups.has(group.id) ? 'checked' : ''} ${groupMode === 'selected' ? '' : 'disabled'}> <span>${esc(group.display_name)}</span></label>`).join('') || '<small>No groups available.</small>'}
-      </div>
-    </div>
-    <div class="stack" style="gap:4px">
-      <label class="check-row"><input type="checkbox" id="${prefix}Uncat" ${allowUncat ? 'checked' : ''}> <span>Allow private Uncategorized records</span></label>
+      <small><b>Data access</b></small>
+      <label class="check-row" style="font-size:0.86rem">
+        <input type="checkbox" id="${prefix}DataAccessAll" ${allDataChecked ? 'checked' : ''}>
+        <span><strong>Access all my groups, contacts and merchants</strong><br><small>Includes your own private Uncategorized records and groups you can access, within your account's visibility rights. Human-only and unreleased human-first records remain concealed.</small></span>
+      </label>
+      ${hasLegacyRestriction ? `<div class="callout" id="${prefix}LegacyBoundary" data-group-mode="${esc(groupMode)}" data-group-ids="${esc(selectedGroups.join(','))}" data-allow-uncat="${allowUncat ? 'true' : 'false'}"><small><strong>Existing restricted boundary preserved:</strong> ${esc(legacyText)}. Leave the box above unchecked to keep this restriction, or check it to explicitly broaden access.</small></div>` : ''}
       ${oauth ? `<label class="check-row"><input type="checkbox" id="${prefix}Offline" ${offlineChecked ? 'checked' : ''}> <span>Allow persistent OAuth access if consented (offline_access)</span></label>` : ''}
     </div>
     <details>
@@ -318,8 +424,12 @@ export function renderPermissionFields(policy, prefix, groups, oauth = false, in
 }
 
 export function credentialBoundaryText(credential, groups) {
+  const mode = credential.group_access_mode;
   const groupNames = (credential.allowed_group_ids || []).map((id) => groups.find((group) => group.id === id)?.display_name || id);
-  const groupAccess = credential.group_access_mode === 'none' ? 'No groups' : groupNames.length ? groupNames.join(', ') : 'All accessible groups';
+  if ((mode === 'all' || (!mode && groupNames.length === 0)) && credential.allow_uncategorized) {
+    return 'All my groups, contacts and merchants (incl. private)';
+  }
+  const groupAccess = mode === 'none' ? 'No groups' : groupNames.length ? groupNames.join(', ') : 'All accessible groups';
   return `${groupAccess} / ${credential.allow_uncategorized ? 'Uncategorized allowed' : 'No Uncategorized'}`;
 }
 

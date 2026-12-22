@@ -32,10 +32,10 @@ const skillResourceURI = "records://skill/SKILL.md"
 const serverInstructions = `Records stores receipt/invoice evidence and proposed facts for human review. You can never approve; every proposal stays pending_review. Never invent merchants, dates, prices, tax or payment details; put doubts in questions.
 
 Workflow A - user gives you receipt photos/documents and asks to add them:
-1. records_get_context (once) to reuse merchant ids/branches, groups and rules. Do not set a group or split unless the user, a note or a rule says so; group membership alone is not split intent. If supplying group_id, always set scope_kind='group'.
-2. For each distinct receipt call records_capture_record once (alias: records_capture_case) with files (original bytes: use path on a local server, else content_base64; never re-type or alter them) AND facts read from the image: document_kind, vendor, record_date, currency, total_minor, tax/discount, and ALL legible purchased lines (description, quantity, unit_price_minor, line_total_minor) in integer minor units, with itemisation=complete|partial|summary_only|unreadable. Do not submit empty captures. For negative discount/adjustment lines, set kind='discount' or 'adjustment' (or record non-negative discounts in discount_minor). Pass questions/comment to annotate proposals. Use a fresh idempotency_key per receipt and reuse it to retry. Several images of one receipt go in one call; separate receipts need separate calls (facts are not copied across records).
+1. records_get_context (once) to reuse merchant ids/branches, groups and rules. Do not set a group or split unless the user, a note or a rule says so; group membership alone is not split intent. If supplying group_id, always set scope_kind='group'. Splitting is independent of filing scope: a private record can be split with individual contacts or proposed_contacts (created only on human approval).
+2. For each distinct receipt call records_capture_record once (alias: records_capture_case) with uploaded artifact_ids or files (original bytes: use path on a local server, else content_base64; never re-type or alter them) AND facts read from the image: document_kind, vendor, record_date, currency, total_minor, tax/discount, and ALL legible purchased lines (description, quantity, unit_price_minor, line_total_minor) in integer minor units, with itemisation=complete|partial|summary_only|unreadable. Do not submit empty captures. For negative discount/adjustment lines, set kind='discount' or 'adjustment' (or record non-negative discounts in discount_minor). Pass questions/comment to annotate proposals. Use a fresh idempotency_key per receipt and reuse it to retry. Several images of one receipt go in one call; separate receipts need separate calls (facts are not copied across records).
 3. Check each result: next_steps, cases[].attachments[].sha256, approval_state=pending_review and validation.discrepancies; fix gaps with records_submit_proposal using the record's revision_id.
-If you cannot read the image bytes or cannot send them, do NOT claim the original was stored: pass expect_evidence=true on records_capture_record (no fabricated bytes) and give the user the returned attach_url to upload the original directly to that record (do not create a duplicate record). You can also attach exact original bytes to an existing record with records_upload_attachment.
+If inline transfer is unavailable but you can access the original bytes and send HTTP requests, call records_prepare_evidence_upload for a short-lived upload_url (direct binary PUT or multipart POST). Pass record_id to attach to an existing record, or omit it and use the successfully uploaded artifact_id in records_capture_record artifact_ids. If original bytes cannot be transferred, do NOT claim they were stored or fabricate bytes: pass expect_evidence=true and give the user the returned attach_url to upload to the existing record without creating a duplicate. You can also attach exact original bytes with records_upload_attachment.
 
 Workflow B - process queued work: records_list_ai_tasks, records_claim_ai_task (lease), records_read_attachment (use the preview or REST for >5 MiB), then records_submit_proposal with base_revision_id and lease_id.
 
@@ -184,11 +184,12 @@ type CaptureCaseInput struct {
 	CaptureNote    string               `json:"capture_note,omitempty" jsonschema:"Context note for the captured record(s)"`
 	SeparateCases  bool                 `json:"separate_cases,omitempty" jsonschema:"When true, create one record per file"`
 	Files          []CaptureFilePayload `json:"files,omitempty" jsonschema:"Optional attached files"`
+	ArtifactIDs    []string             `json:"artifact_ids,omitempty" jsonschema:"Optional artifact_id values already uploaded via records_prepare_evidence_upload (direct PUT or multipart POST) to attach to the new record"`
 	Facts          *domain.RecordFacts  `json:"facts,omitempty" jsonschema:"Optional initial extraction facts (leaves record in pending_review); for negative discount/adjustment lines set kind=discount or adjustment"`
 	Model          string               `json:"model,omitempty" jsonschema:"Optional extracting model identifier"`
 	Questions      []string             `json:"questions,omitempty" jsonschema:"Optional unresolved questions for the human reviewer"`
 	Comment        string               `json:"comment,omitempty" jsonschema:"Optional reviewer-facing annotation stored on the initial capture event"`
-	ExpectEvidence bool                 `json:"expect_evidence,omitempty" jsonschema:"Set true when the user provided a receipt photo or document that should be stored as original evidence. If no files are attached, the response marks evidence_status=missing and returns attach_url."`
+	ExpectEvidence bool                 `json:"expect_evidence,omitempty" jsonschema:"Set true when the user provided a receipt photo or document that should be stored as original evidence. If no files are attached, the response marks evidence_status=missing and returns attach_url and upload_options."`
 	IdempotencyKey string               `json:"idempotency_key,omitempty" jsonschema:"Client-generated unique key per receipt for sequential retry replay (not atomic across concurrent calls); replayed output reflects the original capture snapshot, not later attachments"`
 }
 
@@ -209,8 +210,22 @@ type CaptureCaseOutput struct {
 	RecordURL      string               `json:"record_url,omitempty"`
 	CaseURL        string               `json:"case_url,omitempty"`
 	AttachURL      string               `json:"attach_url,omitempty"`
+	UploadOptions  []string             `json:"upload_options,omitempty"`
 	Outcomes       []CaptureCaseOutcome `json:"outcomes,omitempty"`
 	NextSteps      []string             `json:"next_steps,omitempty"`
+}
+
+type PrepareEvidenceUploadInput struct {
+	RecordID       string `json:"record_id,omitempty" jsonschema:"Optional existing record UUID (alias: case_id). When set, uploading to upload_url attaches directly to that record with no second MCP call."`
+	CaseID         string `json:"case_id,omitempty" jsonschema:"Compatibility alias for record_id"`
+	BaseRevisionID string `json:"base_revision_id,omitempty" jsonschema:"Optional optimistic base revision UUID when attaching to an existing record"`
+	ScopeKind      string `json:"scope_kind,omitempty" jsonschema:"uncategorized (default) or group when staging before record creation"`
+	GroupID        string `json:"group_id,omitempty" jsonschema:"Target group UUID when scope_kind=group"`
+	Filename       string `json:"filename" jsonschema:"Original filename (for example receipt.jpg)"`
+	MimeType       string `json:"mime_type,omitempty" jsonschema:"Declared MIME type (for example image/jpeg, image/png, application/pdf)"`
+	Role           string `json:"role,omitempty" jsonschema:"original (default) or preview; never label a compressed derivative as original"`
+	DerivedFromID  string `json:"derived_from_id,omitempty" jsonschema:"Original attachment UUID when role=preview"`
+	ExpectedSHA256 string `json:"expected_sha256,omitempty" jsonschema:"Optional 64-character hex SHA-256 checksum verified on upload"`
 }
 
 type UploadAttachmentInput struct {
@@ -495,7 +510,7 @@ func buildCaptureOutput(cases []domain.Case, expectEvidence bool, publicURL stri
 		}
 	}
 	if hasMissing {
-		nextSteps = append(nextSteps, "Original evidence was not stored; attach it to the existing record via records_upload_attachment or share attach_url with the user.")
+		nextSteps = append(nextSteps, "Original evidence was not stored; attach it to the existing record via records_prepare_evidence_upload (direct PUT or multipart POST), records_upload_attachment, or share attach_url with the user.")
 	}
 	if hasDiscrepancies {
 		nextSteps = append(nextSteps, "Review validation.discrepancies and update facts via records_submit_proposal using the record's current revision_id.")
@@ -514,6 +529,9 @@ func buildCaptureOutput(cases []domain.Case, expectEvidence bool, publicURL stri
 		out.RecordURL = outcomes[0].RecordURL
 		out.CaseURL = outcomes[0].CaseURL
 		out.AttachURL = outcomes[0].AttachURL
+	}
+	if aggStatus == "missing" {
+		out.UploadOptions = []string{"records_prepare_evidence_upload", "records_upload_attachment", "attach_url"}
 	}
 	return out
 }
@@ -603,8 +621,8 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 			if in.ScopeKind == string(domain.ScopeGroup) && in.GroupID == "" {
 				return nil, nil, formatErr(domain.ValidationError("missing_group_id", "group_id is required when scope_kind is 'group'", nil))
 			}
-			if len(in.Files) == 0 && in.Facts == nil && strings.TrimSpace(in.CaptureNote) == "" {
-				return nil, nil, formatErr(domain.ValidationError("empty_capture", "capture requires at least one of files, facts, or capture_note; do not create empty records", nil))
+			if len(in.Files) == 0 && len(in.ArtifactIDs) == 0 && in.Facts == nil && strings.TrimSpace(in.CaptureNote) == "" {
+				return nil, nil, formatErr(domain.ValidationError("empty_capture", "capture requires at least one of files, artifact_ids, facts, or capture_note; do not create empty records", nil))
 			}
 			scope := domain.Scope{Kind: domain.ScopeKind(in.ScopeKind), GroupID: in.GroupID}
 			if scope.Kind == "" {
@@ -614,7 +632,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 			if err := svc.AuthorizeCapture(ctx, actor, scope); err != nil {
 				return nil, nil, formatErr(err)
 			}
-			if in.Facts != nil && in.SeparateCases && len(in.Files) > 1 {
+			if in.Facts != nil && in.SeparateCases && (len(in.Files)+len(in.ArtifactIDs)) > 1 {
 				return nil, nil, domain.ValidationError("facts_need_one_case", "facts describe a single receipt: capture each receipt with its own call instead of separate_cases", nil)
 			}
 
@@ -633,6 +651,10 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 
 			files := make([]records.CaptureFileInput, 0, len(in.Files))
 			sourceKind := ""
+			if len(in.ArtifactIDs) > 0 {
+				sourceKind = "upload_url"
+			}
+			fileCount := len(in.Files) + len(in.ArtifactIDs)
 			attachmentRole := ""
 			for i, f := range in.Files {
 				sk := classifyFileSource(f.ContentBase64, f.Text, f.Path)
@@ -643,7 +665,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 				}
 				attachmentRole = mergeKind(attachmentRole, string(role))
 				if err := validateFileSource(f.ContentBase64, f.Text, f.Path); err != nil {
-					logEvidenceIngest(ctx, toolName, "rejected", ingestRejectionReason(err, "invalid_source"), len(in.Files), sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
+					logEvidenceIngest(ctx, toolName, "rejected", ingestRejectionReason(err, "invalid_source"), fileCount, sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
 					return nil, nil, formatErr(err)
 				}
 				var rd io.Reader
@@ -652,7 +674,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 				if f.Path != "" {
 					lf, lErr := openLocalRegularFile(localFiles, f.Path, maxBytes)
 					if lErr != nil {
-						logEvidenceIngest(ctx, toolName, "rejected", ingestRejectionReason(lErr, "invalid_path"), len(in.Files), sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
+						logEvidenceIngest(ctx, toolName, "rejected", ingestRejectionReason(lErr, "invalid_path"), fileCount, sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
 						return nil, nil, formatErr(lErr)
 					}
 					if name == "" {
@@ -662,7 +684,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 						data, rErr := readBoundedFile(lf, maxBytes)
 						_ = lf.Close()
 						if rErr != nil {
-							logEvidenceIngest(ctx, toolName, "rejected", ingestRejectionReason(rErr, "invalid_path"), len(in.Files), sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
+							logEvidenceIngest(ctx, toolName, "rejected", ingestRejectionReason(rErr, "invalid_path"), fileCount, sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
 							return nil, nil, formatErr(rErr)
 						}
 						sum := sha256.Sum256(data)
@@ -675,22 +697,22 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 				} else {
 					if name == "" {
 						err := domain.ValidationError("filename_required", "filename is required unless path is given", nil)
-						logEvidenceIngest(ctx, toolName, "rejected", "filename_required", len(in.Files), sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
+						logEvidenceIngest(ctx, toolName, "rejected", "filename_required", fileCount, sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
 						return nil, nil, formatErr(err)
 					}
 					data, dErr := decodeFilePayload(f.ContentBase64, f.Text)
 					if dErr != nil {
-						logEvidenceIngest(ctx, toolName, "rejected", "invalid_base64", len(in.Files), sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
+						logEvidenceIngest(ctx, toolName, "rejected", "invalid_base64", fileCount, sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
 						return nil, nil, fmt.Errorf("invalid base64 for %q: %w", f.Filename, dErr)
 					}
 					if len(data) == 0 {
 						err := domain.ValidationError("empty_file_payload", "file payload cannot be empty (0 bytes)", nil)
-						logEvidenceIngest(ctx, toolName, "rejected", "empty_payload", len(in.Files), sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
+						logEvidenceIngest(ctx, toolName, "rejected", "empty_payload", fileCount, sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
 						return nil, nil, formatErr(err)
 					}
 					if maxBytes > 0 && int64(len(data)) > maxBytes {
 						err := domain.ValidationError("file_too_large", fmt.Sprintf("file exceeds maximum upload size of %d bytes", maxBytes), nil)
-						logEvidenceIngest(ctx, toolName, "rejected", "file_too_large", len(in.Files), sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
+						logEvidenceIngest(ctx, toolName, "rejected", "file_too_large", fileCount, sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
 						return nil, nil, formatErr(err)
 					}
 					if idemKey != "" {
@@ -741,13 +763,14 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 				CaptureNote:    in.CaptureNote,
 				SeparateCases:  in.SeparateCases,
 				Files:          files,
+				ArtifactIDs:    in.ArtifactIDs,
 				Facts:          in.Facts,
 				Model:          in.Model,
 				Questions:      in.Questions,
 				Comment:        in.Comment,
 			})
 			if err != nil {
-				logEvidenceIngest(ctx, toolName, "rejected", ingestRejectionReason(err, "capture_error"), len(in.Files), sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
+				logEvidenceIngest(ctx, toolName, "rejected", ingestRejectionReason(err, "capture_error"), fileCount, sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
 				return nil, nil, formatErr(err)
 			}
 			if idemKey != "" {
@@ -759,14 +782,15 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 			for _, c := range created {
 				for _, a := range c.Attachments {
 					storedBytes += a.SizeBytes
+					attachmentRole = mergeKind(attachmentRole, a.Role)
 				}
 			}
 			out := buildCaptureOutput(created, in.ExpectEvidence, svc.PublicURL(), false)
-			logEvidenceIngest(ctx, toolName, "ok", "", len(in.Files), sourceKind, attachmentRole, in.ExpectEvidence, out.EvidenceStatus, storedBytes)
+			logEvidenceIngest(ctx, toolName, "ok", "", fileCount, sourceKind, attachmentRole, in.ExpectEvidence, out.EvidenceStatus, storedBytes)
 			return nil, out, nil
 		}
 	}
-	const captureDesc = "Store original receipt/document files as evidence and, in the same call, record extracted facts (merchant, date, totals, all legible purchased lines) as a pending_review proposal. One call per distinct receipt; several images of one receipt go together. Supply scope_kind='group' whenever group_id is provided. Empty captures (no files, facts, or capture_note) are rejected. For negative discount/adjustment lines, set kind='discount' or 'adjustment'. Pass idempotency_key for sequential retry replay."
+	const captureDesc = "Store original receipt/document files as evidence and, in the same call, record extracted facts (merchant, date, totals, all legible purchased lines) as a pending_review proposal. One call per distinct receipt; several images of one receipt go together. Supply scope_kind='group' whenever group_id is provided. Empty captures (no files, artifact_ids, facts, or capture_note) are rejected. Supply original bytes through content_base64, local stdio path, or successfully staged artifact_ids from records_prepare_evidence_upload. Facts with separate_cases and multiple files/artifacts are rejected; capture each receipt separately. Splitting is independent of filing scope: leave split_enabled=false unless explicitly requested, and use facts.proposed_contacts for new contacts (created only on human approval). For negative discount/adjustment lines, set kind='discount' or 'adjustment'. Pass idempotency_key for sequential retry replay."
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_capture_record",
 		Description: captureDesc,
@@ -775,6 +799,35 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 		Name:        "records_capture_case",
 		Description: "Compatibility alias of records_capture_record. " + captureDesc,
 	}, captureHandler("records_capture_case"))
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_prepare_evidence_upload",
+		Description: "Create a short-lived presigned upload_url (direct binary PUT or multipart POST) and stable artifact_id using Records' own storage. Omit record_id to stage files before calling records_capture_record (or its records_capture_case alias) with artifact_ids; set record_id to attach directly to an existing record with no second MCP call.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in PrepareEvidenceUploadInput) (*mcp.CallToolResult, *domain.EvidenceUpload, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		recordID, err := resolveRecordID(in.RecordID, in.CaseID, false)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		scope := domain.Scope{Kind: domain.ScopeKind(in.ScopeKind), GroupID: in.GroupID}
+		if scope.Kind == "" {
+			scope.Kind = domain.ScopeUncategorized
+		}
+		up, err := svc.PrepareEvidenceUpload(ctx, actor, records.PrepareEvidenceUploadInput{
+			RecordID:       recordID,
+			BaseRevisionID: in.BaseRevisionID,
+			Scope:          scope,
+			Role:           storage.Role(in.Role),
+			DerivedFromID:  in.DerivedFromID,
+			Filename:       in.Filename,
+			DeclaredMime:   in.MimeType,
+			ExpectedSHA256: in.ExpectedSHA256,
+		})
+		return nil, up, formatErr(err)
+	})
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_upload_attachment",
@@ -1040,7 +1093,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_submit_proposal",
-		Description: "Submit extracted or corrected facts (including all legible lines and itemisation completeness) as a pending_review proposal against the record's current revision_id. A lease is only needed for claimed queue tasks. It never approves; humans approve separately.",
+		Description: "Submit extracted or corrected facts (including all legible lines and itemisation completeness) as a pending_review proposal against the record's current revision_id. Splitting is independent of filing scope: leave split_enabled=false unless explicitly requested, and use facts.proposed_contacts for new contacts (created only on human approval). A lease is only needed for claimed queue tasks. It never approves; humans approve separately.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SubmitProposalInput) (*mcp.CallToolResult, *domain.Case, error) {
 		actor, err := requireActor(ctx)
 		if err != nil {

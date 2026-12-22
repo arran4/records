@@ -2052,3 +2052,153 @@ func TestOAuthConsentPersistentAccessDefaultAndTwoTabCSRFRecovery(t *testing.T) 
 		t.Fatal("client without refresh_token must not render offline_access checkbox")
 	}
 }
+
+func TestSimplifiedDataAccessConsentAndRestrictedGrantPreservation(t *testing.T) {
+	ctx := context.Background()
+	env := newOAuthTestEnv(t, "SELF", false)
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectClient(jar)
+	doJSON(t, hc, http.MethodPost, env.srv.URL+"/api/v1/auth/login", "", "", "", map[string]string{
+		"email": "owner@example.test", "password": "correct-horse-battery",
+	})
+
+	ownPrivCases, err := env.svc.CaptureCases(ctx, env.human, records.CaptureCaseInput{
+		Scope: domain.Scope{Kind: domain.ScopeUncategorized},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grpCases, err := env.svc.CaptureCases(ctx, env.human, records.CaptureCaseInput{
+		Scope: domain.Scope{Kind: domain.ScopeGroup, GroupID: env.groupA.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cb := "https://oauth-redirect.googleusercontent.com/r/simple-consent"
+	client, secret, err := env.svc.CreateOAuthClient(ctx, env.human, records.CreateOAuthClientInput{
+		Name:                    "Simple Consent App",
+		RedirectURIs:            []string{cb},
+		TokenEndpointAuthMethod: "client_secret_basic",
+		GrantTypes:              []string{"authorization_code", "refresh_token"},
+		Scopes:                  []string{domain.ScopeContextRead, domain.ScopeCasesRead, domain.ScopeOfflineAccess},
+		GroupAccessMode:         domain.GroupAccessAll,
+		AllowUncategorized:      boolPtr(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	verifier := "simple-data-access-verifier-012345678901234567890"
+	authURL := env.srv.URL + "/oauth/authorize?response_type=code&client_id=" + url.QueryEscape(client.ID) +
+		"&redirect_uri=" + url.QueryEscape(cb) +
+		"&code_challenge=" + makePKCE(verifier) + "&code_challenge_method=S256" +
+		"&resource=" + url.QueryEscape(env.publicURL+"/mcp")
+
+	// 1. Standard client renders single "Access all my groups, contacts and merchants" checkbox without granular radios.
+	resp, err := hc.Get(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	page := string(raw)
+	if !strings.Contains(page, "Access all my groups, contacts and merchants") || !strings.Contains(page, `name="data_access" value="all" checked`) {
+		t.Fatalf("expected simplified data_access checkbox on consent page")
+	}
+	if strings.Contains(page, `name="group_access_mode"`) || strings.Contains(page, `name="group_id"`) {
+		t.Fatalf("simplified consent page must omit granular group radios/checkboxes")
+	}
+
+	// 2. Submitting data_access=all grants own private + group access, still excluding other users' private records & unjoined groups.
+	form := url.Values{}
+	for _, f := range []string{"csrf_token", "client_id", "redirect_uri", "response_type", "state", "code_challenge", "code_challenge_method", "resource", "requested_scope", "consent_proof"} {
+		form.Set(f, html.UnescapeString(extractHiddenInput(t, page, f)))
+	}
+	form.Set("action", "approve")
+	form.Set("data_access", "all")
+	form.Add("scope", domain.ScopeContextRead)
+	form.Add("scope", domain.ScopeCasesRead)
+	approveResp, err := hc.PostForm(env.srv.URL+"/oauth/authorize", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = approveResp.Body.Close()
+	cbURL, _ := url.Parse(approveResp.Header.Get("Location"))
+	code := cbURL.Query().Get("code")
+	if code == "" {
+		t.Fatalf("expected code, got %q", approveResp.Header.Get("Location"))
+	}
+	st, tokBody, _ := postTokenForm(t, env.srv.URL, url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {cb},
+		"code_verifier": {verifier},
+	}, client.ID, secret)
+	if st != http.StatusOK {
+		t.Fatalf("token exchange failed: %d %v", st, tokBody)
+	}
+	accessTok := tokBody["access_token"].(string)
+
+	// Allowed: own private record & joined group.
+	ownPrivResp, _ := doJSON(t, http.DefaultClient, http.MethodGet, env.srv.URL+"/api/v1/cases/"+ownPrivCases[0].ID, "", accessTok, "", nil)
+	if ownPrivResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on own private record, got %d", ownPrivResp.StatusCode)
+	}
+	grpResp, _ := doJSON(t, http.DefaultClient, http.MethodGet, env.srv.URL+"/api/v1/cases/"+grpCases[0].ID, "", accessTok, "", nil)
+	if grpResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on joined group record, got %d", grpResp.StatusCode)
+	}
+
+	// Denied: another user's private record.
+	otherUser, err := env.svc.CreateUser(ctx, nil, records.BootstrapInput{
+		Email:       "other@example.test",
+		DisplayName: "Other",
+		Password:    "password123",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCases, err := env.svc.CaptureCases(ctx, &domain.Actor{AccountID: otherUser.ID, DisplayName: "Other", Kind: domain.ActorHuman}, records.CaptureCaseInput{
+		Scope: domain.Scope{Kind: domain.ScopeUncategorized},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherResp, _ := doJSON(t, http.DefaultClient, http.MethodGet, env.srv.URL+"/api/v1/cases/"+otherCases[0].ID, "", accessTok, "", nil)
+	if otherResp.StatusCode != http.StatusForbidden && otherResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 403/404 on another user's private record, got %d", otherResp.StatusCode)
+	}
+
+	// 3. Existing restricted client keeps restricted ceiling and omits data_access=all.
+	restClient, _, err := env.svc.CreateOAuthClient(ctx, env.human, records.CreateOAuthClientInput{
+		Name:                    "Restricted Legacy App",
+		RedirectURIs:            []string{cb},
+		TokenEndpointAuthMethod: "client_secret_basic",
+		GrantTypes:              []string{"authorization_code"},
+		Scopes:                  []string{domain.ScopeContextRead, domain.ScopeCasesRead},
+		GroupAccessMode:         domain.GroupAccessSelected,
+		AllowedGroupIDs:         []string{env.groupA.ID},
+		AllowUncategorized:      boolPtr(false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restURL := env.srv.URL + "/oauth/authorize?response_type=code&client_id=" + url.QueryEscape(restClient.ID) +
+		"&redirect_uri=" + url.QueryEscape(cb) +
+		"&code_challenge=" + makePKCE(verifier) + "&code_challenge_method=S256" +
+		"&resource=" + url.QueryEscape(env.publicURL+"/mcp")
+	restResp, err := hc.Get(restURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restRaw, _ := io.ReadAll(restResp.Body)
+	_ = restResp.Body.Close()
+	restPage := string(restRaw)
+	if strings.Contains(restPage, `name="data_access"`) {
+		t.Fatalf("restricted client must not render data_access=all option")
+	}
+	if !strings.Contains(restPage, "restricted access ceiling") {
+		t.Fatalf("restricted client must explain its restricted access ceiling")
+	}
+}

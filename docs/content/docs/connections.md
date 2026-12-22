@@ -7,7 +7,7 @@ weight: 30
 
 Records is an MCP server, not an AI model. Your assistant receives only the data it is authorised to access. For sensitive records, use the human-only mode or keep them human-first until reviewed.
 
-Open **AI Connections & MCP** in your instance. Copy the MCP endpoint and select the access needed for your workflow.
+Open **AI Connections & MCP** in your instance. Copy the MCP endpoint and choose which actions the assistant can perform. New connections use a single data-access option — **Access all my groups, contacts and merchants** (including your own private Uncategorized records, still strictly within your account's visibility rights and respecting human-only / unreleased human-first boundaries). Already-issued restricted tokens or OAuth grants remain restricted until you explicitly reauthorize them.
 
 - [Hosted OAuth clients](setup.md#1-hosted-clients-via-oauth-21-gemini-connected-apps): configure the public HTTPS URL, then use automatic registration where supported or register the client's exact callback manually.
 - [Scoped agent tokens](setup.md#2-create-a-constrained-manual-agent-token-cli--local-mcp): use a revocable bearer token for clients that can supply one.
