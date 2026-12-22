@@ -10,6 +10,7 @@
     <p>{{$d.ScopeDisplayName}} · Mode: <b>{{$d.ProcessingMode}}</b> · {{len $d.Attachments}} attachment(s)</p>
   </div>
   <div>
+    <a href="/records/{{$d.ID}}" data-fragment class="btn" style="margin-right:8px">Refresh</a>
     <span class="tag {{$d.ApprovalState}}">{{$d.ApprovalLabel}}</span>
     {{range $d.QueueTags}} <span class="tag {{.}}">{{.}}</span>{{end}}
   </div>

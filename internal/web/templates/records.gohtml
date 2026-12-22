@@ -5,12 +5,18 @@
     <p>Approved and archived receipts, invoices, messages, and documents.</p>
   </div>
   <div class="row wrap">
+    <a href="{{.Records.RefreshURL}}" data-fragment class="btn">Refresh</a>
     <a href="/records/new" data-fragment class="btn primary">+ Capture receipt</a>
   </div>
 </div>
 
 <form method="get" action="{{.Records.SearchURL}}" data-fragment class="filters">
   <input type="search" name="q" value="{{.Records.Query}}" placeholder="Search merchant, branch, reference, labels..." aria-label="Search filed records">
+  <input type="text" name="labels" value="{{.Records.Labels}}" placeholder="Exact labels (comma-sep)" aria-label="Exact labels filter">
+  <select name="label_match" aria-label="Label match mode">
+    <option value="any"{{if ne .Records.LabelMatch "all"}} selected{{end}}>Any label</option>
+    <option value="all"{{if eq .Records.LabelMatch "all"}} selected{{end}}>All labels</option>
+  </select>
   <select name="document_kind" aria-label="Filter by document kind">
     <option value=""{{if eq .Records.DocumentKind ""}} selected{{end}}>All types</option>
     <option value="receipt"{{if eq .Records.DocumentKind "receipt"}} selected{{end}}>Receipts</option>
@@ -22,6 +28,16 @@
     <option value=""{{if eq .Records.Split ""}} selected{{end}}>Split &amp; unsplit</option>
     <option value="true"{{if eq .Records.Split "true"}} selected{{end}}>Split only</option>
     <option value="false"{{if eq .Records.Split "false"}} selected{{end}}>Unsplit only</option>
+  </select>
+  <select name="sort_by" aria-label="Sort records by">
+    <option value=""{{if eq .Records.SortBy ""}} selected{{end}}>Sort: Updated</option>
+    <option value="record_date"{{if eq .Records.SortBy "record_date"}} selected{{end}}>Sort: Receipt date</option>
+    <option value="created_at"{{if eq .Records.SortBy "created_at"}} selected{{end}}>Sort: Upload date</option>
+    <option value="approved_at"{{if eq .Records.SortBy "approved_at"}} selected{{end}}>Sort: Approved date</option>
+  </select>
+  <select name="sort_dir" aria-label="Sort direction">
+    <option value="desc"{{if ne .Records.SortDir "asc"}} selected{{end}}>Newest first</option>
+    <option value="asc"{{if eq .Records.SortDir "asc"}} selected{{end}}>Oldest first</option>
   </select>
   <label class="check-row" style="white-space:nowrap"><input type="checkbox" name="warranty" value="true"{{if .Records.Warranty}} checked{{end}}> <span>Warranty</span></label>
   <button type="submit">Filter</button>
@@ -51,7 +67,10 @@
           </td>
           <td>{{.ScopeDisplayName}}</td>
           <td><span class="tag">{{.DocumentKind}}</span></td>
-          <td>{{if .RecordDate}}{{.RecordDate}}{{else}}<span class="muted">—</span>{{end}}</td>
+          <td>
+            {{if .RecordDate}}{{.RecordDate}}{{else}}<span class="muted">—</span>{{end}}
+            {{if eq $.Records.SortBy "created_at"}}<small>Uploaded {{.CreatedDate}}</small>{{else if eq $.Records.SortBy "approved_at"}}<small>{{if .ApprovedDate}}Approved {{.ApprovedDate}}{{else}}Not approved{{end}}</small>{{end}}
+          </td>
           <td class="num">{{.AmountDisplay}}</td>
           <td><span class="tag {{.ApprovalState}}">{{.ApprovalLabel}}</span></td>
         </tr>

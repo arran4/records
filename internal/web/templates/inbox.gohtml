@@ -5,6 +5,7 @@
     <p>Triage, review, and monitor active records across your private workspace and accessible groups.</p>
   </div>
   <div class="row wrap">
+    <a href="{{.Inbox.RefreshURL}}" data-fragment class="btn">Refresh</a>
     <a href="/records/new" data-fragment class="btn primary">+ Capture receipt</a>
   </div>
 </div>
@@ -18,7 +19,17 @@
 <form method="get" action="{{.Inbox.SearchURL}}" data-fragment class="filters">
   {{if .Inbox.ActiveQueue}}<input type="hidden" name="queue" value="{{.Inbox.ActiveQueue}}">{{end}}
   <input type="search" name="q" value="{{.Inbox.Query}}" placeholder="Search merchant, branch, reference, labels, note..." aria-label="Search inbox records">
-  <button type="submit">Search</button>
+  <select name="sort_by" aria-label="Sort inbox by">
+    <option value=""{{if eq .Inbox.SortBy ""}} selected{{end}}>Sort: Updated</option>
+    <option value="record_date"{{if eq .Inbox.SortBy "record_date"}} selected{{end}}>Sort: Receipt date</option>
+    <option value="created_at"{{if eq .Inbox.SortBy "created_at"}} selected{{end}}>Sort: Upload date</option>
+    <option value="approved_at"{{if eq .Inbox.SortBy "approved_at"}} selected{{end}}>Sort: Approved date</option>
+  </select>
+  <select name="sort_dir" aria-label="Sort direction">
+    <option value="desc"{{if ne .Inbox.SortDir "asc"}} selected{{end}}>Newest first</option>
+    <option value="asc"{{if eq .Inbox.SortDir "asc"}} selected{{end}}>Oldest first</option>
+  </select>
+  <button type="submit">Apply</button>
   {{if .Inbox.Query}}<a href="/inbox?queue={{.Inbox.ActiveQueue}}" data-fragment class="btn">Clear</a>{{end}}
 </form>
 
@@ -43,7 +54,10 @@
             <small>{{.Subtitle}}{{if gt .AttachmentCount 0}} · {{.AttachmentCount}} file(s){{end}}{{if .SplitEnabled}} · Split{{end}}</small>
           </td>
           <td>{{.ScopeDisplayName}}</td>
-          <td>{{if .RecordDate}}{{.RecordDate}}{{else}}<span class="muted">—</span>{{end}}</td>
+          <td>
+            {{if .RecordDate}}{{.RecordDate}}{{else}}<span class="muted">—</span>{{end}}
+            {{if eq $.Inbox.SortBy "created_at"}}<small>Uploaded {{.CreatedDate}}</small>{{else if eq $.Inbox.SortBy "approved_at"}}<small>{{if .ApprovedDate}}Approved {{.ApprovedDate}}{{else}}Not approved{{end}}</small>{{end}}
+          </td>
           <td class="num">{{.AmountDisplay}}</td>
           <td>
             <span class="tag {{.ApprovalState}}">{{.ApprovalLabel}}</span>

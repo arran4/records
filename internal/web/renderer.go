@@ -46,6 +46,8 @@ type RecordRowView struct {
 	ScopeDisplayName string
 	DocumentKind     string
 	RecordDate       string
+	CreatedDate      string
+	ApprovedDate     string
 	AmountDisplay    string
 	ApprovalState    string
 	ApprovalLabel    string
@@ -70,7 +72,10 @@ type AuthView struct {
 type InboxView struct {
 	ActiveQueue string
 	Query       string
+	SortBy      string
+	SortDir     string
 	SearchURL   string
+	RefreshURL  string
 	Tabs        []TabItem
 	Rows        []RecordRowView
 	NextURL     string
@@ -82,8 +87,13 @@ type RecordsView struct {
 	Query        string
 	DocumentKind string
 	Split        string
+	Labels       string
+	LabelMatch   string
+	SortBy       string
+	SortDir      string
 	Warranty     bool
 	SearchURL    string
+	RefreshURL   string
 	ResetURL     string
 	Rows         []RecordRowView
 	NextURL      string

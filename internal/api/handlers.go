@@ -485,6 +485,9 @@ func (s *Server) handleListCases(w http.ResponseWriter, r *http.Request, actor *
 		b := false
 		splitPtr = &b
 	}
+	var labels []string
+	labels = append(labels, q["labels"]...)
+	labels = append(labels, q["label"]...)
 	res, err := s.svc.ListCases(r.Context(), actor, records.ListCasesFilter{
 		View:             q.Get("view"),
 		GroupID:          q.Get("group_id"),
@@ -495,11 +498,14 @@ func (s *Server) handleListCases(w http.ResponseWriter, r *http.Request, actor *
 		HasWarranty:      q.Get("warranty") == "true" || q.Get("warranty") == "1",
 		VendorID:         q.Get("vendor_id"),
 		VendorLocationID: q.Get("vendor_location_id"),
-		Label:            q.Get("label"),
+		Labels:           labels,
+		LabelMatch:       q.Get("label_match"),
 		Currency:         q.Get("currency"),
 		DateFrom:         q.Get("date_from"),
 		DateTo:           q.Get("date_to"),
 		Query:            q.Get("q"),
+		SortBy:           q.Get("sort_by"),
+		SortDir:          q.Get("sort_dir"),
 		Cursor:           q.Get("cursor"),
 		Limit:            limit,
 	})
@@ -998,6 +1004,20 @@ func (s *Server) handleListAITasks(w http.ResponseWriter, r *http.Request, actor
 		tasks = []records.AITaskView{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": tasks})
+}
+
+func (s *Server) handleBatchReprocess(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var in records.BatchReprocessInput
+	if err := decodeJSONBody(r, &in, 1<<20); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	res, err := s.svc.BatchReprocessRecords(r.Context(), actor, in)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleClaimAITask(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {

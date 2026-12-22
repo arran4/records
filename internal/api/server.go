@@ -127,6 +127,7 @@ func (s *Server) registerRoutes() {
 	// Cases, attachments, workflow, tasks, assets
 	s.mux.HandleFunc("GET /api/v1/cases", s.withAuth(s.handleListCases))
 	s.mux.HandleFunc("POST /api/v1/cases", s.withAuth(s.handleCaptureCases))
+	s.mux.HandleFunc("POST /api/v1/cases/batch-reprocess", s.withAuth(s.handleBatchReprocess))
 	s.mux.HandleFunc("GET /api/v1/cases/{case_id}", s.withAuth(s.handleGetCase))
 	s.mux.HandleFunc("GET /api/v1/cases/{case_id}/history", s.withAuth(s.handleCaseHistory))
 	s.mux.HandleFunc("GET /api/v1/cases/{case_id}/revisions", s.withAuth(s.handleCaseRevisions))
