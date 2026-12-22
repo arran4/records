@@ -544,8 +544,8 @@ func TestMCPSkillResourceAndLargeAttachmentFallback(t *testing.T) {
 		t.Fatalf("expected actionable REST fallback + preview hint, got %q", errTxt)
 	}
 
-	// Derived preview (<5 MiB) succeeds via MCP, AND authenticated REST downloads exact 6 MiB original!
-	prevOut := callToolJSON(t, session, "records_read_attachment", map[string]any{"case_id": c.ID, "attachment_id": prevAtt.ID})
+	// Derived preview (<5 MiB) succeeds via MCP (explicit mode=base64 for raw stub bytes), AND authenticated REST downloads exact 6 MiB original!
+	prevOut := callToolJSON(t, session, "records_read_attachment", map[string]any{"case_id": c.ID, "attachment_id": prevAtt.ID, "mode": "base64"})
 	if prevOut["encoding"] != "base64" {
 		t.Fatalf("unexpected preview encoding: %v", prevOut)
 	}
