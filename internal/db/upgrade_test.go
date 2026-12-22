@@ -141,3 +141,77 @@ func TestUpgradePopulatedV1ToV2PreservesData(t *testing.T) {
 		t.Fatalf("upgraded asset data mismatch: %+v (err=%v)", assets, err)
 	}
 }
+
+func TestUpgradePopulatedV1ToLatestAllMigrations(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "upgrade_latest.db")
+	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)", dbPath)
+
+	rawDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawDB.SetMaxOpenConns(1)
+	if err := MigrateTo(ctx, rawDB, 1); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("MigrateTo(1): %v", err)
+	}
+	if err := ensureInstanceMeta(ctx, rawDB); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	instID, err := InstanceID(ctx, rawDB)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	// Seed legacy v1 account, case, and attachment using raw v1 columns (pre-00007..00010).
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO accounts (id, email, display_name, password_hash, is_admin, self_contact_id, created_at) VALUES ('a1','u@test','U','hash',1,'c1','2026-12-01T00:00:00Z')`); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO cases (id, owner_account_id, scope_kind, processing_mode, approval_state, current_revision_id, origin_instance_id, created_at, updated_at) VALUES ('k1','a1','uncategorized','normal','draft','r1',?,'2026-12-01T00:00:00Z','2026-12-01T00:00:00Z')`, instID); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO attachments (id, case_id, role, display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at) VALUES ('att1','k1','original','old.jpg','image/jpeg',123,'deadbeef','web','a1','2026-12-01T00:00:00Z')`); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	_ = rawDB.Close()
+
+	// Full upgrade through 00010.
+	upgraded, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(latest) failed: %v", err)
+	}
+	defer upgraded.Close()
+
+	uq := sqlc.New(upgraded)
+	atts, err := uq.ListAttachmentsByCase(ctx, "k1")
+	if err != nil || len(atts) != 1 || atts[0].IsPreferred != 1 || atts[0].EvidenceGroupID != "" {
+		t.Fatalf("legacy attachment upgrade mismatch: %+v err=%v", atts, err)
+	}
+	if _, err := uq.ListInformationRequestsByCase(ctx, "k1"); err != nil {
+		t.Fatalf("case_information_requests query failed post-upgrade: %v", err)
+	}
+	if err := uq.InsertEvidenceDownload(ctx, sqlc.InsertEvidenceDownloadParams{
+		ID:                 "dl1",
+		OwnerAccountID:     "a1",
+		CreatedByActorKind: "agent",
+		CreatedByTokenID:   "tok1",
+		CaseID:             "k1",
+		AttachmentID:       "att1",
+		TokenHash:          "h1",
+		ExpiresAt:          "2099-01-01T00:00:00Z",
+		CreatedAt:          "2026-12-23T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("evidence_downloads insert post-upgrade failed: %v", err)
+	}
+	if err := uq.RevokeEvidenceDownloadsByTokenID(ctx, sqlc.RevokeEvidenceDownloadsByTokenIDParams{
+		RevokedAt:        sql.NullString{String: "2026-12-23T01:00:00Z", Valid: true},
+		CreatedByTokenID: "tok1",
+	}); err != nil {
+		t.Fatalf("evidence_downloads revocation post-upgrade failed: %v", err)
+	}
+}

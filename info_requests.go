@@ -27,6 +27,9 @@ func (s *Records) CreateInformationRequest(ctx context.Context, actor *domain.Ac
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
+	if actor.Kind == domain.ActorAgent && !actor.HasScope(domain.ScopeProposalsWrite) && !actor.HasScope(domain.ScopeTasksClaim) {
+		return nil, domain.ForbiddenError("mutating information requests requires human session or proposals:write/tasks:claim scope")
+	}
 	question := strings.TrimSpace(in.Question)
 	if question == "" {
 		return nil, domain.ValidationError("empty_question", "question is required", nil)
@@ -39,6 +42,9 @@ func (s *Records) CreateInformationRequest(ctx context.Context, actor *domain.Ac
 		state, err := s.loadCaseRevisionStateTx(ctx, q, caseID)
 		if err != nil {
 			return err
+		}
+		if state.ApprovalState == domain.StateArchived {
+			return domain.ConflictError("case_archived", "record is archived", nil)
 		}
 		if actor.Kind == domain.ActorAgent {
 			if state.ProcessingMode == domain.ModeHumanOnly {
@@ -104,6 +110,9 @@ func (s *Records) ResolveInformationRequest(ctx context.Context, actor *domain.A
 	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
 		return nil, err
 	}
+	if actor.Kind == domain.ActorAgent && !actor.HasScope(domain.ScopeProposalsWrite) && !actor.HasScope(domain.ScopeTasksClaim) {
+		return nil, domain.ForbiddenError("mutating information requests requires human session or proposals:write/tasks:claim scope")
+	}
 	var out *domain.InformationRequest
 	err := s.withTx(ctx, func(q *sqlc.Queries) error {
 		if _, _, err := requireCaseVisible(ctx, q, actor, caseID); err != nil {
@@ -112,6 +121,9 @@ func (s *Records) ResolveInformationRequest(ctx context.Context, actor *domain.A
 		state, err := s.loadCaseRevisionStateTx(ctx, q, caseID)
 		if err != nil {
 			return err
+		}
+		if state.ApprovalState == domain.StateArchived {
+			return domain.ConflictError("case_archived", "record is archived", nil)
 		}
 		if actor.Kind == domain.ActorAgent {
 			if state.ProcessingMode == domain.ModeHumanOnly {

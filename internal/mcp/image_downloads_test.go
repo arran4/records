@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -281,5 +283,69 @@ func TestLargeJPEG_BoundedImagePreviewAndSignedDownload_NoDuplication(t *testing
 	// 9. Signed token MUST NEVER appear in server logs!
 	if strings.Contains(logBuf.String(), sigVal) {
 		t.Fatalf("signed download token leaked into logs!")
+	}
+
+	// 10. Revoking the issuing agent token immediately invalidates the download link (even before expiry).
+	now = now.Add(-10 * time.Minute)
+	var tokList []domain.AgentToken
+	tokList, err = svc.ListAgentTokens(ctx, human)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tk := range tokList {
+		if tk.Name == "agent-full" {
+			if err := svc.RevokeAgentToken(ctx, human, tk.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	revResp, _ := http.Get(tsURL + dlRel)
+	_ = revResp.Body.Close()
+	if revResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked token download = %d, want 401", revResp.StatusCode)
+	}
+}
+
+func TestMCPImagePreview_RejectsDecompressionBomb(t *testing.T) {
+	ctx := t.Context()
+	svc, human, token, ts := setupMCPFixture(t)
+	s := connectMCP(t, ts.URL, token)
+
+	var buf bytes.Buffer
+	buf.Write([]byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a})
+	var ihdr bytes.Buffer
+	_ = binary.Write(&ihdr, binary.BigEndian, uint32(20000))
+	_ = binary.Write(&ihdr, binary.BigEndian, uint32(20000))
+	ihdr.Write([]byte{8, 2, 0, 0, 0})
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(ihdr.Len()))
+	buf.Write(lenBuf[:])
+	buf.WriteString("IHDR")
+	buf.Write(ihdr.Bytes())
+	crc := crc32.ChecksumIEEE(append([]byte("IHDR"), ihdr.Bytes()...))
+	var crcBuf [4]byte
+	binary.BigEndian.PutUint32(crcBuf[:], crc)
+	buf.Write(crcBuf[:])
+
+	capRes, err := svc.CaptureCases(ctx, human, records.CaptureCaseInput{
+		ProcessingMode: domain.ModeNormal,
+		Files: []records.CaptureFileInput{{
+			Filename:     "bomb.png",
+			DeclaredMime: "image/png",
+			Reader:       bytes.NewReader(buf.Bytes()),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "records_read_attachment",
+		Arguments: map[string]any{"record_id": capRes[0].ID, "attachment_id": capRes[0].Attachments[0].ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "exceed safe decode limit") {
+		t.Fatalf("expected decode-limit error for PNG bomb, got isErr=%v content=%+v", res.IsError, res.Content)
 	}
 }

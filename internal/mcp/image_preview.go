@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -14,6 +15,10 @@ const (
 	MaxMCPImagePreviewBytes = 512 << 10
 	// MaxMCPImageEdge caps the longest dimension of generated inline previews.
 	MaxMCPImageEdge = 1600
+	// MaxMCPImageDecodeDimension and MaxMCPImageDecodePixels guard against
+	// compressed image bombs before calling image.Decode.
+	MaxMCPImageDecodeDimension = 12000
+	MaxMCPImageDecodePixels    = 48_000_000
 )
 
 // isDecodableImageMIME reports MIME types handled by Go's stdlib image decoders.
@@ -27,6 +32,13 @@ func isDecodableImageMIME(mimeType string) bool {
 func buildBoundedImagePreview(raw []byte, mimeType string) (out []byte, outMime string, isPreview bool, width, height int, err error) {
 	if !isDecodableImageMIME(mimeType) {
 		return raw, mimeType, false, 0, 0, nil
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, "", false, 0, 0, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxMCPImageDecodeDimension || cfg.Height > MaxMCPImageDecodeDimension || int64(cfg.Width)*int64(cfg.Height) > MaxMCPImageDecodePixels {
+		return nil, "", false, 0, 0, fmt.Errorf("image dimensions %dx%d exceed safe decode limit (%dpx max edge, %d max pixels)", cfg.Width, cfg.Height, MaxMCPImageDecodeDimension, MaxMCPImageDecodePixels)
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {

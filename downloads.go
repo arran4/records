@@ -77,6 +77,7 @@ func (s *Records) PrepareEvidenceDownload(ctx context.Context, actor *domain.Act
 		ID:                 downloadID,
 		OwnerAccountID:     actor.AccountID,
 		CreatedByActorKind: actorKind,
+		CreatedByTokenID:   actor.TokenID,
 		CaseID:             caseID,
 		AttachmentID:       attachmentID,
 		TokenHash:          hashSecret(rawTok),
@@ -125,17 +126,51 @@ func (s *Records) OpenEvidenceDownload(ctx context.Context, downloadID, sig stri
 	if exp, pErr := time.Parse(time.RFC3339Nano, row.ExpiresAt); pErr == nil && s.now().After(exp) {
 		return nil, nil, domain.UnauthorizedError("download link has expired")
 	}
+	if row.RevokedAt.Valid && row.RevokedAt.String != "" {
+		return nil, nil, domain.UnauthorizedError("download link has been revoked")
+	}
 
-	// Re-check record policy in case the record became human_only or unreleased after link issuance.
-	state, err := s.loadCaseRevisionStateTx(ctx, s.q, row.CaseID)
+	// Verify issuing agent token / OAuth grant (and client) has not been revoked.
+	if row.CreatedByActorKind == string(domain.ActorAgent) && row.CreatedByTokenID != "" {
+		if strings.HasPrefix(row.CreatedByTokenID, "oauth:") {
+			grantID := strings.TrimPrefix(row.CreatedByTokenID, "oauth:")
+			gRow, gErr := s.q.GetOAuthGrantByID(ctx, grantID)
+			if gErr != nil || (gRow.RevokedAt.Valid && gRow.RevokedAt.String != "") || (gRow.ClientRevokedAt.Valid && gRow.ClientRevokedAt.String != "") {
+				return nil, nil, domain.UnauthorizedError("issuing OAuth grant has been revoked")
+			}
+		} else {
+			tRow, tErr := s.q.GetAgentTokenByIDForAccount(ctx, sqlc.GetAgentTokenByIDForAccountParams{
+				ID:        row.CreatedByTokenID,
+				AccountID: row.OwnerAccountID,
+			})
+			if tErr != nil || (tRow.RevokedAt.Valid && tRow.RevokedAt.String != "") {
+				return nil, nil, domain.UnauthorizedError("issuing agent token has been revoked")
+			}
+		}
+	}
+
+	// Re-check case ownership/membership and record policy in case access changed after link issuance.
+	caseRow, err := s.q.GetCaseByID(ctx, row.CaseID)
 	if err != nil {
 		return nil, nil, domain.NotFoundError("record not found")
 	}
+	if caseRow.ScopeKind == string(domain.ScopeUncategorized) {
+		if caseRow.OwnerAccountID != row.OwnerAccountID {
+			return nil, nil, domain.ForbiddenError("not authorized for this record")
+		}
+	} else {
+		if _, mErr := s.q.CheckGroupMembership(ctx, sqlc.CheckGroupMembershipParams{
+			GroupID:   caseRow.GroupID.String,
+			AccountID: nullStr(row.OwnerAccountID),
+		}); mErr != nil {
+			return nil, nil, domain.ForbiddenError("not authorized for this group record")
+		}
+	}
 	if row.CreatedByActorKind == string(domain.ActorAgent) {
-		if state.ProcessingMode == domain.ModeHumanOnly {
+		if caseRow.ProcessingMode == string(domain.ModeHumanOnly) {
 			return nil, nil, domain.ForbiddenError("record is marked human_only")
 		}
-		if state.ProcessingMode == domain.ModeHumanFirst && state.AIReleased == 0 {
+		if caseRow.ProcessingMode == string(domain.ModeHumanFirst) && caseRow.AiReleased == 0 {
 			return nil, nil, domain.ForbiddenError("record is human_first and has not been released to AI")
 		}
 	}

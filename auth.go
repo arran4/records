@@ -312,19 +312,19 @@ func (s *Records) AuthenticateSession(ctx context.Context, rawToken string) (*do
 	}
 
 	return &domain.Actor{
-			Kind:               domain.ActorHuman,
-			AccountID:          row.AccountID,
-			DisplayName:        row.DisplayName,
-			Email:              row.Email,
-			SelfContactID:      row.SelfContactID,
-			AllowUncategorized: true,
-			IsAdmin:            row.IsAdmin != 0,
-		}, &domain.Session{
-			ID:        row.ID,
-			AccountID: row.AccountID,
-			CSRFToken: row.CsrfToken,
-			ExpiresAt: exp,
-		}, nil
+		Kind:               domain.ActorHuman,
+		AccountID:          row.AccountID,
+		DisplayName:        row.DisplayName,
+		Email:              row.Email,
+		SelfContactID:      row.SelfContactID,
+		AllowUncategorized: true,
+		IsAdmin:            row.IsAdmin != 0,
+	}, &domain.Session{
+		ID:        row.ID,
+		AccountID: row.AccountID,
+		CSRFToken: row.CsrfToken,
+		ExpiresAt: exp,
+	}, nil
 }
 
 // AuthenticateBearerToken validates a revocable scoped agent Bearer token.
@@ -527,8 +527,9 @@ func (s *Records) RevokeAgentToken(ctx context.Context, actor *domain.Actor, tok
 	if err := requireHuman(actor); err != nil {
 		return err
 	}
+	now := nowUTC()
 	n, err := s.q.RevokeAgentToken(ctx, sqlc.RevokeAgentTokenParams{
-		RevokedAt: nullStr(nowUTC()),
+		RevokedAt: nullStr(now),
 		ID:        tokenID,
 		AccountID: actor.AccountID,
 	})
@@ -538,6 +539,10 @@ func (s *Records) RevokeAgentToken(ctx context.Context, actor *domain.Actor, tok
 	if n == 0 {
 		return domain.NotFoundError("agent token not found")
 	}
+	_ = s.q.RevokeEvidenceDownloadsByTokenID(ctx, sqlc.RevokeEvidenceDownloadsByTokenIDParams{
+		RevokedAt:        nullStr(now),
+		CreatedByTokenID: tokenID,
+	})
 	return nil
 }
 

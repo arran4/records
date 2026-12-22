@@ -468,6 +468,13 @@ func (s *Records) AttachFile(ctx context.Context, actor *domain.Actor, in Attach
 		if in.Role != storage.RoleOriginal {
 			return nil, domain.ValidationError("retake_must_be_original", "retakes superseding an original must have role=original", nil)
 		}
+		state, sErr := s.loadCaseRevisionStateTx(ctx, s.q, in.CaseID)
+		if sErr != nil {
+			return nil, sErr
+		}
+		if state.ApprovalState == domain.StateArchived {
+			return nil, domain.ConflictError("case_archived", "record is archived", nil)
+		}
 		targetRow, tErr := s.q.GetAttachmentByIDAndCase(ctx, sqlc.GetAttachmentByIDAndCaseParams{
 			ID:     supersedesID,
 			CaseID: in.CaseID,
