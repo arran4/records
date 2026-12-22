@@ -200,7 +200,8 @@ func (s *Server) withAuth(next authedHandler) http.HandlerFunc {
 			writeServiceError(w, err)
 			return
 		}
-		next(w, r, actor)
+		req := r.WithContext(records.WithProvenance(r.Context(), domain.Provenance{Channel: "rest"}))
+		next(w, req, actor)
 	}
 }
 

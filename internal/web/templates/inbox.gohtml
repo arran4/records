@@ -29,6 +29,7 @@
       <thead>
         <tr>
           <th>Record</th>
+          <th>Merchant / Location</th>
           <th>Scope</th>
           <th>Date</th>
           <th class="num">Total</th>
@@ -40,8 +41,9 @@
         <tr>
           <td>
             <a href="{{.URL}}" data-fragment><strong>{{.Title}}</strong></a>
-            <small>{{.Subtitle}}{{if gt .AttachmentCount 0}} · {{.AttachmentCount}} file(s){{end}}{{if .SplitEnabled}} · Split{{end}}</small>
+            <small>{{.Subtitle}}{{if gt .AttachmentCount 0}}{{if .Subtitle}} · {{end}}{{.AttachmentCount}} file(s){{end}}{{if .SplitEnabled}} · Split{{end}}</small>
           </td>
+          <td>{{if .MerchantLocation}}{{.MerchantLocation}}{{else}}<span class="muted">—</span>{{end}}</td>
           <td>{{.ScopeDisplayName}}</td>
           <td>{{if .RecordDate}}{{.RecordDate}}{{else}}<span class="muted">—</span>{{end}}</td>
           <td class="num">{{.AmountDisplay}}</td>

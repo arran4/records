@@ -61,7 +61,8 @@ func newAppHandlerWithDeps(svc *records.Records, cfg Config, assets *assetRegist
 }
 
 func (h *appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h.mux.ServeHTTP(w, r)
+	req := r.WithContext(records.WithProvenance(r.Context(), domain.Provenance{Channel: "web"}))
+	h.mux.ServeHTTP(w, req)
 }
 
 func (h *appHandler) registerRoutes() {
@@ -544,10 +545,25 @@ func buildCopyAIPrompt(c *domain.Case) string {
 	return fmt.Sprintf("Process Records record %s: call records_prepare_record_processing with record_id=%q, inspect all attached evidence with records_read_attachment, extract merchant/date/totals/all legible line items in integer minor units, and submit a pending_review proposal with records_submit_proposal (do not approve or invent missing facts).", c.ID, c.ID)
 }
 
+func formatMerchantLocation(vendor, loc string) string {
+	v := strings.TrimSpace(vendor)
+	l := strings.TrimSpace(loc)
+	if v != "" && l != "" {
+		return v + " — " + l
+	}
+	if v != "" {
+		return v
+	}
+	return l
+}
+
 func toRecordRows(items []domain.Case) []RecordRowView {
 	rows := make([]RecordRowView, 0, len(items))
 	for _, c := range items {
-		title := strings.TrimSpace(c.Facts.VendorName)
+		title := strings.TrimSpace(c.Facts.Title)
+		if title == "" {
+			title = strings.TrimSpace(c.Facts.VendorName)
+		}
 		if title == "" {
 			title = strings.TrimSpace(c.CaptureNote)
 		}
@@ -555,13 +571,11 @@ func toRecordRows(items []domain.Case) []RecordRowView {
 			title = "Untitled record"
 		}
 		subParts := []string{}
-		if c.Facts.VendorLocationName != "" {
-			subParts = append(subParts, c.Facts.VendorLocationName)
-		}
 		if c.Facts.Reference != "" {
 			subParts = append(subParts, c.Facts.Reference)
 		}
 		subtitle := strings.Join(subParts, " · ")
+		merchantLoc := formatMerchantLocation(c.Facts.VendorName, c.Facts.VendorLocationName)
 		cur := c.Facts.Currency
 		if cur == "" {
 			cur = "AUD"
@@ -578,6 +592,7 @@ func toRecordRows(items []domain.Case) []RecordRowView {
 			ID:               c.ID,
 			URL:              "/records/" + url.PathEscape(c.ID),
 			Title:            title,
+			MerchantLocation: merchantLoc,
 			Subtitle:         subtitle,
 			ScopeDisplayName: c.ScopeDisplayName,
 			DocumentKind:     docKind,

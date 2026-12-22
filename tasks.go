@@ -538,6 +538,29 @@ func (s *Records) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 		}
 
 		facts := in.Facts
+		// Preserve human-edited title and line item names/observations when omitted on AI redo (#71, #77).
+		if strings.TrimSpace(facts.Title) == "" && strings.TrimSpace(state.Facts.Title) != "" {
+			facts.Title = state.Facts.Title
+		}
+		if len(state.Facts.Lines) > 0 && len(facts.Lines) > 0 {
+			prevByID := make(map[string]domain.LineItem, len(state.Facts.Lines))
+			for _, pl := range state.Facts.Lines {
+				if pl.ID != "" {
+					prevByID[pl.ID] = pl
+				}
+			}
+			for i := range facts.Lines {
+				ln := &facts.Lines[i]
+				if pl, ok := prevByID[ln.ID]; ok {
+					if strings.TrimSpace(ln.ObservedDescription) == "" && pl.ObservedDescription != "" {
+						ln.ObservedDescription = pl.ObservedDescription
+					}
+					if strings.TrimSpace(ln.NormalizedName) == "" && pl.NormalizedName != "" {
+						ln.NormalizedName = pl.NormalizedName
+					}
+				}
+			}
+		}
 		if err := s.canonicalizeFactsVendorTx(ctx, q, actor, scope, &facts); err != nil {
 			return err
 		}
@@ -594,9 +617,10 @@ func (s *Records) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 			return err
 		}
 		if err := s.appendEventTx(ctx, q, caseID, newRevID, state.CurrentRevisionID, actor, "proposal_submitted", in.Comment, map[string]any{
-			"model":           in.Model,
-			"suggested_scope": in.SuggestedScope,
-			"questions":       in.Questions,
+			"model":               in.Model,
+			"self_reported_model": strings.TrimSpace(in.Model),
+			"suggested_scope":     in.SuggestedScope,
+			"questions":           in.Questions,
 		}, now); err != nil {
 			return err
 		}

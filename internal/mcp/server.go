@@ -45,18 +45,42 @@ func NewLocalServer(svc *records.Records) *mcp.Server { return newServer(svc, tr
 
 func newServer(svc *records.Records, localFiles bool) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
-		Name:    "records",
-		Title:   "Records",
-		Version: svc.AppVersion(),
+		Name:        "records",
+		Title:       "Records",
+		Description: "Self-hosted receipt, invoice, document, warranty, and shared-expense archive with exact minor-unit accounting, immutable evidence/revision history, and human-approved AI proposals.",
+		Version:     svc.AppVersion(),
 	}, &mcp.ServerOptions{
 		Instructions: strings.TrimSuffix(serverInstructions, "\n"),
 		KeepAlive:    30 * time.Second,
 	})
 
+	srv.AddReceivingMiddleware(mcpProvenanceMiddleware(localFiles))
 	srv.AddReceivingMiddleware(mcpLoggingMiddleware)
 	registerResources(srv)
 	registerTools(srv, svc, localFiles)
 	return srv
+}
+
+func mcpProvenanceMiddleware(localFiles bool) mcp.Middleware {
+	channel := "mcp_http"
+	if localFiles {
+		channel = "mcp_stdio"
+	}
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			clientName := ""
+			if ss, ok := req.GetSession().(*mcp.ServerSession); ok && ss != nil {
+				if ip := ss.InitializeParams(); ip != nil && ip.ClientInfo != nil {
+					clientName = ip.ClientInfo.Name
+				}
+			}
+			ctx = records.WithProvenance(ctx, domain.Provenance{
+				Channel:    channel,
+				ClientName: clientName,
+			})
+			return next(ctx, method, req)
+		}
+	}
 }
 
 func mcpLoggingMiddleware(next mcp.MethodHandler) mcp.MethodHandler {

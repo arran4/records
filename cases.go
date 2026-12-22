@@ -766,8 +766,8 @@ func (s *Records) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		pat := "%" + escapeLike(strings.ToLower(q)) + "%"
-		where = append(where, `(LOWER(c.vendor_name) LIKE ? ESCAPE '\' OR LOWER(c.vendor_location_name) LIKE ? ESCAPE '\' OR LOWER(c.reference) LIKE ? ESCAPE '\' OR LOWER(c.labels_json) LIKE ? ESCAPE '\' OR LOWER(c.capture_note) LIKE ? ESCAPE '\')`)
-		args = append(args, pat, pat, pat, pat, pat)
+		where = append(where, `(LOWER(c.vendor_name) LIKE ? ESCAPE '\' OR LOWER(c.vendor_location_name) LIKE ? ESCAPE '\' OR LOWER(c.reference) LIKE ? ESCAPE '\' OR LOWER(c.labels_json) LIKE ? ESCAPE '\' OR LOWER(c.capture_note) LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM case_revisions cr WHERE cr.id = c.current_revision_id AND LOWER(cr.facts_json) LIKE ? ESCAPE '\'))`)
+		args = append(args, pat, pat, pat, pat, pat, pat)
 	}
 	if f.Cursor != "" {
 		parts := strings.SplitN(f.Cursor, "|", 2)
@@ -1187,6 +1187,27 @@ func (s *Records) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain
 	}
 	c.AIStatus = computeCaseAIStatus(&c)
 
+	if evRows, evErr := q.ListCaseEvents(ctx, caseID); evErr == nil {
+		for _, er := range evRows {
+			ev := domain.CaseEvent{
+				ActorID:   er.ActorID,
+				ActorKind: er.ActorKind,
+				ActorName: er.ActorName,
+				Type:      er.EventType,
+				CreatedAt: er.CreatedAt,
+			}
+			_ = json.Unmarshal([]byte(er.PayloadJson), &ev.Payload)
+			switch er.EventType {
+			case "captured", "case_captured":
+				if c.CaptureProvenance == nil {
+					c.CaptureProvenance = extractEventProvenance(ev, "unknown")
+				}
+			case "proposal_submitted", "draft_saved", "approved", "approved_with_discrepancy":
+				c.LastProcessingProvenance = extractEventProvenance(ev, "unknown")
+			}
+		}
+	}
+
 	return &c, nil
 }
 
@@ -1219,9 +1240,20 @@ func computeCaseAIStatus(c *domain.Case) string {
 }
 
 func (s *Records) appendEventTx(ctx context.Context, q *sqlc.Queries, caseID, revID, baseRevID string, actor *domain.Actor, evType, comment string, payload map[string]any, now string) error {
+	merged := make(map[string]any, len(payload)+1)
+	for k, v := range payload {
+		merged[k] = v
+	}
+	if prov, ok := ProvenanceFromContext(ctx); ok {
+		pm := map[string]any{"channel": prov.Channel}
+		if prov.ClientName != "" {
+			pm["client_name"] = prov.ClientName
+		}
+		merged["provenance"] = pm
+	}
 	payloadStr := "{}"
-	if payload != nil {
-		payloadStr = encodeJSON(payload)
+	if len(merged) > 0 {
+		payloadStr = encodeJSON(merged)
 	}
 	return q.InsertEvent(ctx, sqlc.InsertEventParams{
 		ID:               id.New(),

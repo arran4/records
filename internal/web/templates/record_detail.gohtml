@@ -133,6 +133,17 @@
         </details>
       </div>
       {{end}}
+      {{if or $d.CaptureProvenance $d.LastProcessingProvenance}}
+      <div class="pad stack" style="border-top:1px solid var(--line);gap:4px">
+        <small><b>Provenance:</b></small>
+        {{if $d.CaptureProvenance}}
+        <small class="muted">Captured via <b>{{$d.CaptureProvenance.Channel}}</b>{{if $d.CaptureProvenance.ClientName}} ({{$d.CaptureProvenance.ClientName}}){{end}} · {{$d.CaptureProvenance.ActorName}} ({{$d.CaptureProvenance.ActorKind}}) · {{$d.CaptureProvenance.ObservedAt}}</small>
+        {{end}}
+        {{if $d.LastProcessingProvenance}}
+        <small class="muted">Last processed via <b>{{$d.LastProcessingProvenance.Channel}}</b>{{if $d.LastProcessingProvenance.ClientName}} ({{$d.LastProcessingProvenance.ClientName}}){{end}} · {{$d.LastProcessingProvenance.ActorName}} ({{$d.LastProcessingProvenance.ActorKind}}) · {{$d.LastProcessingProvenance.ObservedAt}}{{if $d.LastProcessingProvenance.SelfReportedModel}} · model (self-reported): <code>{{$d.LastProcessingProvenance.SelfReportedModel}}</code>{{end}}</small>
+        {{end}}
+      </div>
+      {{end}}
     </div>
 
     <form method="post" action="/records/{{$d.ID}}/draft" data-fragment class="stack">
@@ -143,6 +154,7 @@
       <div class="card">
         <div class="section"><h2>Record details</h2></div>
         <div class="pad fields">
+          <label class="field" style="grid-column:1 / -1">Record title<input name="title" value="{{$d.TitleInput}}" placeholder="Concise descriptive summary (e.g. Friday weekly groceries)"></label>
           <label class="field">Document kind
             <select name="document_kind">
               <option value="receipt"{{if eq $d.DocumentKind "receipt"}} selected{{end}}>receipt</option>
@@ -194,9 +206,11 @@
               <option value="discount"{{if eq .Kind "discount"}} selected{{end}}>discount</option>
               <option value="adjustment"{{if eq .Kind "adjustment"}} selected{{end}}>adjustment</option>
             </select>
-            <input class="small-input" style="flex:2;min-width:160px" name="line_desc" value="{{.Desc}}" placeholder="Item description">
-            <input class="small-input" style="width:70px" name="line_qty" value="{{.Qty}}" placeholder="Qty">
-            <input class="small-input" style="width:110px" name="line_total" value="{{.TotalInput}}" placeholder="0.00">
+            <input class="small-input" style="flex:2;min-width:140px" name="line_desc" value="{{.Desc}}" placeholder="Item description">
+            <input class="small-input" style="flex:1;min-width:120px" name="line_normalized" value="{{.NormalizedName}}" placeholder="Normalized name">
+            <input class="small-input" style="flex:1;min-width:120px" name="line_observed" value="{{.ObservedDescription}}" placeholder="Verbatim receipt text">
+            <input class="small-input" style="width:65px" name="line_qty" value="{{.Qty}}" placeholder="Qty">
+            <input class="small-input" style="width:100px" name="line_total" value="{{.TotalInput}}" placeholder="0.00">
             <button type="submit" name="submit_action" value="remove_line:{{.Index}}" title="Remove line">×</button>
           </div>
           {{end}}
