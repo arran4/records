@@ -6,6 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"html"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -606,4 +609,82 @@ func TestRefreshSortAndLabelsSSR(t *testing.T) {
 	if !strings.Contains(detailBody, ">Refresh</a>") {
 		t.Fatalf("/records/{id} missing GET Refresh control")
 	}
+}
+
+func TestEvidenceRetakesAndDerivedRotateSSR(t *testing.T) {
+	ctx := context.Background()
+	svc, ts := newSSRTestServer(t)
+
+	aliceAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		DisplayName: "Alice",
+		Email:       "alice@example.test",
+		Password:    "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := &domain.Actor{Kind: domain.ActorHuman, AccountID: aliceAcc.ID, DisplayName: aliceAcc.DisplayName, Email: aliceAcc.Email, IsAdmin: true}
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectHTTPClient(jar)
+	loginSSR(t, hc, ts.URL, "alice@example.test", "password123")
+
+	capRes, err := svc.CaptureCases(ctx, alice, records.CaptureCaseInput{
+		ProcessingMode: domain.ModeNormal,
+		CaptureNote:    "Retake test",
+		Files: []records.CaptureFileInput{{
+			Filename:     "blurry.jpg",
+			DeclaredMime: "image/jpeg",
+			Reader:       bytes.NewReader(minimalTestJPEG(t)),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rid := capRes[0].ID
+	attID := capRes[0].Attachments[0].ID
+
+	resp, err := hc.Get(ts.URL + "/records/" + rid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	body := string(raw)
+	for _, want := range []string{"Retake / Add improved photo", "Attach additional page / file", "Rotate 90° preview", "supersedes_attachment_id"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("record detail missing %q", want)
+		}
+	}
+
+	csrf := html.UnescapeString(extractHidden(t, body, "csrf_token"))
+	rotResp, err := hc.PostForm(ts.URL+"/records/"+rid+"/attachments/"+attID+"/rotate", url.Values{
+		"csrf_token": {csrf},
+		"rotate_deg": {"90"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rotResp.Body.Close()
+	if rotResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("rotate POST = %d, want 303", rotResp.StatusCode)
+	}
+	after, err := svc.GetCase(ctx, alice, rid)
+	if err != nil || len(after.Attachments) != 2 {
+		t.Fatalf("expected 2 attachments (original + rotated preview), got err=%v count=%d", err, len(after.Attachments))
+	}
+}
+
+func minimalTestJPEG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 20, 10))
+	for y := 0; y < 10; y++ {
+		for x := 0; x < 20; x++ {
+			img.SetRGBA(x, y, color.RGBA{220, 220, 220, 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }

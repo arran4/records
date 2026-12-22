@@ -71,22 +71,38 @@ INSERT INTO case_events (id, case_id, revision_id, base_revision_id, actor_id, a
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: InsertAttachment :exec
-INSERT INTO attachments (id, case_id, role, derived_from_id, display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO attachments (
+    id, case_id, role, derived_from_id, evidence_group_id, supersedes_attachment_id, is_preferred, transform_json,
+    display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: CountAttachmentInCase :one
 SELECT COUNT(*) FROM attachments WHERE id = ? AND case_id = ?;
 
 -- name: GetAttachmentByIDAndCase :one
-SELECT id, case_id, role, derived_from_id, display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
+SELECT id, case_id, role, derived_from_id, evidence_group_id, supersedes_attachment_id, is_preferred, transform_json,
+       display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
 FROM attachments
 WHERE id = ? AND case_id = ?;
 
 -- name: ListAttachmentsByCase :many
-SELECT id, case_id, role, COALESCE(derived_from_id, '') AS derived_from_id, display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
+SELECT id, case_id, role, COALESCE(derived_from_id, '') AS derived_from_id,
+       evidence_group_id, COALESCE(supersedes_attachment_id, '') AS supersedes_attachment_id,
+       is_preferred, transform_json,
+       display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
 FROM attachments
 WHERE case_id = ?
 ORDER BY created_at ASC, rowid ASC;
+
+-- name: ClearPreferredInEvidenceGroup :exec
+UPDATE attachments SET is_preferred = 0 WHERE case_id = ? AND evidence_group_id = ? AND role = 'original';
+
+-- name: SetAttachmentPreferred :exec
+UPDATE attachments SET is_preferred = 1 WHERE case_id = ? AND id = ?;
+
+-- name: SetAttachmentEvidenceGroup :exec
+UPDATE attachments SET evidence_group_id = ? WHERE case_id = ? AND id = ?;
 
 -- name: ListAttachmentIDsByCase :many
 SELECT id FROM attachments WHERE case_id = ?;
