@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,7 +34,7 @@ Workflow A - user gives you receipt photos/documents and asks to add them:
 1. records_get_context (once) to reuse merchant ids/branches, groups and rules. Do not set a group or split unless the user, a note or a rule says so; group membership alone is not split intent.
 2. For each distinct receipt call records_capture_case once with files (original bytes: use path on a local server, else content_base64; never re-type or alter them) AND facts read from the image: document_kind, vendor, record_date, currency, total_minor, tax/discount, and ALL legible purchased lines (description, quantity, unit_price_minor, line_total_minor) in integer minor units, with itemisation=complete|partial|summary_only|unreadable. Line totals cannot be negative: record discounts in discount_minor (receipt or line). Use a fresh idempotency_key per receipt and reuse it to retry. Several images of one receipt go in one call; separate receipts need separate calls (facts are not copied across cases).
 3. Check each result: cases[].attachments[].sha256, approval_state=pending_review and validation.discrepancies; fix gaps with records_submit_proposal using the case's revision_id.
-If you cannot read the image bytes or cannot send them, do NOT claim the original was stored: ask the user to upload it in the Records web inbox, then use Workflow B.
+If you cannot read the image bytes or cannot send them, do NOT claim the original was stored: pass expect_evidence=true on records_capture_case (no fabricated bytes) and give the user the returned attach_url to upload the original directly to that case (do not create a duplicate case). You can also attach exact original bytes to an existing case with records_upload_attachment.
 
 Workflow B - process queued work: records_list_ai_tasks, records_claim_ai_task (lease), records_read_attachment (use the preview or REST for >5 MiB), then records_submit_proposal with base_revision_id and lease_id.
 
@@ -167,9 +168,9 @@ type SearchCasesInput struct {
 
 type CaptureFilePayload struct {
 	Filename      string `json:"filename,omitempty" jsonschema:"Original filename (required unless path is given)"`
-	MimeType      string `json:"mime_type,omitempty" jsonschema:"Optional declared MIME type"`
+	MimeType      string `json:"mime_type,omitempty" jsonschema:"MIME type of the file (for example image/jpeg, image/png, application/pdf)"`
 	Role          string `json:"role,omitempty" jsonschema:"original or preview (default original)"`
-	ContentBase64 string `json:"content_base64,omitempty" jsonschema:"Base64-encoded file bytes"`
+	ContentBase64 string `json:"content_base64,omitempty" jsonschema:"Exact raw file bytes encoded as standard base64 (never OCR-reconstruct, redraw, or fabricate bytes)"`
 	Text          string `json:"text,omitempty" jsonschema:"UTF-8 text content when not using content_base64"`
 	Path          string `json:"path,omitempty" jsonschema:"Absolute local file path (local stdio server only); preferred for photos so bytes are stored verbatim without being re-typed"`
 }
@@ -183,12 +184,25 @@ type CaptureCaseInput struct {
 	Files          []CaptureFilePayload `json:"files,omitempty" jsonschema:"Optional attached files"`
 	Facts          *domain.RecordFacts  `json:"facts,omitempty" jsonschema:"Optional initial extraction facts (leaves case in pending_review)"`
 	Model          string               `json:"model,omitempty" jsonschema:"Optional extracting model identifier"`
+	ExpectEvidence bool                 `json:"expect_evidence,omitempty" jsonschema:"Set true when the user provided a receipt photo or document that should be stored as original evidence. If no files are attached, the response marks evidence_status=missing and returns attach_url."`
 	IdempotencyKey string               `json:"idempotency_key,omitempty" jsonschema:"Client-generated unique key per receipt; resending the same key and payload returns the original case(s) instead of creating duplicates"`
 }
 
+type CaptureCaseOutcome struct {
+	CaseID                  string `json:"case_id"`
+	EvidenceStatus          string `json:"evidence_status"`
+	OriginalAttachmentCount int    `json:"original_attachment_count"`
+	CaseURL                 string `json:"case_url,omitempty"`
+	AttachURL               string `json:"attach_url,omitempty"`
+}
+
 type CaptureCaseOutput struct {
-	Cases    []domain.Case `json:"cases"`
-	Replayed bool          `json:"replayed,omitempty"`
+	Cases          []domain.Case        `json:"cases"`
+	Replayed       bool                 `json:"replayed,omitempty"`
+	EvidenceStatus string               `json:"evidence_status"`
+	CaseURL        string               `json:"case_url,omitempty"`
+	AttachURL      string               `json:"attach_url,omitempty"`
+	Outcomes       []CaptureCaseOutcome `json:"outcomes,omitempty"`
 }
 
 type UploadAttachmentInput struct {
@@ -197,10 +211,11 @@ type UploadAttachmentInput struct {
 	Role           string `json:"role,omitempty" jsonschema:"original or preview (default original)"`
 	DerivedFromID  string `json:"derived_from_id,omitempty" jsonschema:"Original attachment UUID when role=preview"`
 	Filename       string `json:"filename,omitempty" jsonschema:"Display filename (required unless path is given)"`
-	MimeType       string `json:"mime_type,omitempty" jsonschema:"Optional MIME type"`
-	ContentBase64  string `json:"content_base64,omitempty" jsonschema:"Base64-encoded file bytes"`
+	MimeType       string `json:"mime_type,omitempty" jsonschema:"MIME type of the file (for example image/jpeg, image/png, application/pdf)"`
+	ContentBase64  string `json:"content_base64,omitempty" jsonschema:"Exact raw file bytes encoded as standard base64 (never OCR-reconstruct, redraw, or fabricate bytes)"`
 	Text           string `json:"text,omitempty" jsonschema:"UTF-8 text content when not using content_base64"`
 	Path           string `json:"path,omitempty" jsonschema:"Absolute local file path (local stdio server only)"`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Client-generated unique key for safe retries; resending the same key and payload returns the existing attachment instead of creating a duplicate"`
 }
 
 type ListAITasksInput struct {
@@ -334,6 +349,98 @@ func readBoundedFile(r io.Reader, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
+func classifyFileSource(b64, txt, path string) string {
+	switch {
+	case path != "":
+		return "path"
+	case b64 != "":
+		return "base64"
+	default:
+		return "text"
+	}
+}
+
+func mergeSourceKind(cur, next string) string {
+	if cur == "" {
+		return next
+	}
+	if cur == next {
+		return cur
+	}
+	return "mixed"
+}
+
+func buildCaptureOutput(cases []domain.Case, expectEvidence bool, publicURL string, replayed bool) *CaptureCaseOutput {
+	base := strings.TrimRight(strings.TrimSpace(publicURL), "/")
+	outcomes := make([]CaptureCaseOutcome, 0, len(cases))
+	allRetained := len(cases) > 0
+	for _, c := range cases {
+		origCount := 0
+		for _, a := range c.Attachments {
+			if a.Role == string(storage.RoleOriginal) {
+				origCount++
+			}
+		}
+		status := "retained"
+		if origCount == 0 {
+			allRetained = false
+			if expectEvidence {
+				status = "missing"
+			} else {
+				status = "no_files_attached"
+			}
+		}
+		var caseURL, attachURL string
+		if base != "" {
+			caseURL = base + "/?case=" + url.QueryEscape(c.ID)
+			attachURL = caseURL + "&action=attach"
+		}
+		outcomes = append(outcomes, CaptureCaseOutcome{
+			CaseID:                  c.ID,
+			EvidenceStatus:          status,
+			OriginalAttachmentCount: origCount,
+			CaseURL:                 caseURL,
+			AttachURL:               attachURL,
+		})
+	}
+	aggStatus := "no_files_attached"
+	if len(outcomes) > 0 {
+		if allRetained {
+			aggStatus = "retained"
+		} else if expectEvidence {
+			aggStatus = "missing"
+		}
+	}
+	out := &CaptureCaseOutput{
+		Cases:          cases,
+		Replayed:       replayed,
+		EvidenceStatus: aggStatus,
+		Outcomes:       outcomes,
+	}
+	if len(outcomes) == 1 {
+		out.CaseURL = outcomes[0].CaseURL
+		out.AttachURL = outcomes[0].AttachURL
+	}
+	return out
+}
+
+// logEvidenceIngest records bounded, secret-free evidence transfer diagnostics.
+// Never log raw bytes, filenames, receipt facts, or credentials.
+func logEvidenceIngest(ctx context.Context, tool string, fileCount int, sourceKind string, expectEvidence bool, evidenceStatus string, storedBytes int64) {
+	if sourceKind == "" {
+		sourceKind = "none"
+	}
+	slog.InfoContext(ctx, "records.event",
+		"stage", "mcp.evidence_ingest",
+		"tool", tool,
+		"file_count", fileCount,
+		"source_kind", sourceKind,
+		"expect_evidence", expectEvidence,
+		"evidence_status", evidenceStatus,
+		"stored_bytes", storedBytes,
+	)
+}
+
 func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_get_context",
@@ -401,10 +508,12 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 		}()
 
 		files := make([]records.CaptureFileInput, 0, len(in.Files))
+		sourceKind := ""
 		for i, f := range in.Files {
 			if err := validateFileSource(f.ContentBase64, f.Text, f.Path); err != nil {
 				return nil, nil, formatErr(err)
 			}
+			sourceKind = mergeSourceKind(sourceKind, classifyFileSource(f.ContentBase64, f.Text, f.Path))
 			role := storage.Role(f.Role)
 			if role == "" {
 				role = storage.RoleOriginal
@@ -481,7 +590,8 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 				if err := json.Unmarshal([]byte(prior), &replayed); err != nil {
 					return nil, nil, err
 				}
-				return nil, &CaptureCaseOutput{Cases: replayed, Replayed: true}, nil
+				out := buildCaptureOutput(replayed, in.ExpectEvidence, svc.PublicURL(), true)
+				return nil, out, nil
 			}
 		}
 
@@ -502,32 +612,62 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 				slog.WarnContext(ctx, "records.event", "stage", "mcp.idempotency_save", "result", "error", "error", err.Error())
 			}
 		}
-		return nil, &CaptureCaseOutput{Cases: created}, nil
+		var storedBytes int64
+		for _, c := range created {
+			for _, a := range c.Attachments {
+				storedBytes += a.SizeBytes
+			}
+		}
+		out := buildCaptureOutput(created, in.ExpectEvidence, svc.PublicURL(), false)
+		logEvidenceIngest(ctx, "records_capture_case", len(in.Files), sourceKind, in.ExpectEvidence, out.EvidenceStatus, storedBytes)
+		return nil, out, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_upload_attachment",
-		Description: "Upload an immutable original or derived preview attachment onto an existing accessible case.",
+		Description: "Attach a single exact original or derived preview file to an existing accessible case without creating a duplicate case. Uses flat top-level fields (case_id, filename, mime_type, content_base64 or local stdio path). Pass idempotency_key to make retries safe.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in UploadAttachmentInput) (*mcp.CallToolResult, *domain.Attachment, error) {
 		actor, err := requireActor(ctx)
 		if err != nil {
 			return nil, nil, formatErr(err)
 		}
+		// Authorize target case before any file access or idempotency lookup.
+		if err := svc.AuthorizeCaseAttach(ctx, actor, in.CaseID); err != nil {
+			return nil, nil, formatErr(err)
+		}
 		if err := validateFileSource(in.ContentBase64, in.Text, in.Path); err != nil {
 			return nil, nil, formatErr(err)
 		}
+		sourceKind := classifyFileSource(in.ContentBase64, in.Text, in.Path)
+		role := storage.Role(in.Role)
+		if role == "" {
+			role = storage.RoleOriginal
+		}
+		idemKey := strings.TrimSpace(in.IdempotencyKey)
 		maxBytes := svc.MaxUploadBytes()
 		var rd io.Reader
+		var digest string
 		name := in.Filename
 		if in.Path != "" {
 			lf, lErr := openLocalRegularFile(localFiles, in.Path, maxBytes)
 			if lErr != nil {
 				return nil, nil, formatErr(lErr)
 			}
-			defer lf.Close()
-			rd = lf
 			if name == "" {
 				name = filepath.Base(in.Path)
+			}
+			if idemKey != "" {
+				data, rErr := readBoundedFile(lf, maxBytes)
+				_ = lf.Close()
+				if rErr != nil {
+					return nil, nil, formatErr(rErr)
+				}
+				sum := sha256.Sum256(data)
+				digest = hex.EncodeToString(sum[:])
+				rd = bytes.NewReader(data)
+			} else {
+				defer lf.Close()
+				rd = lf
 			}
 		} else {
 			if name == "" {
@@ -540,19 +680,60 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 			if maxBytes > 0 && int64(len(data)) > maxBytes {
 				return nil, nil, domain.ValidationError("file_too_large", fmt.Sprintf("file exceeds maximum upload size of %d bytes", maxBytes), nil)
 			}
+			if idemKey != "" {
+				sum := sha256.Sum256(data)
+				digest = hex.EncodeToString(sum[:])
+			}
 			rd = bytes.NewReader(data)
 		}
+
+		idemOp := "mcp.uploadAttachment:" + in.CaseID
+		var reqHash string
+		if idemKey != "" {
+			hashIn := UploadAttachmentInput{
+				CaseID:         in.CaseID,
+				BaseRevisionID: in.BaseRevisionID,
+				Role:           string(role),
+				DerivedFromID:  in.DerivedFromID,
+				Filename:       name,
+				MimeType:       in.MimeType,
+				Text:           digest,
+				IdempotencyKey: idemKey,
+			}
+			reqHash = records.HashIdempotencyPayload(hashIn)
+			hit, _, prior, err := svc.CheckIdempotency(ctx, actor.AccountID, idemOp, idemKey, reqHash)
+			if err != nil {
+				return nil, nil, formatErr(err)
+			}
+			if hit {
+				var replayed domain.Attachment
+				if err := json.Unmarshal([]byte(prior), &replayed); err != nil {
+					return nil, nil, err
+				}
+				return nil, &replayed, nil
+			}
+		}
+
 		att, err := svc.AttachFile(ctx, actor, records.AttachFileInput{
 			CaseID:         in.CaseID,
 			BaseRevisionID: in.BaseRevisionID,
-			Role:           storage.Role(in.Role),
+			Role:           role,
 			DerivedFromID:  in.DerivedFromID,
 			Filename:       name,
 			DeclaredMime:   in.MimeType,
 			Source:         "mcp",
 			Reader:         rd,
 		})
-		return nil, att, formatErr(err)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		if idemKey != "" {
+			if err := svc.SaveIdempotency(ctx, actor.AccountID, idemOp, idemKey, reqHash, 200, att); err != nil {
+				slog.WarnContext(ctx, "records.event", "stage", "mcp.idempotency_save", "result", "error", "error", err.Error())
+			}
+		}
+		logEvidenceIngest(ctx, "records_upload_attachment", 1, sourceKind, true, "retained", att.SizeBytes)
+		return nil, att, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{

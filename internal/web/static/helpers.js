@@ -429,3 +429,44 @@ export function renderValidationCard(c) {
     </div>
   `;
 }
+
+/**
+ * Parses deep-link query parameters for opening a case (optionally in attach mode).
+ * @param {string} search
+ * @returns {{ caseId: string, attachMode: boolean } | null}
+ */
+export function parseDeepLink(search) {
+  const params = new URLSearchParams(search || '');
+  const caseId = (params.get('case') || '').trim();
+  if (!caseId) return null;
+  return {
+    caseId,
+    attachMode: params.get('action') === 'attach',
+  };
+}
+
+/**
+ * Renders the mobile-friendly attach-original-receipt banner on a case detail view.
+ * @param {object} c
+ * @param {boolean} attachMode
+ */
+export function renderAttachEvidenceBanner(c, attachMode) {
+  const atts = c?.attachments || [];
+  if (atts.length === 0) {
+    return `
+      <div class="callout warn" style="margin-bottom:12px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+        <div><b>Original receipt not attached yet.</b> Upload the original photo or PDF here to attach it to this case without creating a duplicate. Your extracted facts and review status will be preserved.</div>
+        <label class="btn primary" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px"><input type="file" id="attachOriginalBannerInput" accept="image/*,application/pdf" class="hidden">Attach original receipt</label>
+      </div>
+    `;
+  }
+  if (attachMode) {
+    return `
+      <div class="callout" style="margin-bottom:12px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+        <div><b>Original evidence attached (${atts.length} file${atts.length === 1 ? '' : 's'}).</b> All extracted facts are preserved.</div>
+        <label class="btn" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px"><input type="file" id="attachOriginalBannerInput" accept="image/*,application/pdf" class="hidden">Attach another scan/page</label>
+      </div>
+    `;
+  }
+  return '';
+}

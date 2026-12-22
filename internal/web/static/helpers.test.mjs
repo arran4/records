@@ -21,6 +21,8 @@ import {
   classifySessionTransition,
   shouldReloadOnSessionTransition,
   renderValidationCard,
+  parseDeepLink,
+  renderAttachEvidenceBanner,
 } from './helpers.js';
 
 test('currency formatting and parsing across exponents', () => {
@@ -361,4 +363,22 @@ test('renderValidationCard displays advisory completeness warnings separately fr
   assert.match(combined, /partial_itemisation/);
   assert.match(combined, /Some lines &lt;missing&gt;/);
   assert.equal((combined.match(/class="callout/g) || []).length, 4);
+});
+
+test('parseDeepLink and renderAttachEvidenceBanner handle attach-to-case fallback', () => {
+  assert.equal(parseDeepLink(''), null);
+  assert.equal(parseDeepLink('?action=attach'), null);
+  assert.deepEqual(parseDeepLink('?case=abc-123'), { caseId: 'abc-123', attachMode: false });
+  assert.deepEqual(parseDeepLink('?case=abc-123&action=attach'), { caseId: 'abc-123', attachMode: true });
+
+  const missing = renderAttachEvidenceBanner({ id: 'c1', attachments: [] }, true);
+  assert.match(missing, /Original receipt not attached yet/);
+  assert.match(missing, /without creating a duplicate/);
+  assert.match(missing, /id="attachOriginalBannerInput"/);
+
+  const attachedMode = renderAttachEvidenceBanner({ id: 'c1', attachments: [{ id: 'a1' }] }, true);
+  assert.match(attachedMode, /Original evidence attached \(1 file\)/);
+  assert.match(attachedMode, /Attach another scan\/page/);
+
+  assert.equal(renderAttachEvidenceBanner({ id: 'c1', attachments: [{ id: 'a1' }] }, false), '');
 });

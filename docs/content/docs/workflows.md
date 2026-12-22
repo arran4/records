@@ -48,3 +48,20 @@ If the assistant cannot read or transmit the image bytes (some chat clients only
 ### Classification dimensions today
 
 Supported: document kind, filing scope, record labels, merchant and branch, per-line `attributes`, asset proposals. Not yet supported as first-class fields: income versus expense direction (#38) and per-line categories (use `lines[].attributes`). Many-to-many evidence/receipt links are tracked in #47.
+
+## Hosted MCP file transfer & attach-to-case fallback
+
+- **Schema comparison:** `records_capture_case` accepts nested `files[]` alongside `facts` for one-call capture and itemisation. `records_upload_attachment` provides a flat top-level binary upload contract (`case_id`, `filename`, `mime_type`, `content_base64`, optional `idempotency_key`), comparable to Google Drive MCP's `create_file` (`base64Content` + `contentMimeType`).
+- **Experimental MCP file-upload extension status:** `io.modelcontextprotocol/files` (`x-mcp-file`) is a draft targeting MCP protocol `2026-07-28+`. Neither `github.com/modelcontextprotocol/go-sdk@v1.9.1` nor Gemini Connected Apps (`2025-11-25`) currently negotiates it, so Records does not advertise or require it. Revisit under #51 once SDK and hosted clients negotiate `2026-07-28+`.
+- **Honest evidence outcomes & fallback:** When a receipt photo is expected but the client cannot forward exact bytes, pass `expect_evidence: true` without `files` or fabricated bytes. `records_capture_case` returns `evidence_status: "missing"` and, when `RECORDS_PUBLIC_URL` is configured, an authenticated token-free deep link (`attach_url`, e.g. `https://records.example/?case=<id>&action=attach`). Opening that link after sign-in displays a mobile-friendly **Attach original receipt** control that uploads the original to the existing case while preserving extracted facts and review status.
+- **Diagnostics:** `mcp.evidence_ingest` logs only `tool`, `file_count`, `source_kind` (`none|base64|text|path|mixed`), `expect_evidence`, `evidence_status`, and `stored_bytes` — never payload bytes, filenames, receipt facts, or secrets.
+
+### Gemini Developer Mode live test procedure (owner-run)
+
+1. Deploy or point a test instance at a disposable data directory with `RECORDS_PUBLIC_URL` set and `log_level: info`.
+2. In Gemini Developer Mode, inspect `tools/list` for `records_capture_case` and `records_upload_attachment` schemas.
+3. Attach a **tiny 1×1 PNG** and ask Gemini: *"Upload this exact PNG file to Records as original evidence using `content_base64` (do not redraw or fabricate bytes) and report the returned `sha256` and `evidence_status`."*
+4. Repeat with a **realistic synthetic receipt photo** (e.g. `testdata/receipts/grocer.png`), asking Gemini to capture, classify, and itemise it with `expect_evidence: true`.
+5. Check the server's `mcp.evidence_ingest` log line and compare the persisted `attachments[].sha256` and `size_bytes` against `sha256sum` of the local file. Classify the outcome as: exact match, missing tool call / missing bytes, schema rejection, invalid/corrupted base64, or transformed derivative.
+6. If Gemini omits `files` (returns `evidence_status: "missing"`), open the returned `attach_url` on a phone or browser, sign in, attach the original photo, and confirm no duplicate case is created and extracted facts stay intact.
+

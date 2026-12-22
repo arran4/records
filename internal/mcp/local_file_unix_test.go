@@ -10,14 +10,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arran4/records"
 	"github.com/arran4/records/internal/api"
+	"github.com/arran4/records/internal/domain"
 	mcpserver "github.com/arran4/records/internal/mcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestLocalPathRejectsFIFOWithoutBlocking(t *testing.T) {
-	svc, _, token, _ := setupMCPFixture(t)
+	svc, human, token, _ := setupMCPFixture(t)
 	ctx := t.Context()
+	created, err := svc.CaptureCases(ctx, human, records.CaptureCaseInput{
+		Scope:       domain.Scope{Kind: domain.ScopeUncategorized},
+		CaptureNote: "FIFO target case",
+	})
+	if err != nil || len(created) != 1 {
+		t.Fatalf("create target case: %v", err)
+	}
 	fifo := filepath.Join(t.TempDir(), "pipe.png")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatalf("mkfifo: %v", err)
@@ -42,7 +51,7 @@ func TestLocalPathRejectsFIFOWithoutBlocking(t *testing.T) {
 		args map[string]any
 	}{
 		{"records_capture_case", map[string]any{"files": []any{map[string]any{"path": fifo}}}},
-		{"records_upload_attachment", map[string]any{"case_id": "00000000-0000-0000-0000-000000000001", "path": fifo}},
+		{"records_upload_attachment", map[string]any{"case_id": created[0].ID, "path": fifo}},
 	} {
 		done := make(chan string, 1)
 		go func() {
