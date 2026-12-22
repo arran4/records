@@ -15,6 +15,7 @@ import (
 	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/id"
+	"github.com/arran4/records/internal/search"
 	"github.com/arran4/records/internal/storage"
 )
 
@@ -676,6 +677,7 @@ type ListCasesFilter struct {
 	DateFrom         string
 	DateTo           string
 	Query            string
+	FilterExpr       string // structured search expression (#87)
 	SortBy           string // updated_at (default) | record_date | created_at | approved_at
 	SortDir          string // desc (default) | asc
 	Cursor           string
@@ -902,6 +904,18 @@ func (s *Records) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 		where = append(where, `(LOWER(c.vendor_name) LIKE ? ESCAPE '\' OR LOWER(c.vendor_location_name) LIKE ? ESCAPE '\' OR LOWER(c.reference) LIKE ? ESCAPE '\' OR LOWER(c.labels_json) LIKE ? ESCAPE '\' OR LOWER(c.capture_note) LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM case_revisions cr WHERE cr.id = c.current_revision_id AND LOWER(cr.facts_json) LIKE ? ESCAPE '\'))`)
 		args = append(args, pat, pat, pat, pat, pat, pat)
 	}
+	needsApprovalJoin := false
+	if strings.TrimSpace(f.FilterExpr) != "" {
+		compiled, err := search.ParseAndCompile(f.FilterExpr)
+		if err != nil {
+			return nil, domain.ValidationError("invalid_search_expression", err.Error(), nil)
+		}
+		if compiled.SQL != "" {
+			where = append(where, "("+compiled.SQL+")")
+			args = append(args, compiled.Args...)
+			needsApprovalJoin = compiled.NeedsApprovalJoin
+		}
+	}
 	_, sortExpr, sortDir, sortKey, err := resolveCaseSort(f.SortBy, f.SortDir)
 	if err != nil {
 		return nil, err
@@ -928,7 +942,7 @@ func (s *Records) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 	}
 
 	joinSQL := ""
-	if sortKey == "approved_at" {
+	if sortKey == "approved_at" || needsApprovalJoin {
 		joinSQL = "LEFT JOIN case_revisions apr ON apr.id = c.approved_revision_id"
 	}
 

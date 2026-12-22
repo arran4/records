@@ -76,6 +76,8 @@ type AuthView struct {
 type InboxView struct {
 	ActiveQueue string
 	Query       string
+	Filter      string
+	FilterError string
 	SortBy      string
 	SortDir     string
 	SearchURL   string
@@ -89,6 +91,8 @@ type InboxView struct {
 // RecordsView drives /records.
 type RecordsView struct {
 	Query        string
+	Filter       string
+	FilterError  string
 	DocumentKind string
 	Split        string
 	Labels       string

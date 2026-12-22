@@ -12,6 +12,7 @@
 
 <form method="get" action="{{.Records.SearchURL}}" data-fragment class="filters">
   <input type="search" name="q" value="{{.Records.Query}}" placeholder="Search merchant, branch, reference, labels..." aria-label="Search filed records">
+  <input type="text" name="filter" value="{{.Records.Filter}}" placeholder="Filter expression, e.g. #groceries AND amount_min(20)" aria-label="Structured filter expression">
   <input type="text" name="labels" value="{{.Records.Labels}}" placeholder="Exact labels (comma-sep)" aria-label="Exact labels filter">
   <select name="label_match" aria-label="Label match mode">
     <option value="any"{{if ne .Records.LabelMatch "all"}} selected{{end}}>Any label</option>
@@ -43,6 +44,10 @@
   <button type="submit">Filter</button>
   <a href="{{.Records.ResetURL}}" data-fragment class="btn">Reset</a>
 </form>
+
+{{if .Records.FilterError}}
+<div class="card alert warn" role="alert"><strong>Invalid filter expression:</strong> {{.Records.FilterError}}</div>
+{{end}}
 
 <div class="card">
   {{if .Records.Rows}}

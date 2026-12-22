@@ -185,6 +185,7 @@ type SearchCasesInput struct {
 	SortBy        string   `json:"sort_by,omitempty" jsonschema:"Sort field: updated_at (default), record_date, created_at (upload date), or approved_at"`
 	SortDir       string   `json:"sort_dir,omitempty" jsonschema:"Sort direction: desc (default) or asc"`
 	Query         string   `json:"query,omitempty" jsonschema:"Search text across merchant, branch, reference, labels, and capture note"`
+	Filter        string   `json:"filter,omitempty" jsonschema:"Structured filter expression, e.g. #groceries AND amount_min(20) NOT(has(split)), OR(vendor(Aldi), merchant:Coles), has(evidence|warranty|split|questions), scope(uncategorized|group:<id>), date_from/to, uploaded_from/to, approved_from/to"`
 	Cursor        string   `json:"cursor,omitempty" jsonschema:"Pagination cursor from previous response"`
 	Limit         int      `json:"limit,omitempty" jsonschema:"Maximum items to return (1-100)"`
 }
@@ -653,6 +654,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 			SortBy:        in.SortBy,
 			SortDir:       in.SortDir,
 			Query:         in.Query,
+			FilterExpr:    in.Filter,
 			Cursor:        in.Cursor,
 			Limit:         in.Limit,
 		})
@@ -660,7 +662,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_search_records",
-		Description: "Search accessible records by view, group, queue, state, exact labels (any/all), date sort (record_date/created_at/approved_at), or query.",
+		Description: "Search accessible records by view, group, queue, state, exact labels (any/all), structured filter expression (e.g. #groceries AND amount_min(20) NOT(has(split))), date sort (record_date/created_at/approved_at), or query.",
 	}, searchHandler)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_search_cases",
