@@ -39,7 +39,7 @@ func makePNGHeaderBomb(w, h uint32) []byte {
 	return buf.Bytes()
 }
 
-func TestV040Hardening_AuthRevocationBoundsAndBatchTx(t *testing.T) {
+func TestAuthRevocationBoundsAndBatchTx(t *testing.T) {
 	ctx := context.Background()
 	svc := newTestService(t)
 
