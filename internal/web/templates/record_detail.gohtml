@@ -53,12 +53,12 @@
 {{end}}
 
 <div class="mobile-pane-tabs" role="tablist" aria-label="Verification view">
-  <button type="button" class="btn" role="tab" data-pane-tab="evidence" aria-selected="false">Evidence ({{len $d.Attachments}})</button>
+  <button type="button" class="btn" role="tab" data-pane-tab="evidence" aria-selected="false">Attachments ({{len $d.Attachments}})</button>
   <button type="button" class="btn active" role="tab" data-pane-tab="details" aria-selected="true">Details</button>
 </div>
 <div class="review-grid" data-review-grid data-record-id="{{$d.ID}}" data-active-pane="details">
   <div class="card review-pane review-evidence-pane">
-    <div class="section row"><h2>Evidence ({{len $d.Attachments}})</h2></div>
+    <div class="section row"><h2>Attachments ({{len $d.Attachments}})</h2></div>
     {{if $d.Attachments}}
     <div class="table" style="border-bottom:1px solid var(--line)">
       <table>
@@ -100,7 +100,7 @@
     </div>
     {{if $d.ActiveAttachment}}
     {{if $d.ActiveAttachment.IsImage}}
-    <div class="viewer-toolbar" role="toolbar" aria-label="Evidence image controls">
+    <div class="viewer-toolbar" role="toolbar" aria-label="Attachment viewer controls">
       <button type="button" class="btn" data-viewer-action="zoom-in" aria-label="Zoom in">+</button>
       <button type="button" class="btn" data-viewer-action="zoom-out" aria-label="Zoom out">−</button>
       <span id="viewer-zoom-label" class="muted" style="min-width:42px;text-align:center">100%</span>
@@ -155,10 +155,10 @@
     <form method="post" action="/records/{{$d.ID}}/attachments" enctype="multipart/form-data" class="pad stack" style="border-top:1px solid var(--line)">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
       <input type="hidden" name="base_revision_id" value="{{$d.RevisionID}}">
-      <label class="field">Add evidence (Attach additional page / file)
+      <label class="field">Add attachment (Attach additional page / file)
         <input type="file" name="file" required>
       </label>
-      <div><button type="submit">+ Add evidence</button></div>
+      <div><button type="submit">+ Add attachment</button></div>
     </form>
   </div>
 

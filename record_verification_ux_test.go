@@ -150,7 +150,7 @@ func TestVerificationUX_PDFCardMetadataCompactItemsAndSearch(t *testing.T) {
 	if strings.Contains(body, "<iframe") {
 		t.Fatalf("PDF detail MUST NOT render automatic <iframe>")
 	}
-	for _, want := range []string{"Open PDF", "Download original", "Replace", "Add evidence", "Clean Name", "Receipt text: RAW VERBATIM", "NMI998877"} {
+	for _, want := range []string{"Open PDF", "Download original", "Replace", "Add attachment", "Attachments (", "Clean Name", "Receipt text: RAW VERBATIM", "NMI998877"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("expected %q in SSR detail page", want)
 		}
