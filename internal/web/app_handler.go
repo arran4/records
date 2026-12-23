@@ -552,7 +552,7 @@ func buildCopyAIPrompt(c *domain.Case) string {
 	if c.ProcessingMode == domain.ModeHumanFirst && !c.AIReleased {
 		return ""
 	}
-	return fmt.Sprintf("Process Records record %s: call records_prepare_record_processing with record_id=%q, inspect all attached evidence with records_read_attachment, extract merchant/date/totals/all legible line items in integer minor units, and submit a pending_review proposal with records_submit_proposal (do not approve or invent missing facts).", c.ID, c.ID)
+	return fmt.Sprintf("Process Records record %s: call records_prepare_record_processing with record_id=%q, inspect all attached evidence with records_read_attachment, choose a short memorable content-based title (do not repeat merchant/branch/date unless a contextual note requests it), extract merchant/date/totals/all legible line items in integer minor units, and submit a pending_review proposal with records_submit_proposal (do not approve or invent missing facts).", c.ID, c.ID)
 }
 
 func formatMerchantLocation(vendor, loc string) string {

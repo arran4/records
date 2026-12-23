@@ -67,9 +67,9 @@ func (s *Records) evidenceUploadURLs(artifactID, rawSig, recordID string) (uploa
 			uploadURL = rel
 		}
 	}
-	if recordID != "" && base != "" {
-		recordURL = base + "/?case=" + url.QueryEscape(recordID)
-		attachURL = recordURL + "&action=attach"
+	if recordID != "" {
+		recordURL = s.RecordURL(recordID)
+		attachURL = s.AttachURL(recordID)
 	}
 	return uploadURL, recordURL, attachURL
 }

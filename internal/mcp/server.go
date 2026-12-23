@@ -59,6 +59,7 @@ func newServer(svc *records.Records, localFiles bool) *mcp.Server {
 	registerResources(srv)
 	registerTools(srv, svc, localFiles)
 	registerCalculatorTools(srv, svc)
+	registerWorkflowTools(srv, svc)
 	return srv
 }
 
@@ -297,12 +298,16 @@ type GetCaseInput struct {
 
 type GetCaseOutput struct {
 	Case      domain.Case           `json:"case"`
+	RecordURL string                `json:"record_url,omitempty"`
+	CaseURL   string                `json:"case_url,omitempty"`
 	History   []domain.CaseEvent    `json:"history"`
 	Revisions []domain.CaseRevision `json:"revisions"`
 }
 
 type GetRecordOutput struct {
 	Record    domain.Case           `json:"record"`
+	RecordURL string                `json:"record_url,omitempty"`
+	CaseURL   string                `json:"case_url,omitempty"`
 	History   []domain.CaseEvent    `json:"history"`
 	Revisions []domain.CaseRevision `json:"revisions"`
 }
@@ -338,7 +343,8 @@ type SubmitProposalInput struct {
 	RecordID              string             `json:"record_id,omitempty" jsonschema:"Target record UUID"`
 	CaseID                string             `json:"case_id,omitempty" jsonschema:"Deprecated alias for record_id"`
 	BaseRevisionID        string             `json:"base_revision_id" jsonschema:"Required optimistic current revision UUID"`
-	LeaseID               string             `json:"lease_id,omitempty" jsonschema:"Optional lease UUID from records_claim_ai_task"`
+	LeaseID               string             `json:"lease_id,omitempty" jsonschema:"Optional lease UUID from records_claim_ai_task or records_prepare_record_processing"`
+	TaskID                string             `json:"task_id,omitempty" jsonschema:"Optional AI task UUID (accepted gracefully alongside lease_id)"`
 	SuggestedScope        *domain.Scope      `json:"suggested_scope,omitempty" jsonschema:"Suggested filing scope (does not auto-move private records)"`
 	CreateMissingMerchant bool               `json:"create_missing_merchant,omitempty" jsonschema:"Explicitly create a missing merchant or branch named in the proposal within the current record scope"`
 	Facts                 domain.RecordFacts `json:"facts" jsonschema:"Structured extraction, line items, funding, allocations, and asset proposals"`
@@ -561,8 +567,8 @@ func buildCaptureOutput(cases []domain.Case, expectEvidence bool, publicURL stri
 		}
 		var caseURL, attachURL string
 		if base != "" {
-			caseURL = base + "/?case=" + url.QueryEscape(c.ID)
-			attachURL = caseURL + "&action=attach"
+			caseURL = base + "/records/" + url.PathEscape(c.ID)
+			attachURL = caseURL + "?attach=1"
 		}
 		outcomes = append(outcomes, CaptureCaseOutcome{
 			RecordID:                c.ID,
@@ -1201,7 +1207,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return nil, &GetRecordOutput{Record: *c, History: hist, Revisions: revs}, nil
+		return nil, &GetRecordOutput{Record: *c, RecordURL: svc.RecordURL(c.ID), CaseURL: svc.RecordURL(c.ID), History: hist, Revisions: revs}, nil
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_get_case",
@@ -1211,7 +1217,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return nil, &GetCaseOutput{Case: *c, History: hist, Revisions: revs}, nil
+		return nil, &GetCaseOutput{Case: *c, RecordURL: svc.RecordURL(c.ID), CaseURL: svc.RecordURL(c.ID), History: hist, Revisions: revs}, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{

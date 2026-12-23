@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -286,6 +287,8 @@ type EvidenceSummaryItem struct {
 type PrepareRecordProcessingResult struct {
 	RecordID        string                 `json:"record_id"`
 	CaseID          string                 `json:"case_id"`
+	RecordURL       string                 `json:"record_url,omitempty"`
+	AttachURL       string                 `json:"attach_url,omitempty"`
 	RevisionID      string                 `json:"revision_id"`
 	Claimed         bool                   `json:"claimed"`
 	AlreadyLeased   bool                   `json:"already_leased,omitempty"`
@@ -298,6 +301,23 @@ type PrepareRecordProcessingResult struct {
 	ApplicableNotes []domain.ContextNote   `json:"applicable_notes,omitempty"`
 	Evidence        []EvidenceSummaryItem  `json:"evidence"`
 	NextActions     []string               `json:"next_actions"`
+}
+
+type PrepareNextRecordInput struct {
+	View    string `json:"view,omitempty" jsonschema:"Scope view: all (default) or group"`
+	GroupID string `json:"group_id,omitempty" jsonschema:"Group UUID when view=group"`
+}
+
+type PrepareNextRecordResult struct {
+	QueueEmpty     bool                           `json:"queue_empty"`
+	RemainingCount int                            `json:"remaining_count"`
+	Record         *PrepareRecordProcessingResult `json:"record,omitempty"`
+	NextActions    []string                       `json:"next_actions"`
+}
+
+type DeferAITaskInput struct {
+	LeaseID string `json:"lease_id,omitempty" jsonschema:"Active lease UUID to release"`
+	Reason  string `json:"reason,omitempty" jsonschema:"Reason for deferring task back to queued state"`
 }
 
 func buildEvidenceSummary(c *domain.Case) []EvidenceSummaryItem {
@@ -375,6 +395,8 @@ func (s *Records) PrepareRecordForAIProcessing(ctx context.Context, actor *domai
 	res := &PrepareRecordProcessingResult{
 		RecordID:   c.ID,
 		CaseID:     c.ID,
+		RecordURL:  s.RecordURL(c.ID),
+		AttachURL:  s.AttachURL(c.ID),
 		RevisionID: c.RevisionID,
 		Record:     *c,
 		Evidence:   buildEvidenceSummary(c),
@@ -477,6 +499,123 @@ func (s *Records) PrepareRecordForAIProcessing(ctx context.Context, actor *domai
 	}
 	res.NextActions = append(res.NextActions, "All proposals stay pending_review until approved by a human in Records.")
 	return res, nil
+}
+
+// PrepareNextRecordForAIProcessing atomically claims the oldest eligible authorized
+// queued (or expired-lease) AI task, returning an explicit QueueEmpty=true result
+// distinct from errors when no eligible work remains.
+func (s *Records) PrepareNextRecordForAIProcessing(ctx context.Context, actor *domain.Actor, in PrepareNextRecordInput) (*PrepareNextRecordResult, error) {
+	if err := requireScope(actor, domain.ScopeCasesRead); err != nil {
+		return nil, err
+	}
+	if err := requireScope(actor, domain.ScopeTasksClaim); err != nil {
+		return nil, err
+	}
+	view := strings.TrimSpace(in.View)
+	if view == "" {
+		view = "all"
+	}
+	tasks, err := s.ListAITasks(ctx, actor, ListAITasksFilter{
+		View:    view,
+		GroupID: strings.TrimSpace(in.GroupID),
+		Limit:   100,
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Deterministic oldest-eligible-first ordering with stable ID tie-break.
+	sort.SliceStable(tasks, func(i, j int) bool {
+		if tasks[i].Task.CreatedAt != tasks[j].Task.CreatedAt {
+			return tasks[i].Task.CreatedAt < tasks[j].Task.CreatedAt
+		}
+		return tasks[i].Task.ID < tasks[j].Task.ID
+	})
+	if len(tasks) == 0 {
+		return &PrepareNextRecordResult{
+			QueueEmpty:     true,
+			RemainingCount: 0,
+			NextActions:    []string{"Queue is empty: no eligible authorized AI tasks are ready to process."},
+		}, nil
+	}
+
+	for i, tv := range tasks {
+		prep, pErr := s.PrepareRecordForAIProcessing(ctx, actor, tv.Task.CaseID, ClaimAITaskInput{})
+		if pErr != nil {
+			// Skip records that became ineligible or inaccessible concurrently without starving later tasks.
+			if errors.Is(pErr, domain.ErrForbidden) || errors.Is(pErr, domain.ErrNotFound) {
+				continue
+			}
+			var apiErr *domain.APIError
+			if errors.As(pErr, &apiErr) && (apiErr.Code == "case_archived" || apiErr.Code == "task_already_leased") {
+				continue
+			}
+			return nil, pErr
+		}
+		if prep.AlreadyLeased && !prep.Claimed {
+			continue
+		}
+		rem := len(tasks) - i - 1
+		if rem < 0 {
+			rem = 0
+		}
+		return &PrepareNextRecordResult{
+			QueueEmpty:     false,
+			RemainingCount: rem,
+			Record:         prep,
+			NextActions:    prep.NextActions,
+		}, nil
+	}
+	return &PrepareNextRecordResult{
+		QueueEmpty:     true,
+		RemainingCount: 0,
+		NextActions:    []string{"Queue is empty: all candidate tasks are actively leased or ineligible."},
+	}, nil
+}
+
+// DeferAITask releases an active leased AI task back to queued so it can be safely retried later.
+func (s *Records) DeferAITask(ctx context.Context, actor *domain.Actor, taskID string, in DeferAITaskInput) error {
+	if err := requireScope(actor, domain.ScopeTasksClaim); err != nil {
+		return err
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return domain.ValidationError("missing_task_id", "task_id is required", nil)
+	}
+	var caseID, leaseID, curRev, state string
+	err := s.db.QueryRowContext(ctx, `SELECT case_id, COALESCE(lease_id,''), base_revision_id, state FROM ai_tasks WHERE id = ?`, taskID).
+		Scan(&caseID, &leaseID, &curRev, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.NotFoundError("ai task not found")
+	}
+	if err != nil {
+		return err
+	}
+	if _, _, err := requireCaseVisible(ctx, s.q, actor, caseID); err != nil {
+		return err
+	}
+	if state != "leased" {
+		return domain.ConflictError("task_not_leased", fmt.Sprintf("cannot defer task in state %q", state), nil)
+	}
+	if in.LeaseID != "" && leaseID != in.LeaseID {
+		return domain.ConflictError("invalid_lease", "lease_id does not match the active lease for this task", nil)
+	}
+	now := nowUTC()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE ai_tasks
+		SET state = 'queued', lease_id = NULL, leased_by_token_id = NULL, leased_by_actor_id = NULL, lease_expires_at = NULL, updated_at = ?
+		WHERE id = ? AND state = 'leased' AND COALESCE(lease_id,'') = ?
+	`, now, taskID, leaseID)
+	if err != nil {
+		return err
+	}
+	if aff, _ := res.RowsAffected(); aff != 1 {
+		return domain.ConflictError("task_not_leased", "task lease changed concurrently", nil)
+	}
+	return s.withTx(ctx, func(q *sqlc.Queries) error {
+		return s.appendEventTx(ctx, q, caseID, curRev, "", actor, "ai_task_deferred", strings.TrimSpace(in.Reason), map[string]any{
+			"task_id": taskID,
+		}, now)
+	})
 }
 
 type SubmitProposalInput struct {

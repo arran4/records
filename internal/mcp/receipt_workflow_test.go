@@ -793,7 +793,7 @@ func TestHostedFileTransferAndAttachFallback(t *testing.T) {
 			}
 			cObj := out["cases"].([]any)[0].(map[string]any)
 			caseID := cObj["id"].(string)
-			wantCaseURL := publicURL + "/?case=" + caseID
+			wantCaseURL := publicURL + "/records/" + caseID
 			if out["case_url"] != wantCaseURL || strings.Contains(out["attach_url"].(string), token) {
 				t.Fatalf("unexpected URLs: case_url=%v attach_url=%v", out["case_url"], out["attach_url"])
 			}
@@ -821,7 +821,7 @@ func TestHostedFileTransferAndAttachFallback(t *testing.T) {
 	}
 	missingCase := missingOut["cases"].([]any)[0].(map[string]any)
 	missingID := missingCase["id"].(string)
-	wantAttachURL := publicURL + "/?case=" + missingID + "&action=attach"
+	wantAttachURL := publicURL + "/records/" + missingID + "?attach=1"
 	if missingOut["attach_url"] != wantAttachURL {
 		t.Fatalf("attach_url=%v, want %s", missingOut["attach_url"], wantAttachURL)
 	}
