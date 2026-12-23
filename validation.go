@@ -168,6 +168,14 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 		}
 	}
 
+	// Validate explicit split_mode (#116). Empty preserves legacy inference.
+	facts.SplitMode = strings.ToLower(strings.TrimSpace(facts.SplitMode))
+	switch facts.SplitMode {
+	case "", "none", "overall", "per_item":
+	default:
+		report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("invalid split_mode %q", facts.SplitMode))
+	}
+
 	// Validate optional record-wide and per-line fee allocation policies (#100).
 	validFeePolicy := func(p string) bool {
 		switch p {
@@ -192,9 +200,23 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 		}
 	}
 
-	// Resolve allocations: per-line overrides (optionally inheriting record-level
-	// default participants from facts.Allocations) or whole-expense allocations (#100).
-	if hasPerLineAllocations || (hasLineFeePolicy && len(facts.Allocations) > 0) {
+	// Resolve allocations deterministically by explicit split_mode (#116),
+	// ensuring dormant inactive configurations never enter authoritative totals.
+	usePerItem := false
+	useOverall := false
+	switch facts.SplitMode {
+	case "none":
+		// Dormant allocations are preserved untouched and excluded from calculation.
+	case "per_item":
+		usePerItem = true
+	case "overall":
+		useOverall = len(facts.Allocations) > 0
+	default:
+		usePerItem = hasPerLineAllocations || (hasLineFeePolicy && len(facts.Allocations) > 0)
+		useOverall = !usePerItem && len(facts.Allocations) > 0
+	}
+
+	if usePerItem {
 		participantValue := map[string]int64{}
 		participantQty := map[string]*big.Rat{}
 		participantRefs := map[string]domain.PartyRef{}
@@ -288,7 +310,7 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 				}
 			}
 		}
-	} else if len(facts.Allocations) > 0 {
+	} else if useOverall {
 		if facts.TotalMinor == nil {
 			report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
 				Code:     "allocation_missing_total",
@@ -460,7 +482,8 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 			})
 			report.HasFinancialMismatch = true
 		}
-		if !hasPerLineAllocations && len(facts.Allocations) == 0 {
+		hasActiveAllocs := (usePerItem && (hasPerLineAllocations || len(facts.Allocations) > 0)) || (useOverall && len(facts.Allocations) > 0)
+		if !hasActiveAllocs {
 			report.Discrepancies = append(report.Discrepancies, domain.Discrepancy{
 				Code:     "split_missing_allocations",
 				Category: "financial",

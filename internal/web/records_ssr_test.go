@@ -13,6 +13,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -687,4 +688,210 @@ func minimalTestJPEG(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+func TestUnifiedParticipantPickerAndReversibleSplitModes(t *testing.T) {
+	ctx := context.Background()
+	svc, apiSrv := newSSRTestHandler(t)
+
+	acc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		Email:       "lunch@example.test",
+		DisplayName: "You",
+		Password:    "StrongPass-1234!",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	human := &domain.Actor{
+		Kind:               domain.ActorHuman,
+		AccountID:          acc.ID,
+		DisplayName:        acc.DisplayName,
+		Email:              acc.Email,
+		SelfContactID:      acc.SelfContactID,
+		AllowUncategorized: true,
+		IsAdmin:            true,
+	}
+	alex, err := svc.CreateContact(ctx, human, records.CreateContactInput{DisplayName: "Alex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grpName := "Lunch Crew"
+	grp, err := svc.CreateGroup(ctx, human, records.CreateGroupInput{
+		Name: &grpName,
+		Members: []records.GroupMemberInput{
+			{PartyKind: domain.PartyMember, PartyID: acc.ID},
+			{PartyKind: domain.PartyContact, PartyID: alex.ID},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := int64(3000)
+	bAmt, pAmt, dAmt := int64(1200), int64(1400), int64(400)
+	created, err := svc.CaptureCases(ctx, human, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeNormal,
+		Facts: &domain.RecordFacts{
+			Title:         "$30 Shared Lunch",
+			DocumentKind:  domain.KindReceipt,
+			VendorName:    "Corner Bistro",
+			Currency:      "AUD",
+			TotalMinor:    &total,
+			PaymentStatus: domain.PaymentPaid,
+			SplitEnabled:  true,
+			SplitMode:     "overall",
+			Funding:       []domain.Contribution{{Payer: domain.PartyRef{Kind: domain.PartyMember, ID: acc.ID}, AmountMinor: &total, Provenance: "explicit"}},
+			Lines: []domain.LineItem{
+				{ID: "l_burger", Description: "Burger", Quantity: "1", LineTotalMinor: &bAmt},
+				{ID: "l_pizza", Description: "Pizza", Quantity: "1", LineTotalMinor: &pAmt},
+				{ID: "l_delivery", Kind: "delivery", Description: "Delivery", Quantity: "1", LineTotalMinor: &dAmt},
+			},
+			Allocations: []domain.Allocation{
+				{Participant: domain.PartyRef{Kind: domain.PartyMember, ID: acc.ID}, Method: "amount", Value: "1000"},
+				{Participant: domain.PartyRef{Kind: domain.PartyContact, ID: alex.ID}, Method: "amount", Value: "2000"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rid := created[0].ID
+
+	// In-process login.
+	lgRec := httptest.NewRecorder()
+	apiSrv.ServeHTTP(lgRec, httptest.NewRequest(http.MethodGet, "/login", nil))
+	var loginCSRFCookie, loginCSRF string
+	for _, ck := range lgRec.Result().Cookies() {
+		if ck.Name == "records_web_csrf" {
+			loginCSRFCookie = ck.Name + "=" + ck.Value
+			loginCSRF = ck.Value
+		}
+	}
+	lpReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(url.Values{
+		"email":      {"lunch@example.test"},
+		"password":   {"StrongPass-1234!"},
+		"csrf_token": {loginCSRF},
+	}.Encode()))
+	lpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	lpReq.Header.Set("Cookie", loginCSRFCookie)
+	lpRec := httptest.NewRecorder()
+	apiSrv.ServeHTTP(lpRec, lpReq)
+	var sessionCookie string
+	for _, ck := range lpRec.Result().Cookies() {
+		if ck.Name == "records_session" {
+			sessionCookie = ck.Name + "=" + ck.Value
+		}
+	}
+
+	postDraft := func(vals url.Values) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/records/"+rid+"/draft", strings.NewReader(vals.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Cookie", sessionCookie)
+		req.Header.Set("X-Records-Fragment", "main")
+		rec := httptest.NewRecorder()
+		apiSrv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	getRec := httptest.NewRecorder()
+	getReq := httptest.NewRequest(http.MethodGet, "/records/"+rid, nil)
+	getReq.Header.Set("Cookie", sessionCookie)
+	apiSrv.ServeHTTP(getRec, getReq)
+	body := getRec.Body.String()
+	csrf := html.UnescapeString(extractHidden(t, body, "csrf_token"))
+	rev := html.UnescapeString(extractHidden(t, body, "base_revision_id"))
+
+	// 1. Empty add_split_selection returns 400 with actionable fragment error.
+	emptyRec := postDraft(url.Values{
+		"csrf_token":       {csrf},
+		"base_revision_id": {rev},
+		"split_mode":       {"overall"},
+		"submit_action":    {"add_split_selection"},
+	})
+	if emptyRec.Code != http.StatusBadRequest || emptyRec.Header().Get("X-Records-Fragment") != "main" {
+		t.Fatalf("empty add_split_selection = %d frag=%q", emptyRec.Code, emptyRec.Header().Get("X-Records-Fragment"))
+	}
+	if !strings.Contains(emptyRec.Body.String(), "Select at least one person, contact, or group to add.") {
+		t.Fatalf("expected inline validation error")
+	}
+
+	// 2. Unified selection adds contact + group shorthand with deduplication and preserves private scope.
+	selVals := url.Values{
+		"csrf_token":       {csrf},
+		"base_revision_id": {rev},
+		"split_mode":       {"overall"},
+		"submit_action":    {"add_split_selection"},
+		"add_split_groups": {grp.ID},
+	}
+	selVals.Add("add_split_parties", "contact:"+alex.ID)
+	selRec := postDraft(selVals)
+	if selRec.Code != http.StatusOK {
+		t.Fatalf("add_split_selection = %d body=%s", selRec.Code, selRec.Body.String())
+	}
+	if after, gErr := svc.GetCase(ctx, human, rid); gErr != nil || after.Scope.Kind != domain.ScopeUncategorized {
+		t.Fatalf("group shorthand must not move private record: err=%v scope=%+v", gErr, after.Scope)
+	}
+
+	// 3. Inline contact creation adds Sam with optional phone/email.
+	ctRec := postDraft(url.Values{
+		"csrf_token":           {csrf},
+		"base_revision_id":     {rev},
+		"split_mode":           {"overall"},
+		"inline_contact_name":  {"Sam"},
+		"inline_contact_email": {"sam@example.test"},
+		"inline_contact_phone": {"0400000000"},
+		"submit_action":        {"create_inline_contact"},
+	})
+	if ctRec.Code != http.StatusOK || !strings.Contains(ctRec.Body.String(), "Added contact Sam") {
+		t.Fatalf("create_inline_contact = %d", ctRec.Code)
+	}
+
+	// 4. Switch Overall (fixed amounts) -> Per item: saves dormant JSON & warns without duplicating fixed amounts.
+	swVals := url.Values{
+		"csrf_token":       {csrf},
+		"base_revision_id": {rev},
+		"prev_split_mode":  {"overall"},
+		"split_mode":       {"per_item"},
+		"submit_action":    {"switch_split_mode"},
+		"alloc_party":      {"member:" + acc.ID, "contact:" + alex.ID},
+		"alloc_method":     {"amount", "amount"},
+		"alloc_value":      {"1000", "2000"},
+		"payer_party":      {"member:" + acc.ID},
+		"payer_amount":     {"30.00"},
+		"payer_prov":       {"explicit"},
+		"currency":         {"AUD"},
+		"total":            {"30.00"},
+		"payment_status":   {"paid"},
+	}
+	swRec := postDraft(swVals)
+	if swRec.Code != http.StatusOK {
+		t.Fatalf("switch to per_item = %d", swRec.Code)
+	}
+	swBody := swRec.Body.String()
+	if !strings.Contains(swBody, "Fixed Overall amounts were saved and converted to equal inherited shares") {
+		t.Fatalf("expected fixed-amount conversion warning")
+	}
+	dormant := html.UnescapeString(extractHidden(t, swBody, "dormant_overall_allocs"))
+	if !strings.Contains(dormant, "1000") || !strings.Contains(dormant, "2000") {
+		t.Fatalf("expected dormant overall fixed amounts preserved, got %q", dormant)
+	}
+
+	// 5. Switch back Per item -> Overall: restores fixed amounts 1000 and 2000!
+	backRec := postDraft(url.Values{
+		"csrf_token":             {csrf},
+		"base_revision_id":       {rev},
+		"prev_split_mode":        {"per_item"},
+		"split_mode":             {"overall"},
+		"dormant_overall_allocs": {dormant},
+		"submit_action":          {"switch_split_mode"},
+		"payer_party":            {"member:" + acc.ID},
+		"payer_amount":           {"30.00"},
+		"payer_prov":             {"explicit"},
+		"currency":               {"AUD"},
+		"total":                  {"30.00"},
+		"payment_status":         {"paid"},
+	})
+	if backRec.Code != http.StatusOK || !strings.Contains(backRec.Body.String(), `value="1000"`) || !strings.Contains(backRec.Body.String(), `value="2000"`) {
+		t.Fatalf("switching back to overall failed to restore fixed amounts: code=%d", backRec.Code)
+	}
 }

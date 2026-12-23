@@ -343,3 +343,107 @@ func TestFilingIndependentSplitsAndProposedContacts(t *testing.T) {
 		t.Fatalf("moving to uncategorized stripped split state: split=%v allocs=%+v", moved.Facts.SplitEnabled, moved.Facts.Allocations)
 	}
 }
+
+func TestExplicitSplitModeExcludesDormantAllocationsAndSupportsInheritedPerItem(t *testing.T) {
+	you := domain.PartyRef{Kind: domain.PartyMember, ID: "acc_you"}
+	sam := domain.PartyRef{Kind: domain.PartyContact, ID: "ct_sam"}
+	scope := domain.Scope{Kind: domain.ScopeUncategorized}
+
+	baseLines := func() []domain.LineItem {
+		return []domain.LineItem{
+			{
+				ID:             "l1",
+				Description:    "Burger",
+				Quantity:       "1",
+				LineTotalMinor: int64Ptr(1200),
+				Allocations:    []domain.Allocation{{LineID: "l1", Participant: you, Method: "shares", Value: "1"}},
+			},
+			{
+				ID:             "l2",
+				Description:    "Pizza",
+				Quantity:       "1",
+				LineTotalMinor: int64Ptr(1400),
+				Allocations:    []domain.Allocation{{LineID: "l2", Participant: sam, Method: "shares", Value: "1"}},
+			},
+			{
+				ID:             "l3",
+				Kind:           "delivery",
+				Description:    "Delivery",
+				Quantity:       "1",
+				LineTotalMinor: int64Ptr(400),
+				FeePolicy:      "equal",
+			},
+		}
+	}
+
+	// 1. Explicit per_item: You gets Burger $12 + half Delivery $2 = $14; Sam gets Pizza $14 + half Delivery $2 = $16.
+	perItem := domain.RecordFacts{
+		DocumentKind:  domain.KindReceipt,
+		Currency:      "AUD",
+		TotalMinor:    int64Ptr(3000),
+		PaymentStatus: domain.PaymentPaid,
+		SplitEnabled:  true,
+		SplitMode:     "per_item",
+		Funding:       []domain.Contribution{{Payer: you, AmountMinor: int64Ptr(3000), Provenance: "explicit"}},
+		Lines:         baseLines(),
+		Allocations: []domain.Allocation{
+			{Participant: you, Method: "shares", Value: "1"},
+			{Participant: sam, Method: "shares", Value: "1"},
+		},
+	}
+	res := records.CalculateAllocationPreview(records.AllocationPreviewInput{Facts: perItem, Scope: scope})
+	if len(res.Validation.BlockingErrors) > 0 || res.Validation.HasFinancialMismatch {
+		t.Fatalf("per_item preview unexpected errors: %+v", res.Validation)
+	}
+	if res.AllocationByParty["member:acc_you"] != 1400 || res.AllocationByParty["contact:ct_sam"] != 1600 {
+		t.Fatalf("per_item totals = %+v, want you=1400 sam=1600", res.AllocationByParty)
+	}
+
+	// 2. Explicit overall with dormant per-item line allocations: dormant lines MUST NOT affect totals or double-count.
+	overall := perItem
+	overall.SplitMode = "overall"
+	overall.Lines = baseLines()
+	resOverall := records.CalculateAllocationPreview(records.AllocationPreviewInput{Facts: overall, Scope: scope})
+	if resOverall.Validation.HasFinancialMismatch {
+		t.Fatalf("overall preview unexpected mismatch: %+v", resOverall.Validation)
+	}
+	if resOverall.AllocationByParty["member:acc_you"] != 1500 || resOverall.AllocationByParty["contact:ct_sam"] != 1500 {
+		t.Fatalf("overall totals = %+v, want you=1500 sam=1500", resOverall.AllocationByParty)
+	}
+	if resOverall.AllocatedMinor != 3000 {
+		t.Fatalf("overall allocated = %d, want 3000", resOverall.AllocatedMinor)
+	}
+
+	// 3. Inherited-only per_item mode (no line overrides yet) resolves cleanly using default participants.
+	inherited := domain.RecordFacts{
+		DocumentKind:  domain.KindReceipt,
+		Currency:      "AUD",
+		TotalMinor:    int64Ptr(3000),
+		PaymentStatus: domain.PaymentPaid,
+		SplitEnabled:  true,
+		SplitMode:     "per_item",
+		Funding:       []domain.Contribution{{Payer: you, AmountMinor: int64Ptr(3000), Provenance: "explicit"}},
+		Lines: []domain.LineItem{
+			{ID: "i1", Description: "Burger", Quantity: "1", LineTotalMinor: int64Ptr(1200)},
+			{ID: "i2", Description: "Pizza", Quantity: "1", LineTotalMinor: int64Ptr(1400)},
+			{ID: "i3", Kind: "delivery", Description: "Delivery", Quantity: "1", LineTotalMinor: int64Ptr(400)},
+		},
+		Allocations: []domain.Allocation{
+			{Participant: you, Method: "shares", Value: "1"},
+			{Participant: sam, Method: "shares", Value: "1"},
+		},
+	}
+	resInh := records.CalculateAllocationPreview(records.AllocationPreviewInput{Facts: inherited, Scope: scope})
+	if resInh.Validation.HasFinancialMismatch || resInh.AllocatedMinor != 3000 {
+		t.Fatalf("inherited-only per_item failed: %+v", resInh)
+	}
+
+	// 4. Explicit none mode excludes all dormant allocations.
+	none := perItem
+	none.SplitEnabled = false
+	none.SplitMode = "none"
+	resNone := records.CalculateAllocationPreview(records.AllocationPreviewInput{Facts: none, Scope: scope})
+	if resNone.AllocatedMinor != 0 || len(resNone.AllocationByParty) != 0 {
+		t.Fatalf("none mode must not calculate dormant allocations: %+v", resNone)
+	}
+}

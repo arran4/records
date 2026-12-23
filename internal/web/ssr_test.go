@@ -33,7 +33,7 @@ func extractHidden(t *testing.T, body, name string) string {
 	return m[1]
 }
 
-func newSSRTestServer(t *testing.T) (*records.Records, *httptest.Server) {
+func newSSRTestHandler(t *testing.T) (*records.Records, http.Handler) {
 	t.Helper()
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -52,6 +52,12 @@ func newSSRTestServer(t *testing.T) (*records.Records, *httptest.Server) {
 	}
 	wh := web.NewAppHandler(svc, web.Config{CookieSecure: false, MaxUploadBytes: 10 << 20})
 	srv := api.NewServer(svc, api.ServerConfig{WebHandler: wh})
+	return svc, srv
+}
+
+func newSSRTestServer(t *testing.T) (*records.Records, *httptest.Server) {
+	t.Helper()
+	svc, srv := newSSRTestHandler(t)
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 	return svc, ts
