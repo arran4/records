@@ -97,7 +97,28 @@ type InboxView struct {
 	Rows            []RecordRowView
 	NextURL         string
 	AllActive       int
+	Notice          string
+	UndoRecordID    string
 	ContextualNotes []ContextualNoteView
+}
+
+// TrashRowView renders one dismissed record row on /trash.
+type TrashRowView struct {
+	ID               string
+	URL              string
+	Title            string
+	Subtitle         string
+	ScopeDisplayName string
+	DismissedAt      string
+	DismissReason    string
+	AmountDisplay    string
+}
+
+// TrashView drives /trash.
+type TrashView struct {
+	Notice string
+	Error  string
+	Rows   []TrashRowView
 }
 
 // RecordsView drives /records.
@@ -332,6 +353,9 @@ type RecordDetailView struct {
 	QueueTags                  []string
 	CaptureNote                string
 	AttachMode                 bool
+	IsDismissed                bool
+	DismissedAt                string
+	DismissReason              string
 	Notice                     string
 	Error                      string
 	SplitNotice                string
@@ -681,10 +705,12 @@ type PageData struct {
 	CSRFToken           string
 	Actor               *ActorView
 	ActiveCount         int
+	TrashCount          int
 	UnreadNotifications int
 	Groups              []GroupNavRow
 	Auth                *AuthView
 	Inbox               *InboxView
+	Trash               *TrashView
 	Records             *RecordsView
 	Uncategorized       *UncategorizedView
 	RecordNew           *RecordNewView
@@ -712,6 +738,7 @@ type Renderer struct {
 
 var ssrPageFiles = []string{
 	"inbox.gohtml",
+	"trash.gohtml",
 	"records.gohtml",
 	"uncategorized.gohtml",
 	"record_new.gohtml",

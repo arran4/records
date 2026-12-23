@@ -51,6 +51,44 @@ func (q *Queries) CountAttachmentInCase(ctx context.Context, arg CountAttachment
 	return count, err
 }
 
+const dismissCaseByID = `-- name: DismissCaseByID :exec
+UPDATE cases SET
+    dismissed_at = ?,
+    dismissed_by_account_id = ?,
+    dismissed_by_kind = ?,
+    dismiss_reason = ?,
+    pre_dismiss_state_json = ?,
+    in_human_triage = 0,
+    in_human_review = 0,
+    in_ai_processing = 0,
+    in_needs_info = 0,
+    updated_at = ?
+WHERE id = ?
+`
+
+type DismissCaseByIDParams struct {
+	DismissedAt          sql.NullString
+	DismissedByAccountID sql.NullString
+	DismissedByKind      sql.NullString
+	DismissReason        string
+	PreDismissStateJson  sql.NullString
+	UpdatedAt            string
+	ID                   string
+}
+
+func (q *Queries) DismissCaseByID(ctx context.Context, arg DismissCaseByIDParams) error {
+	_, err := q.db.ExecContext(ctx, dismissCaseByID,
+		arg.DismissedAt,
+		arg.DismissedByAccountID,
+		arg.DismissedByKind,
+		arg.DismissReason,
+		arg.PreDismissStateJson,
+		arg.UpdatedAt,
+		arg.ID,
+	)
+	return err
+}
+
 const getAttachmentByIDAndCase = `-- name: GetAttachmentByIDAndCase :one
 SELECT id, case_id, role, derived_from_id, evidence_group_id, supersedes_attachment_id, is_preferred, transform_json,
        display_name, mime_type, size_bytes, sha256, source, uploaded_by_actor_id, created_at
@@ -173,6 +211,49 @@ func (q *Queries) GetCaseCurrentRevisionID(ctx context.Context, id string) (stri
 	var current_revision_id string
 	err := row.Scan(&current_revision_id)
 	return current_revision_id, err
+}
+
+const getCaseDismissState = `-- name: GetCaseDismissState :one
+SELECT id, current_revision_id, dismissed_at, dismiss_reason, COALESCE(pre_dismiss_state_json, '') AS pre_dismiss_state_json,
+       approval_state, processing_mode, ai_released,
+       in_human_triage, in_human_review, in_ai_processing, in_needs_info
+FROM cases
+WHERE id = ?
+`
+
+type GetCaseDismissStateRow struct {
+	ID                  string
+	CurrentRevisionID   string
+	DismissedAt         sql.NullString
+	DismissReason       string
+	PreDismissStateJson string
+	ApprovalState       string
+	ProcessingMode      string
+	AiReleased          int64
+	InHumanTriage       int64
+	InHumanReview       int64
+	InAiProcessing      int64
+	InNeedsInfo         int64
+}
+
+func (q *Queries) GetCaseDismissState(ctx context.Context, id string) (GetCaseDismissStateRow, error) {
+	row := q.db.QueryRowContext(ctx, getCaseDismissState, id)
+	var i GetCaseDismissStateRow
+	err := row.Scan(
+		&i.ID,
+		&i.CurrentRevisionID,
+		&i.DismissedAt,
+		&i.DismissReason,
+		&i.PreDismissStateJson,
+		&i.ApprovalState,
+		&i.ProcessingMode,
+		&i.AiReleased,
+		&i.InHumanTriage,
+		&i.InHumanReview,
+		&i.InAiProcessing,
+		&i.InNeedsInfo,
+	)
+	return i, err
 }
 
 const getCaseRevisionState = `-- name: GetCaseRevisionState :one
@@ -654,7 +735,8 @@ const listCaseQueueRows = `-- name: ListCaseQueueRows :many
 SELECT c.approval_state, c.has_pending_proposal,
        c.in_human_triage, c.in_human_review, c.in_ai_processing, c.in_needs_info
 FROM cases c
-WHERE (
+WHERE c.dismissed_at IS NULL
+AND (
     (?1 = 'uncategorized' AND ?2 = 1 AND c.scope_kind = 'uncategorized' AND c.owner_account_id = ?3)
     OR (?1 = 'group' AND c.scope_kind = 'group' AND c.group_id = ?4)
     OR (?1 = 'all' AND (
@@ -793,6 +875,42 @@ func (q *Queries) ListCaseRevisions(ctx context.Context, caseID string) ([]ListC
 		return nil, err
 	}
 	return items, nil
+}
+
+const restoreCaseByID = `-- name: RestoreCaseByID :exec
+UPDATE cases SET
+    dismissed_at = NULL,
+    dismissed_by_account_id = NULL,
+    dismissed_by_kind = NULL,
+    dismiss_reason = '',
+    pre_dismiss_state_json = NULL,
+    in_human_triage = ?,
+    in_human_review = ?,
+    in_ai_processing = ?,
+    in_needs_info = ?,
+    updated_at = ?
+WHERE id = ?
+`
+
+type RestoreCaseByIDParams struct {
+	InHumanTriage  int64
+	InHumanReview  int64
+	InAiProcessing int64
+	InNeedsInfo    int64
+	UpdatedAt      string
+	ID             string
+}
+
+func (q *Queries) RestoreCaseByID(ctx context.Context, arg RestoreCaseByIDParams) error {
+	_, err := q.db.ExecContext(ctx, restoreCaseByID,
+		arg.InHumanTriage,
+		arg.InHumanReview,
+		arg.InAiProcessing,
+		arg.InNeedsInfo,
+		arg.UpdatedAt,
+		arg.ID,
+	)
+	return err
 }
 
 const setAttachmentEvidenceGroup = `-- name: SetAttachmentEvidenceGroup :exec

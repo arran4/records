@@ -10,6 +10,7 @@ JOIN cases c ON c.id = t.case_id
 WHERE (t.state = 'queued' OR (t.state = 'leased' AND t.lease_expires_at < ?))
   AND (c.processing_mode = 'normal' OR (c.processing_mode = 'human_first' AND c.ai_released = 1))
   AND c.approval_state != 'archived'
+  AND c.dismissed_at IS NULL
 ORDER BY t.created_at ASC
 LIMIT 200;
 

@@ -172,6 +172,9 @@ func (s *Records) ClaimAITask(ctx context.Context, actor *domain.Actor, taskID s
 		if row.ApprovalState == string(domain.StateArchived) {
 			return domain.ConflictError("case_archived", "case is archived", nil)
 		}
+		if ds, dsErr := q.GetCaseDismissState(ctx, t.CaseID); dsErr == nil && ds.DismissedAt.Valid && ds.DismissedAt.String != "" {
+			return domain.ConflictError("record_dismissed", "record is dismissed; restore it from Trash before claiming tasks", nil)
+		}
 		if in.BaseRevisionID != "" && in.BaseRevisionID != row.CurrentRevisionID {
 			return domain.ConflictError("revision_conflict", "case revision changed before claim; refresh the record and retry", map[string]any{
 				"record_id":             t.CaseID,
@@ -546,7 +549,7 @@ func (s *Records) PrepareNextRecordForAIProcessing(ctx context.Context, actor *d
 				continue
 			}
 			var apiErr *domain.APIError
-			if errors.As(pErr, &apiErr) && (apiErr.Code == "case_archived" || apiErr.Code == "task_already_leased") {
+			if errors.As(pErr, &apiErr) && (apiErr.Code == "case_archived" || apiErr.Code == "task_already_leased" || apiErr.Code == "record_dismissed") {
 				continue
 			}
 			return nil, pErr
@@ -658,6 +661,9 @@ func (s *Records) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 		}
 		if state.ApprovalState == domain.StateArchived {
 			return domain.ConflictError("case_archived", "case is archived", nil)
+		}
+		if ds, dsErr := q.GetCaseDismissState(ctx, caseID); dsErr == nil && ds.DismissedAt.Valid && ds.DismissedAt.String != "" {
+			return domain.ConflictError("record_dismissed", "record is dismissed; restore it from Trash before submitting proposals", nil)
 		}
 		if state.CurrentRevisionID != in.BaseRevisionID {
 			return domain.ConflictError("revision_conflict", "proposal base_revision_id is stale; fetch latest case and comments before resubmitting", map[string]any{

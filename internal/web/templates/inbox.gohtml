@@ -34,6 +34,18 @@
   {{if or .Inbox.Query .Inbox.Filter}}<a href="/inbox?queue={{.Inbox.ActiveQueue}}" data-fragment class="btn">Clear</a>{{end}}
 </form>
 
+{{if .Inbox.Notice}}
+<div class="callout row wrap" role="status" style="margin-bottom:12px;align-items:center">
+  <span>{{.Inbox.Notice}}</span>
+  {{if .Inbox.UndoRecordID}}
+  <form method="post" action="/records/{{.Inbox.UndoRecordID}}/restore" data-fragment style="margin:0">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="return_to" value="/inbox?queue={{.Inbox.ActiveQueue}}">
+    <button type="submit" class="btn">Undo</button>
+  </form>
+  {{end}}
+</div>
+{{end}}
 {{if .Inbox.FilterError}}
 <div class="card alert warn" role="alert"><strong>Invalid filter expression:</strong> {{.Inbox.FilterError}}</div>
 {{end}}
@@ -69,9 +81,16 @@
           <td>
             <span class="tag {{.LifecycleStage}}">{{.LifecycleLabel}}</span>
             {{if gt .OpenInfoRequests 0}} <span class="tag warn">{{.OpenInfoRequests}} info req</span>{{end}}
-            {{if and (eq $.Inbox.ActiveQueue "ai_processing") .CopyAIPrompt}}
-            <div style="margin-top:4px"><button type="button" class="btn" style="padding:2px 8px;font-size:0.8em" data-copy-text="{{.CopyAIPrompt}}">Copy AI prompt</button></div>
-            {{end}}
+            <div class="row wrap" style="justify-content:flex-start;gap:4px;margin-top:4px">
+              {{if and (eq $.Inbox.ActiveQueue "ai_processing") .CopyAIPrompt}}
+              <button type="button" class="btn" style="padding:2px 8px;font-size:0.8em" data-copy-text="{{.CopyAIPrompt}}">Copy AI prompt</button>
+              {{end}}
+              <form method="post" action="/records/{{.ID}}/dismiss" data-fragment style="margin:0">
+                <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                <input type="hidden" name="return_to" value="/inbox?queue={{$.Inbox.ActiveQueue}}">
+                <button type="submit" class="btn" style="padding:2px 8px;font-size:0.8em" title="Move to Trash (reversible)">Dismiss</button>
+              </form>
+            </div>
           </td>
         </tr>
         {{end}}

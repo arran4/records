@@ -15,6 +15,7 @@ func TestRendererWithMapFSAndRealTemplates(t *testing.T) {
 		"fragment.gohtml":        &fstest.MapFile{Data: []byte(`<div id="app-main" data-page-title="{{.Title}}" data-active-nav="{{.ActiveNav}}">{{template "content" .}}</div>`)},
 		"auth.gohtml":            &fstest.MapFile{Data: []byte(`<form action="{{.Auth.ActionURL}}">{{.Auth.Error}}</form>`)},
 		"inbox.gohtml":           &fstest.MapFile{Data: []byte(`{{define "content"}}<h1>{{.Title}}</h1>{{range .Inbox.Rows}}<p>{{.Title}}</p>{{end}}{{end}}`)},
+		"trash.gohtml":           &fstest.MapFile{Data: []byte(`{{define "content"}}<p>trash</p>{{end}}`)},
 		"records.gohtml":         &fstest.MapFile{Data: []byte(`{{define "content"}}<p>records</p>{{end}}`)},
 		"uncategorized.gohtml":   &fstest.MapFile{Data: []byte(`{{define "content"}}<p>uncat</p>{{end}}`)},
 		"record_new.gohtml":      &fstest.MapFile{Data: []byte(`{{define "content"}}<p>new</p>{{end}}`)},

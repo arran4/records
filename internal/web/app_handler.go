@@ -119,6 +119,7 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("POST /logout", h.handleLogoutPost)
 
 	h.mux.HandleFunc("GET /inbox", h.handleInbox)
+	h.mux.HandleFunc("GET /trash", h.handleTrashGet)
 	h.mux.HandleFunc("GET /records", h.handleRecords)
 	h.mux.HandleFunc("GET /records/new", h.handleRecordNewGet)
 	h.mux.HandleFunc("POST /records/new", h.handleRecordNewPost)
@@ -135,6 +136,8 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("POST /records/{id}/information-requests", h.handleRecordInfoRequestPost)
 	h.mux.HandleFunc("POST /records/{id}/information-requests/{req_id}", h.handleRecordInfoResolvePost)
 	h.mux.HandleFunc("POST /records/{id}/archive", h.handleRecordArchivePost)
+	h.mux.HandleFunc("POST /records/{id}/dismiss", h.handleRecordDismissPost)
+	h.mux.HandleFunc("POST /records/{id}/restore", h.handleRecordRestorePost)
 	h.mux.HandleFunc("GET /uncategorized", h.handleUncategorized)
 
 	h.mux.HandleFunc("GET /inventory", h.handleInventoryGet)
@@ -525,12 +528,14 @@ func (h *appHandler) basePageData(r *http.Request, actor *domain.Actor, sess *do
 		groups = buildGroupNavRows(ctxPayload.Groups)
 	}
 	unread, _ := h.svc.UnreadNotificationCount(r.Context(), actor)
+	trashCount, _ := h.svc.CountDismissedCases(r.Context(), actor)
 	return PageData{
 		Title:               title,
 		ActiveNav:           activeNav,
 		Version:             h.svc.AppVersion(),
 		CSRFToken:           sess.CSRFToken,
 		ActiveCount:         activeCount,
+		TrashCount:          trashCount,
 		UnreadNotifications: unread,
 		Actor: &ActorView{
 			AccountID:   actor.AccountID,
@@ -840,6 +845,8 @@ func (h *appHandler) handleInbox(w http.ResponseWriter, r *http.Request) {
 		Rows:            toRecordRows(res.Items),
 		NextURL:         nextURL,
 		AllActive:       res.Counts.AllActive,
+		Notice:          r.URL.Query().Get("notice"),
+		UndoRecordID:    r.URL.Query().Get("undo"),
 		ContextualNotes: ctxNotes,
 	}
 	h.render(w, r, status, "inbox", data)

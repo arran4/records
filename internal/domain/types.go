@@ -15,6 +15,7 @@ const (
 	ScopeContextRead         = "context:read"
 	ScopeCasesRead           = "cases:read"
 	ScopeCasesCapture        = "cases:capture"
+	ScopeCasesDismiss        = "cases:dismiss"
 	ScopeAttachmentsRead     = "attachments:read"
 	ScopeAttachmentsPreviews = "attachments:preview_only"
 	ScopeTasksClaim          = "tasks:claim"
@@ -630,6 +631,9 @@ type Case struct {
 	SuggestedScope           *Scope               `json:"suggested_scope,omitempty"`
 	Questions                []string             `json:"questions,omitempty"`
 	OriginInstanceID         string               `json:"origin_instance_id"`
+	DismissedAt              string               `json:"dismissed_at,omitempty"`
+	DismissReason            string               `json:"dismiss_reason,omitempty"`
+	IsDismissed              bool                 `json:"is_dismissed,omitempty"`
 	ApprovedAt               string               `json:"approved_at,omitempty"`
 	CreatedAt                string               `json:"created_at"`
 	UpdatedAt                string               `json:"updated_at"`

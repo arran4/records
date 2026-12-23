@@ -16,6 +16,16 @@
   </div>
 </div>
 
+{{if $d.IsDismissed}}
+<div class="callout warn row wrap" role="status" style="margin-bottom:12px;align-items:center">
+  <span><b>In Trash.</b>{{if $d.DismissedAt}} Dismissed {{$d.DismissedAt}}.{{end}}{{if $d.DismissReason}} Reason: {{$d.DismissReason}}.{{end}} Attachments, revisions, and ledger entries are preserved.</span>
+  <form method="post" action="/records/{{$d.ID}}/restore" data-fragment style="margin:0">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="return_to" value="/records/{{$d.ID}}">
+    <button type="submit" class="primary">Restore from Trash</button>
+  </form>
+</div>
+{{end}}
 {{if $d.Notice}}
 <div class="callout" role="status" style="margin-bottom:12px">{{$d.Notice}}</div>
 {{end}}
@@ -715,6 +725,14 @@
         <input type="hidden" name="base_revision_id" value="{{$d.RevisionID}}">
         <input type="hidden" name="action" value="reject_proposal">
         <button type="submit">Reject pending proposal</button>
+      </form>
+      {{end}}
+      {{if not $d.IsDismissed}}
+      <form method="post" action="/records/{{$d.ID}}/dismiss" data-fragment style="margin:0">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="base_revision_id" value="{{$d.RevisionID}}">
+        <input type="hidden" name="return_to" value="/inbox">
+        <button type="submit" title="Move to Trash (reversible; keeps attachments and ledger intact)">Dismiss to Trash</button>
       </form>
       {{end}}
       {{if not $d.Actions.IsArchived}}

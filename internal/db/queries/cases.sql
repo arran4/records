@@ -135,7 +135,8 @@ WHERE id = ?;
 SELECT c.approval_state, c.has_pending_proposal,
        c.in_human_triage, c.in_human_review, c.in_ai_processing, c.in_needs_info
 FROM cases c
-WHERE (
+WHERE c.dismissed_at IS NULL
+AND (
     (sqlc.arg(view) = 'uncategorized' AND sqlc.arg(allow_uncat) = 1 AND c.scope_kind = 'uncategorized' AND c.owner_account_id = sqlc.arg(account_id))
     OR (sqlc.arg(view) = 'group' AND c.scope_kind = 'group' AND c.group_id = sqlc.arg(group_id))
     OR (sqlc.arg(view) = 'all' AND (
@@ -149,3 +150,38 @@ WHERE (
     ))
 )
 AND (sqlc.arg(agent_only) = 0 OR (c.processing_mode = 'normal' OR (c.processing_mode = 'human_first' AND c.ai_released = 1)));
+
+-- name: GetCaseDismissState :one
+SELECT id, current_revision_id, dismissed_at, dismiss_reason, COALESCE(pre_dismiss_state_json, '') AS pre_dismiss_state_json,
+       approval_state, processing_mode, ai_released,
+       in_human_triage, in_human_review, in_ai_processing, in_needs_info
+FROM cases
+WHERE id = ?;
+
+-- name: DismissCaseByID :exec
+UPDATE cases SET
+    dismissed_at = ?,
+    dismissed_by_account_id = ?,
+    dismissed_by_kind = ?,
+    dismiss_reason = ?,
+    pre_dismiss_state_json = ?,
+    in_human_triage = 0,
+    in_human_review = 0,
+    in_ai_processing = 0,
+    in_needs_info = 0,
+    updated_at = ?
+WHERE id = ?;
+
+-- name: RestoreCaseByID :exec
+UPDATE cases SET
+    dismissed_at = NULL,
+    dismissed_by_account_id = NULL,
+    dismissed_by_kind = NULL,
+    dismiss_reason = '',
+    pre_dismiss_state_json = NULL,
+    in_human_triage = ?,
+    in_human_review = ?,
+    in_ai_processing = ?,
+    in_needs_info = ?,
+    updated_at = ?
+WHERE id = ?;
