@@ -719,3 +719,48 @@ func OAuthGrantRevoke(dataDir string, grantID string) error {
 	fmt.Printf("revoked oauth grant %s\n", grantID)
 	return nil
 }
+
+// BackupCreate is a subcommand `records backup create` -- Create a consistent online SQLite backup and referenced blob archive with SHA-256 manifest.
+//
+// Flags:
+//
+//	dataDir: --data-dir Persistent data directory
+//	output:  --output   Destination .tar.gz archive path (required)
+func BackupCreate(dataDir string, output string) error {
+	if strings.TrimSpace(output) == "" {
+		return fmt.Errorf("--output archive path is required")
+	}
+	cfg := loadConfig(dataDir)
+	ctx := context.Background()
+	svc, err := cfg.openRecords(ctx)
+	if err != nil {
+		return err
+	}
+	defer svc.Close()
+
+	manifest, err := svc.BackupToArchive(ctx, output)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("backup created: %s (db_sha256=%s blobs=%d)\n", output, manifest.DBSHA256, len(manifest.Blobs))
+	return nil
+}
+
+// BackupRestore is a subcommand `records backup restore` -- Verify checksums and restore a backup archive into a fresh empty data directory.
+//
+// Flags:
+//
+//	archive: --archive  Source .tar.gz backup archive path (required)
+//	dataDir: --data-dir Fresh empty destination data directory (required)
+func BackupRestore(archive string, dataDir string) error {
+	if strings.TrimSpace(archive) == "" || strings.TrimSpace(dataDir) == "" {
+		return fmt.Errorf("--archive and --data-dir are required")
+	}
+	ctx := context.Background()
+	manifest, err := records.RestoreFromArchive(ctx, archive, dataDir)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("backup restored into %s (db_sha256=%s blobs=%d)\n", dataDir, manifest.DBSHA256, len(manifest.Blobs))
+	return nil
+}

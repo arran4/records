@@ -259,6 +259,20 @@ curl -fsSL \
 
 ## Docker Volume Backup, Restore & Upgrading
 
+### Online Backup & Isolated Restore CLI
+
+Records provides built-in online backups using SQLite `VACUUM INTO` together with all referenced original/preview blobs and a SHA-256 `manifest.json`:
+
+```bash
+# Create a consistent online backup archive (safe while Records is running)
+records backup create --data-dir /data --output ./backups/records-$(date +%Y%m%d-%H%M%S).tar.gz
+
+# Verify checksums and restore into a fresh, empty directory
+records backup restore --archive ./backups/records-YYYYMMDD-HHMMSS.tar.gz --data-dir /data-restored
+```
+
+`records backup restore` refuses to overwrite a non-empty target directory, rejects path traversal and non-regular tar entries, verifies the SQLite and blob SHA-256 digests against `manifest.json`, and runs `PRAGMA integrity_check`.
+
 ### Backing Up a Named Docker Volume
 
 Replace `<project>_records_data` with your Compose volume name (`docker volume ls`, e.g. `records_records_data`). Stop the service for a consistent database and blob backup. For a live backup, ensure the SQLite snapshot and referenced blobs are captured consistently. The following example assumes a named volume; if using a bind mount, back up that directory instead. Create the backup directory first:

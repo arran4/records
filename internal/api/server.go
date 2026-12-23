@@ -335,7 +335,7 @@ func runIdempotent(w http.ResponseWriter, r *http.Request, svc *records.Records,
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if key != "" && actor != nil {
 		reqHash := records.HashIdempotencyPayload(reqPayload)
-		hit, code, respJSON, err := svc.CheckIdempotency(r.Context(), actor.AccountID, operation, key, reqHash)
+		hit, code, respJSON, err := svc.ClaimIdempotency(r.Context(), actor.AccountID, operation, key, reqHash)
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -349,10 +349,15 @@ func runIdempotent(w http.ResponseWriter, r *http.Request, svc *records.Records,
 		}
 		res, err := fn()
 		if err != nil {
+			svc.AbortIdempotency(r.Context(), actor.AccountID, operation, key)
 			writeServiceError(w, err)
 			return
 		}
-		_ = svc.SaveIdempotency(r.Context(), actor.AccountID, operation, key, reqHash, statusCode, res)
+		if cErr := svc.CompleteIdempotency(r.Context(), actor.AccountID, operation, key, reqHash, statusCode, res); cErr != nil {
+			svc.AbortIdempotency(r.Context(), actor.AccountID, operation, key)
+			writeServiceError(w, cErr)
+			return
+		}
 		writeJSON(w, statusCode, res)
 		return
 	}
