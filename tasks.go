@@ -284,19 +284,20 @@ type EvidenceSummaryItem struct {
 }
 
 type PrepareRecordProcessingResult struct {
-	RecordID      string                 `json:"record_id"`
-	CaseID        string                 `json:"case_id"`
-	RevisionID    string                 `json:"revision_id"`
-	Claimed       bool                   `json:"claimed"`
-	AlreadyLeased bool                   `json:"already_leased,omitempty"`
-	Task          *domain.AITask         `json:"task,omitempty"`
-	LeaseID       string                 `json:"lease_id,omitempty"`
-	Record        domain.Case            `json:"record"`
-	History       []domain.CaseEvent     `json:"history"`
-	Revisions     []domain.CaseRevision  `json:"revisions"`
-	Context       *domain.ContextPayload `json:"context,omitempty"`
-	Evidence      []EvidenceSummaryItem  `json:"evidence"`
-	NextActions   []string               `json:"next_actions"`
+	RecordID        string                 `json:"record_id"`
+	CaseID          string                 `json:"case_id"`
+	RevisionID      string                 `json:"revision_id"`
+	Claimed         bool                   `json:"claimed"`
+	AlreadyLeased   bool                   `json:"already_leased,omitempty"`
+	Task            *domain.AITask         `json:"task,omitempty"`
+	LeaseID         string                 `json:"lease_id,omitempty"`
+	Record          domain.Case            `json:"record"`
+	History         []domain.CaseEvent     `json:"history"`
+	Revisions       []domain.CaseRevision  `json:"revisions"`
+	Context         *domain.ContextPayload `json:"context,omitempty"`
+	ApplicableNotes []domain.ContextNote   `json:"applicable_notes,omitempty"`
+	Evidence        []EvidenceSummaryItem  `json:"evidence"`
+	NextActions     []string               `json:"next_actions"`
 }
 
 func buildEvidenceSummary(c *domain.Case) []EvidenceSummaryItem {
@@ -451,6 +452,15 @@ func (s *Records) PrepareRecordForAIProcessing(ctx context.Context, actor *domai
 			res.Context = ctxPayload
 		}
 	}
+	if actor.HasScope(domain.ScopeContextRead) {
+		var gid string
+		if res.Record.Scope.Kind == domain.ScopeGroup {
+			gid = res.Record.Scope.GroupID
+		}
+		if notes, nErr := s.ResolveContextualNotes(ctx, actor, string(res.Record.Scope.Kind), gid, res.Record.Facts.VendorID, res.Record.ID, true); nErr == nil {
+			res.ApplicableNotes = notes
+		}
+	}
 
 	if len(res.Evidence) > 0 {
 		res.NextActions = append(res.NextActions, "Inspect each relevant attachment with records_read_attachment using record_id and attachment_id.")
@@ -477,6 +487,7 @@ type SubmitProposalInput struct {
 	Facts                 domain.RecordFacts `json:"facts"`
 	Model                 string             `json:"model,omitempty"`
 	SourceAttachmentIDs   []string           `json:"source_attachment_ids,omitempty"`
+	SourceNoteVersions    []string           `json:"source_note_versions,omitempty"`
 	RawExtraction         map[string]any     `json:"raw_extraction,omitempty"`
 	Questions             []string           `json:"questions,omitempty"`
 	Comment               string             `json:"comment,omitempty"`
@@ -616,12 +627,16 @@ func (s *Records) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 		if err := s.updateCaseFactsAndStateTx(ctx, q, caseID, newRevID, newAppState, true, 0, 1, 0, state.InNeedsInfo, facts, now); err != nil {
 			return err
 		}
-		if err := s.appendEventTx(ctx, q, caseID, newRevID, state.CurrentRevisionID, actor, "proposal_submitted", in.Comment, map[string]any{
+		payload := map[string]any{
 			"model":               in.Model,
 			"self_reported_model": strings.TrimSpace(in.Model),
 			"suggested_scope":     in.SuggestedScope,
 			"questions":           in.Questions,
-		}, now); err != nil {
+		}
+		if len(in.SourceNoteVersions) > 0 {
+			payload["source_note_versions"] = in.SourceNoteVersions
+		}
+		if err := s.appendEventTx(ctx, q, caseID, newRevID, state.CurrentRevisionID, actor, "proposal_submitted", in.Comment, payload, now); err != nil {
 			return err
 		}
 

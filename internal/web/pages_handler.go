@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/arran4/records"
@@ -601,6 +602,30 @@ func (h *appHandler) handleRulesGet(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, http.StatusOK, "rules", data)
 }
 
+func toContextualNoteViews(notes []domain.ContextNote) []ContextualNoteView {
+	out := make([]ContextualNoteView, 0, len(notes))
+	for _, n := range notes {
+		out = append(out, ContextualNoteView{
+			ID:             n.ID,
+			ContextKind:    n.ContextKind,
+			TargetID:       n.TargetID,
+			Title:          n.Title,
+			Body:           n.Body,
+			CurrentVersion: n.CurrentVersion,
+			UpdatedAt:      n.UpdatedAt,
+		})
+	}
+	return out
+}
+
+func safeReturnPath(raw, fallback string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") {
+		return fallback
+	}
+	return s
+}
+
 func (h *appHandler) handleNoteUpsertPost(w http.ResponseWriter, r *http.Request) {
 	actor, sess, ok := h.requireHuman(w, r)
 	if !ok {
@@ -613,17 +638,32 @@ func (h *appHandler) handleNoteUpsertPost(w http.ResponseWriter, r *http.Request
 	}
 	gid := strings.TrimSpace(r.FormValue("group_id"))
 	var gidPtr *string
-	dest := "/rules"
+	defaultDest := "/rules"
 	if gid != "" {
 		gidPtr = &gid
-		dest = "/groups/" + url.PathEscape(gid) + "?tab=rules"
+		defaultDest = "/groups/" + url.PathEscape(gid) + "?tab=rules"
+	}
+	dest := safeReturnPath(r.FormValue("return_to"), defaultDest)
+	var expectedVer *int64
+	if rawVer := strings.TrimSpace(r.FormValue("expected_version")); rawVer != "" {
+		if v, err := strconv.ParseInt(rawVer, 10, 64); err == nil && v > 0 {
+			expectedVer = &v
+		}
 	}
 	if _, err := h.svc.UpsertNote(r.Context(), actor, records.UpsertNoteInput{
-		GroupID: gidPtr,
-		Title:   r.FormValue("title"),
-		Body:    r.FormValue("body"),
+		ID:              strings.TrimSpace(r.FormValue("id")),
+		GroupID:         gidPtr,
+		ContextKind:     strings.TrimSpace(r.FormValue("context_kind")),
+		TargetID:        strings.TrimSpace(r.FormValue("target_id")),
+		Title:           r.FormValue("title"),
+		Body:            r.FormValue("body"),
+		ExpectedVersion: expectedVer,
 	}); err != nil {
-		http.Redirect(w, r, dest+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		sep := "?"
+		if strings.Contains(dest, "?") {
+			sep = "&"
+		}
+		http.Redirect(w, r, dest+sep+"error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 		return
 	}
 	sep := "?"

@@ -112,6 +112,7 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("POST /merchants/{id}/locations", h.handleMerchantLocationPost)
 
 	h.mux.HandleFunc("GET /rules", h.handleRulesGet)
+	h.mux.HandleFunc("POST /notes/save", h.handleNoteUpsertPost)
 	h.mux.HandleFunc("POST /rules/notes", h.handleNoteUpsertPost)
 	h.mux.HandleFunc("POST /rules/standing", h.handleRuleUpsertPost)
 
@@ -767,24 +768,29 @@ func (h *appHandler) handleInbox(w http.ResponseWriter, r *http.Request) {
 		nq.Set("cursor", *res.NextCursor)
 		nextURL = "/inbox?" + nq.Encode()
 	}
+	var ctxNotes []ContextualNoteView
+	if notes, nErr := h.svc.ResolveContextualNotes(r.Context(), actor, string(domain.ScopeUncategorized), "", "", "", true); nErr == nil {
+		ctxNotes = toContextualNoteViews(notes)
+	}
 	status := http.StatusOK
 	if filterError != "" {
 		status = http.StatusBadRequest
 	}
 	data := h.basePageData(r, actor, sess, "Inbox", "inbox", res.Counts.AllActive)
 	data.Inbox = &InboxView{
-		ActiveQueue: queue,
-		Query:       query,
-		Filter:      filterExpr,
-		FilterError: filterError,
-		SortBy:      sortBy,
-		SortDir:     sortDir,
-		SearchURL:   "/inbox",
-		RefreshURL:  "/inbox?" + refreshQ.Encode(),
-		Tabs:        buildQueueTabs("/inbox", extra, queue, res.Counts),
-		Rows:        toRecordRows(res.Items),
-		NextURL:     nextURL,
-		AllActive:   res.Counts.AllActive,
+		ActiveQueue:     queue,
+		Query:           query,
+		Filter:          filterExpr,
+		FilterError:     filterError,
+		SortBy:          sortBy,
+		SortDir:         sortDir,
+		SearchURL:       "/inbox",
+		RefreshURL:      "/inbox?" + refreshQ.Encode(),
+		Tabs:            buildQueueTabs("/inbox", extra, queue, res.Counts),
+		Rows:            toRecordRows(res.Items),
+		NextURL:         nextURL,
+		AllActive:       res.Counts.AllActive,
+		ContextualNotes: ctxNotes,
 	}
 	h.render(w, r, status, "inbox", data)
 }

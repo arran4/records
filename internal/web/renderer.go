@@ -72,20 +72,32 @@ type AuthView struct {
 	Error       string
 }
 
+// ContextualNoteView renders a versioned contextual instruction/note near its UI context.
+type ContextualNoteView struct {
+	ID             string
+	ContextKind    string
+	TargetID       string
+	Title          string
+	Body           string
+	CurrentVersion int64
+	UpdatedAt      string
+}
+
 // InboxView drives /inbox.
 type InboxView struct {
-	ActiveQueue string
-	Query       string
-	Filter      string
-	FilterError string
-	SortBy      string
-	SortDir     string
-	SearchURL   string
-	RefreshURL  string
-	Tabs        []TabItem
-	Rows        []RecordRowView
-	NextURL     string
-	AllActive   int
+	ActiveQueue     string
+	Query           string
+	Filter          string
+	FilterError     string
+	SortBy          string
+	SortDir         string
+	SearchURL       string
+	RefreshURL      string
+	Tabs            []TabItem
+	Rows            []RecordRowView
+	NextURL         string
+	AllActive       int
+	ContextualNotes []ContextualNoteView
 }
 
 // RecordsView drives /records.
@@ -341,6 +353,7 @@ type RecordDetailView struct {
 	Events                     []EventView
 	Revisions                  []RevisionView
 	Actions                    ReviewActionsView
+	ContextualNotes            []ContextualNoteView
 	CopyAIPrompt               string
 }
 

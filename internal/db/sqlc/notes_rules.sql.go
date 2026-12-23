@@ -10,19 +10,69 @@ import (
 	"database/sql"
 )
 
+const getContextNoteByID = `-- name: GetContextNoteByID :one
+SELECT id, scope_kind, context_kind, target_id, owner_account_id, group_id, title, body, current_version, created_at, updated_at
+FROM context_notes
+WHERE id = ?
+`
+
+type GetContextNoteByIDRow struct {
+	ID             string
+	ScopeKind      string
+	ContextKind    string
+	TargetID       string
+	OwnerAccountID string
+	GroupID        sql.NullString
+	Title          string
+	Body           string
+	CurrentVersion int64
+	CreatedAt      string
+	UpdatedAt      string
+}
+
+func (q *Queries) GetContextNoteByID(ctx context.Context, id string) (GetContextNoteByIDRow, error) {
+	row := q.db.QueryRowContext(ctx, getContextNoteByID, id)
+	var i GetContextNoteByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.ScopeKind,
+		&i.ContextKind,
+		&i.TargetID,
+		&i.OwnerAccountID,
+		&i.GroupID,
+		&i.Title,
+		&i.Body,
+		&i.CurrentVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getContextNoteScope = `-- name: GetContextNoteScope :one
-SELECT owner_account_id, group_id FROM context_notes WHERE id = ?
+SELECT owner_account_id, group_id, scope_kind, context_kind, target_id, current_version FROM context_notes WHERE id = ?
 `
 
 type GetContextNoteScopeRow struct {
 	OwnerAccountID string
 	GroupID        sql.NullString
+	ScopeKind      string
+	ContextKind    string
+	TargetID       string
+	CurrentVersion int64
 }
 
 func (q *Queries) GetContextNoteScope(ctx context.Context, id string) (GetContextNoteScopeRow, error) {
 	row := q.db.QueryRowContext(ctx, getContextNoteScope, id)
 	var i GetContextNoteScopeRow
-	err := row.Scan(&i.OwnerAccountID, &i.GroupID)
+	err := row.Scan(
+		&i.OwnerAccountID,
+		&i.GroupID,
+		&i.ScopeKind,
+		&i.ContextKind,
+		&i.TargetID,
+		&i.CurrentVersion,
+	)
 	return i, err
 }
 
@@ -43,17 +93,20 @@ func (q *Queries) GetStandingRuleScope(ctx context.Context, id string) (GetStand
 }
 
 const insertContextNote = `-- name: InsertContextNote :exec
-INSERT INTO context_notes (id, scope_kind, owner_account_id, group_id, title, body, updated_by_actor_id, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO context_notes (id, scope_kind, context_kind, target_id, owner_account_id, group_id, title, body, current_version, updated_by_actor_id, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertContextNoteParams struct {
 	ID               string
 	ScopeKind        string
+	ContextKind      string
+	TargetID         string
 	OwnerAccountID   string
 	GroupID          sql.NullString
 	Title            string
 	Body             string
+	CurrentVersion   int64
 	UpdatedByActorID string
 	CreatedAt        string
 	UpdatedAt        string
@@ -63,13 +116,46 @@ func (q *Queries) InsertContextNote(ctx context.Context, arg InsertContextNotePa
 	_, err := q.db.ExecContext(ctx, insertContextNote,
 		arg.ID,
 		arg.ScopeKind,
+		arg.ContextKind,
+		arg.TargetID,
 		arg.OwnerAccountID,
 		arg.GroupID,
 		arg.Title,
 		arg.Body,
+		arg.CurrentVersion,
 		arg.UpdatedByActorID,
 		arg.CreatedAt,
 		arg.UpdatedAt,
+	)
+	return err
+}
+
+const insertContextNoteVersion = `-- name: InsertContextNoteVersion :exec
+INSERT INTO context_note_versions (id, note_id, version, title, body, author_actor_id, author_name, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertContextNoteVersionParams struct {
+	ID            string
+	NoteID        string
+	Version       int64
+	Title         string
+	Body          string
+	AuthorActorID string
+	AuthorName    string
+	CreatedAt     string
+}
+
+func (q *Queries) InsertContextNoteVersion(ctx context.Context, arg InsertContextNoteVersionParams) error {
+	_, err := q.db.ExecContext(ctx, insertContextNoteVersion,
+		arg.ID,
+		arg.NoteID,
+		arg.Version,
+		arg.Title,
+		arg.Body,
+		arg.AuthorActorID,
+		arg.AuthorName,
+		arg.CreatedAt,
 	)
 	return err
 }
@@ -108,8 +194,47 @@ func (q *Queries) InsertStandingRule(ctx context.Context, arg InsertStandingRule
 	return err
 }
 
+const listContextNoteVersions = `-- name: ListContextNoteVersions :many
+SELECT id, note_id, version, title, body, author_actor_id, author_name, created_at
+FROM context_note_versions
+WHERE note_id = ?
+ORDER BY version DESC
+`
+
+func (q *Queries) ListContextNoteVersions(ctx context.Context, noteID string) ([]ContextNoteVersion, error) {
+	rows, err := q.db.QueryContext(ctx, listContextNoteVersions, noteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ContextNoteVersion{}
+	for rows.Next() {
+		var i ContextNoteVersion
+		if err := rows.Scan(
+			&i.ID,
+			&i.NoteID,
+			&i.Version,
+			&i.Title,
+			&i.Body,
+			&i.AuthorActorID,
+			&i.AuthorName,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVisibleNotes = `-- name: ListVisibleNotes :many
-SELECT id, scope_kind, owner_account_id, group_id, title, body, created_at, updated_at
+SELECT id, scope_kind, context_kind, target_id, owner_account_id, group_id, title, body, current_version, created_at, updated_at
 FROM context_notes
 WHERE (scope_kind = 'account' AND owner_account_id = ?)
    OR (scope_kind = 'group' AND EXISTS (
@@ -126,10 +251,13 @@ type ListVisibleNotesParams struct {
 type ListVisibleNotesRow struct {
 	ID             string
 	ScopeKind      string
+	ContextKind    string
+	TargetID       string
 	OwnerAccountID string
 	GroupID        sql.NullString
 	Title          string
 	Body           string
+	CurrentVersion int64
 	CreatedAt      string
 	UpdatedAt      string
 }
@@ -146,10 +274,13 @@ func (q *Queries) ListVisibleNotes(ctx context.Context, arg ListVisibleNotesPara
 		if err := rows.Scan(
 			&i.ID,
 			&i.ScopeKind,
+			&i.ContextKind,
+			&i.TargetID,
 			&i.OwnerAccountID,
 			&i.GroupID,
 			&i.Title,
 			&i.Body,
+			&i.CurrentVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -249,6 +380,40 @@ func (q *Queries) UpdateContextNote(ctx context.Context, arg UpdateContextNotePa
 		arg.ID,
 	)
 	return err
+}
+
+const updateContextNoteVersioned = `-- name: UpdateContextNoteVersioned :execrows
+UPDATE context_notes
+SET title = ?, body = ?, context_kind = ?, target_id = ?, current_version = current_version + 1, updated_by_actor_id = ?, updated_at = ?
+WHERE id = ? AND current_version = ?
+`
+
+type UpdateContextNoteVersionedParams struct {
+	Title            string
+	Body             string
+	ContextKind      string
+	TargetID         string
+	UpdatedByActorID string
+	UpdatedAt        string
+	ID               string
+	CurrentVersion   int64
+}
+
+func (q *Queries) UpdateContextNoteVersioned(ctx context.Context, arg UpdateContextNoteVersionedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateContextNoteVersioned,
+		arg.Title,
+		arg.Body,
+		arg.ContextKind,
+		arg.TargetID,
+		arg.UpdatedByActorID,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.CurrentVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateStandingRule = `-- name: UpdateStandingRule :exec

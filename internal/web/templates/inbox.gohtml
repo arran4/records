@@ -85,4 +85,29 @@
   <div class="empty">No records in this queue. <a href="/records/new" data-fragment>Capture a receipt</a> to get started.</div>
   {{end}}
 </div>
+
+<div class="card pad" style="margin-top:12px">
+  <details>
+    <summary>Queue instructions &amp; notes ({{len .Inbox.ContextualNotes}})</summary>
+    <div class="stack" style="margin-top:8px">
+      <small class="muted">Persistent versioned guidance for inbox triage and AI processing (separate from one-off batch instructions).</small>
+      {{range .Inbox.ContextualNotes}}
+      <div class="rule">
+        <div class="row wrap"><strong>{{.Title}}</strong> <span class="tag">{{.ContextKind}}</span> <small>v{{.CurrentVersion}}</small></div>
+        <div>{{.Body}}</div>
+      </div>
+      {{else}}
+      <small class="muted">No queue or account notes yet.</small>
+      {{end}}
+      <form method="post" action="/notes/save" class="stack">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="context_kind" value="queue">
+        <input type="hidden" name="return_to" value="/inbox?queue={{.Inbox.ActiveQueue}}">
+        <label class="field">Title<input type="text" name="title" placeholder="Queue instruction title"></label>
+        <label class="field">Body<textarea name="body" rows="2" required placeholder="Add a versioned queue instruction..."></textarea></label>
+        <div><button type="submit">Save queue note</button></div>
+      </form>
+    </div>
+  </details>
+</div>
 {{end}}

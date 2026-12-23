@@ -543,7 +543,23 @@ func (s *Records) GetContext(ctx context.Context, actor *domain.Actor, groupID, 
 	if err != nil {
 		return nil, err
 	}
-	notes, err := s.ListNotes(ctx, actor, groupID)
+	var notes []domain.ContextNote
+	if caseID != "" || groupID != "" {
+		vendorID := ""
+		scopeKind := string(domain.ScopeUncategorized)
+		if groupID != "" {
+			scopeKind = string(domain.ScopeGroup)
+		}
+		if caseID != "" && actor.HasScope(domain.ScopeCasesRead) {
+			if c, cErr := s.GetCase(ctx, actor, caseID); cErr == nil {
+				vendorID = c.Facts.VendorID
+				scopeKind = string(c.Scope.Kind)
+			}
+		}
+		notes, err = s.ResolveContextualNotes(ctx, actor, scopeKind, groupID, vendorID, caseID, caseID != "")
+	} else {
+		notes, err = s.ListNotes(ctx, actor, "")
+	}
 	if err != nil {
 		return nil, err
 	}
