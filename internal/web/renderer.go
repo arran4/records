@@ -200,6 +200,10 @@ type LineItemView struct {
 	TotalInput          string
 	AllocationSummary   string
 	MetaSummary         string
+	IsFee               bool
+	FeePolicy           string
+	LineAllocations     []AllocationRowView
+	MatrixValues        map[string]string
 }
 
 // FundingRowView represents one merchant payment/funding row.
@@ -346,9 +350,14 @@ type RecordDetailView struct {
 	LabelsInput                string
 	Itemisation                string
 	SplitEnabled               bool
+	SplitMode                  string // none | overall | per_item
+	FeePolicy                  string
+	HasPerItemAllocations      bool
+	ActiveSplitParticipants    []PartyOptionView
 	Lines                      []LineItemView
 	Funding                    []FundingRowView
 	FundingTotalDisplay        string
+	FundingDifferenceDisplay   string
 	TotalDisplay               string
 	WholeAllocations           []AllocationRowView
 	Validation                 ValidationView

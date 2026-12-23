@@ -338,14 +338,14 @@ type Contribution struct {
 type Allocation struct {
 	Participant   PartyRef `json:"participant"`
 	LineID        string   `json:"line_id,omitempty"`
-	Method        string   `json:"method"` // amount | percent | shares
+	Method        string   `json:"method"` // amount | percent | shares | quantity
 	Value         string   `json:"value"`  // exact decimal/integer string
 	ResolvedMinor *int64   `json:"resolved_minor,omitempty"`
 }
 
 type LineItem struct {
 	ID                  string         `json:"id,omitempty"`
-	Kind                string         `json:"kind,omitempty"` // item (default) | discount | adjustment
+	Kind                string         `json:"kind,omitempty"` // item (default) | fee | delivery | discount | adjustment
 	Description         string         `json:"description"`
 	ObservedDescription string         `json:"observed_description,omitempty"` // verbatim text printed on receipt (#77)
 	NormalizedName      string         `json:"normalized_name,omitempty"`      // readable product name (#77)
@@ -356,6 +356,7 @@ type LineItem struct {
 	LineTotalMinor      *int64         `json:"line_total_minor,omitempty"`
 	TaxMinor            *int64         `json:"tax_minor,omitempty"`
 	DiscountMinor       *int64         `json:"discount_minor,omitempty"`
+	FeePolicy           string         `json:"fee_policy,omitempty"` // optional per-fee policy override (#100)
 	Attributes          map[string]any `json:"attributes,omitempty"`
 	Allocations         []Allocation   `json:"allocations,omitempty"`
 }
@@ -416,6 +417,7 @@ type RecordFacts struct {
 	Itemisation      string                    `json:"itemisation,omitempty"`
 	Funding          []Contribution            `json:"funding,omitempty"`
 	SplitEnabled     bool                      `json:"split_enabled,omitempty"`
+	FeePolicy        string                    `json:"fee_policy,omitempty"`  // payer_pays_all | equal | proportional_value | proportional_quantity | custom_shares | percentages | explicit_amounts
 	Allocations      []Allocation              `json:"allocations,omitempty"` // optional whole-expense allocations
 	ProposedContacts []ProposedContact         `json:"proposed_contacts,omitempty"`
 	AssetProposals   []AssetProposal           `json:"asset_proposals,omitempty"`
