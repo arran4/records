@@ -306,6 +306,16 @@ type InstanceMetum struct {
 	CreatedAt  string
 }
 
+type Notification struct {
+	ID        string
+	AccountID string
+	CaseID    string
+	Kind      string
+	Message   string
+	ReadAt    sql.NullString
+	CreatedAt string
+}
+
 type OauthAccessToken struct {
 	ID          string
 	GrantID     string

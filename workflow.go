@@ -763,6 +763,9 @@ func (s *Records) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 		updated, err = s.loadCaseTx(ctx, q, actor, caseID)
 		return err
 	})
+	if err == nil && updated != nil {
+		s.notifyCaseParticipants(ctx, actor, updated.ID, updated.OwnerAccountID, updated.Scope, "approved", "Record approved and filed")
+	}
 	return updated, err
 }
 

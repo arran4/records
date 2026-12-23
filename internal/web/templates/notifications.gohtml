@@ -1,0 +1,59 @@
+{{define "content"}}
+<div class="heading">
+  <div>
+    <h1>Notifications</h1>
+    <p>Updates across your private workspace and accessible groups.</p>
+  </div>
+  <div class="row wrap">
+    <a href="/notifications" data-fragment class="btn">Refresh</a>
+    {{if gt .Notifications.UnreadCount 0}}
+    <form method="post" action="/notifications/read-all" style="margin:0">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button type="submit" class="btn">Mark all read</button>
+    </form>
+    {{end}}
+  </div>
+</div>
+
+{{if .Notifications.Notice}}
+<div class="callout" role="status">{{.Notifications.Notice}}</div>
+{{end}}
+
+<div class="card">
+  {{if .Notifications.Items}}
+  <div class="table">
+    <table>
+      <thead>
+        <tr>
+          <th>Event</th>
+          <th>Message</th>
+          <th>Time</th>
+          <th class="num">Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Notifications.Items}}
+        <tr>
+          <td><span class="tag{{if .Unread}} warn{{end}}">{{.Kind}}</span>{{if .Unread}} <small>Unread</small>{{end}}</td>
+          <td>{{if .RecordURL}}<a href="{{.RecordURL}}" data-fragment>{{.Message}}</a>{{else}}{{.Message}}{{end}}</td>
+          <td><small>{{.CreatedAt}}</small></td>
+          <td class="num">
+            {{if .Unread}}
+            <form method="post" action="/notifications/{{.ID}}/read" style="margin:0">
+              <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+              <button type="submit" class="btn">Mark read</button>
+            </form>
+            {{else}}
+            <span class="muted">Read</span>
+            {{end}}
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty">You are all caught up — no notifications yet.</div>
+  {{end}}
+</div>
+{{end}}

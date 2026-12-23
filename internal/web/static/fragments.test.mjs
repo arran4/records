@@ -5,6 +5,7 @@ import {
   buildFormURL,
   extractFragmentMeta,
   getCopyButtonText,
+  shouldShowLiveBanner,
 } from './fragments.js';
 
 test('shouldInterceptLink allows same-origin page links and rejects unsafe cases', () => {
@@ -39,4 +40,11 @@ test('getCopyButtonText returns data-copy-text attribute value safely', () => {
   assert.equal(getCopyButtonText({ getAttribute: (k) => k === 'data-copy-text' ? 'Process record 123' : null }), 'Process record 123');
   assert.equal(getCopyButtonText(null), '');
   assert.equal(getCopyButtonText({ getAttribute: () => null }), '');
+});
+
+test('shouldShowLiveBanner only accepts lightweight update hint events', () => {
+  assert.equal(shouldShowLiveBanner({ type: 'record_updated', record_id: 'r1', kind: 'approved' }, '/inbox'), true);
+  assert.equal(shouldShowLiveBanner({ type: 'notification' }, '/records/r1'), true);
+  assert.equal(shouldShowLiveBanner({ type: 'other' }, '/inbox'), false);
+  assert.equal(shouldShowLiveBanner(null, '/inbox'), false);
 });

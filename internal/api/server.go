@@ -122,6 +122,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/notes", s.withAuth(s.handleListNotes))
 	s.mux.HandleFunc("GET /api/v1/notes/{id}", s.withAuth(s.handleGetNote))
 	s.mux.HandleFunc("POST /api/v1/notes", s.withAuth(s.handleUpsertNote))
+	s.mux.HandleFunc("GET /api/v1/events", s.handleEventsSSE)
+	s.mux.HandleFunc("GET /api/v1/notifications", s.withAuth(s.handleListNotifications))
+	s.mux.HandleFunc("POST /api/v1/notifications/{id}/read", s.withAuth(s.handleMarkNotificationRead))
+	s.mux.HandleFunc("POST /api/v1/notifications/read-all", s.withAuth(s.handleMarkAllNotificationsRead))
 	s.mux.HandleFunc("GET /api/v1/rules", s.withAuth(s.handleListRules))
 	s.mux.HandleFunc("POST /api/v1/rules", s.withAuth(s.handleUpsertRule))
 

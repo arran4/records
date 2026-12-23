@@ -16,6 +16,7 @@
         <a href="/records" data-fragment data-nav-key="records" class="nav-link{{if eq .ActiveNav "records"}} active{{end}}">All Records</a>
         <a href="/inventory" data-fragment data-nav-key="inventory" class="nav-link{{if eq .ActiveNav "inventory"}} active{{end}}">All Inventory</a>
         <a href="/uncategorized" data-fragment data-nav-key="uncategorized" class="nav-link{{if eq .ActiveNav "uncategorized"}} active{{end}}">Uncategorized</a>
+        <a href="/notifications" data-fragment data-nav-key="notifications" class="nav-link{{if eq .ActiveNav "notifications"}} active{{end}}">Notifications{{if gt .UnreadNotifications 0}} <span class="count">{{.UnreadNotifications}}</span>{{end}}</a>
       </nav>
       {{if .Groups}}
       <nav class="nav" aria-label="Groups">
@@ -56,6 +57,12 @@
         </div>
       </header>
       <div id="fragment-error" class="callout danger hidden" role="alert" style="margin:12px 24px 0"></div>
+      {{if .Actor}}
+      <div id="live-update-banner" class="callout hidden" role="status" aria-live="polite" style="margin:12px 24px 0">
+        <span>Updates available.</span>
+        <button type="button" class="btn" id="live-update-refresh" style="margin-left:8px">Refresh</button>
+      </div>
+      {{end}}
       <main id="app-main" class="main" tabindex="-1">
         {{template "content" .}}
       </main>
