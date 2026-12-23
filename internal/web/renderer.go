@@ -193,7 +193,10 @@ type SplitGroupOption struct {
 type AttributeRowView struct {
 	Key        string
 	Value      string
+	OrigValue  string
+	IsTyped    bool
 	Provenance string
+	Confidence string
 }
 
 type LineItemView struct {

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -638,10 +639,25 @@ func (h *appHandler) renderRecordDetail(
 		sort.Strings(keys)
 		for _, k := range keys {
 			av := facts.Attributes[k]
+			valStr := ""
+			isTyped := false
+			if s, ok := av.Value.(string); ok {
+				valStr = s
+			} else if av.Value != nil {
+				if jb, err := json.Marshal(av.Value); err == nil {
+					valStr = string(jb)
+					isTyped = true
+				} else {
+					valStr = fmt.Sprint(av.Value)
+				}
+			}
 			attrViews = append(attrViews, AttributeRowView{
 				Key:        k,
-				Value:      fmt.Sprint(av.Value),
+				Value:      valStr,
+				OrigValue:  valStr,
+				IsTyped:    isTyped,
 				Provenance: av.Provenance,
+				Confidence: av.Confidence,
 			})
 		}
 	}
@@ -830,9 +846,12 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 	}
 	facts.PaymentMethod = strings.TrimSpace(r.FormValue("payment_method"))
 
-	// Extensible record metadata attributes (#106).
+	// Extensible record metadata attributes (#106) — lossless round-trip preserving
+	// unchanged typed values (numbers, bools, objects, arrays), confidence, and provenance.
 	if attrKeys, hasAttrs := r.Form["attr_key"]; hasAttrs {
 		attrVals := r.Form["attr_value"]
+		attrOrigs := r.Form["attr_orig_value"]
+		attrTyped := r.Form["attr_is_typed"]
 		attrProvs := r.Form["attr_prov"]
 		attrs := map[string]domain.AttributeValue{}
 		for i, rawK := range attrKeys {
@@ -842,13 +861,37 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 			}
 			val := ""
 			if i < len(attrVals) {
-				val = strings.TrimSpace(attrVals[i])
+				val = attrVals[i]
+			}
+			origVal := ""
+			hasOrig := i < len(attrOrigs)
+			if hasOrig {
+				origVal = attrOrigs[i]
+			}
+			if hasOrig && val == origVal {
+				if prev, ok := base.Attributes[k]; ok {
+					attrs[k] = prev
+					continue
+				}
 			}
 			prov := "explicit"
 			if i < len(attrProvs) && strings.TrimSpace(attrProvs[i]) != "" {
 				prov = strings.TrimSpace(attrProvs[i])
 			}
-			attrs[k] = domain.AttributeValue{Value: val, Provenance: prov}
+			trimmed := strings.TrimSpace(val)
+			var parsedVal any = trimmed
+			isTypedFlag := i < len(attrTyped) && attrTyped[i] == "true"
+			if isTypedFlag || strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+				var v any
+				if err := json.Unmarshal([]byte(trimmed), &v); err == nil {
+					parsedVal = v
+				}
+			}
+			av := domain.AttributeValue{Value: parsedVal, Provenance: prov}
+			if prev, ok := base.Attributes[k]; ok && prev.Confidence != "" {
+				av.Confidence = prev.Confidence
+			}
+			attrs[k] = av
 		}
 		if len(attrs) > 0 {
 			facts.Attributes = attrs
@@ -888,25 +931,34 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 	// Lines
 	lineIDs := r.Form["line_id"]
 	lineKinds := r.Form["line_kind"]
+	linePrimaries := r.Form["line_primary"]
+	linePrimaryTargets := r.Form["line_primary_target"]
+	linePrimaryOrigs := r.Form["line_primary_orig"]
 	lineDescs := r.Form["line_desc"]
+	lineDescOrigs := r.Form["line_desc_orig"]
 	lineNorms := r.Form["line_normalized"]
+	lineNormOrigs := r.Form["line_normalized_orig"]
 	lineObs := r.Form["line_observed"]
+	lineObsOrigs := r.Form["line_observed_orig"]
 	lineQtys := r.Form["line_qty"]
 	lineTotals := r.Form["line_total"]
-	if len(lineDescs) > 0 || len(lineIDs) > 0 || len(lineNorms) > 0 || len(lineObs) > 0 {
-		n := len(lineDescs)
-		for _, l := range []int{len(lineIDs), len(lineNorms), len(lineObs)} {
+	if len(linePrimaries) > 0 || len(lineDescs) > 0 || len(lineIDs) > 0 || len(lineNorms) > 0 || len(lineObs) > 0 {
+		n := len(lineIDs)
+		for _, l := range []int{len(linePrimaries), len(lineDescs), len(lineNorms), len(lineObs)} {
 			if l > n {
 				n = l
 			}
 		}
+		hasPrimaryMode := len(linePrimaries) > 0
 		lines := make([]domain.LineItem, 0, n)
 		for i := 0; i < n; i++ {
 			var ln domain.LineItem
+			existed := false
 			if i < len(lineIDs) && strings.TrimSpace(lineIDs[i]) != "" {
 				lid := strings.TrimSpace(lineIDs[i])
 				if prev, ok := existingLinesByID[lid]; ok {
 					ln = prev
+					existed = true
 				}
 				ln.ID = lid
 			} else {
@@ -915,14 +967,72 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 			if i < len(lineKinds) {
 				ln.Kind = strings.TrimSpace(lineKinds[i])
 			}
-			if i < len(lineDescs) {
-				ln.Description = strings.TrimSpace(lineDescs[i])
-			}
-			if i < len(lineNorms) {
-				ln.NormalizedName = strings.TrimSpace(lineNorms[i])
-			}
-			if i < len(lineObs) {
-				ln.ObservedDescription = strings.TrimSpace(lineObs[i])
+			if hasPrimaryMode {
+				// Route Details inputs only when explicitly changed from their rendered original.
+				if i < len(lineDescs) {
+					dv := strings.TrimSpace(lineDescs[i])
+					origD := ""
+					hasOrigD := i < len(lineDescOrigs)
+					if hasOrigD {
+						origD = strings.TrimSpace(lineDescOrigs[i])
+					}
+					if !existed || !hasOrigD || dv != origD {
+						ln.Description = dv
+					}
+				}
+				if i < len(lineNorms) {
+					nv := strings.TrimSpace(lineNorms[i])
+					origN := ""
+					hasOrigN := i < len(lineNormOrigs)
+					if hasOrigN {
+						origN = strings.TrimSpace(lineNormOrigs[i])
+					}
+					if !existed || !hasOrigN || nv != origN {
+						ln.NormalizedName = nv
+					}
+				}
+				if i < len(lineObs) {
+					ov := strings.TrimSpace(lineObs[i])
+					origO := ""
+					hasOrigO := i < len(lineObsOrigs)
+					if hasOrigO {
+						origO = strings.TrimSpace(lineObsOrigs[i])
+					}
+					if !existed || !hasOrigO || ov != origO {
+						ln.ObservedDescription = ov
+					}
+				}
+				// Route visible primary input to its exact backing field only when modified.
+				if i < len(linePrimaries) {
+					pv := strings.TrimSpace(linePrimaries[i])
+					origP := ""
+					hasOrigP := i < len(linePrimaryOrigs)
+					if hasOrigP {
+						origP = strings.TrimSpace(linePrimaryOrigs[i])
+					}
+					target := "description"
+					if i < len(linePrimaryTargets) && strings.TrimSpace(linePrimaryTargets[i]) == "normalized" {
+						target = "normalized"
+					}
+					if !existed || !hasOrigP || pv != origP {
+						if target == "normalized" {
+							ln.NormalizedName = pv
+						} else {
+							ln.Description = pv
+						}
+					}
+				}
+			} else {
+				// Legacy form compatibility (no line_primary input).
+				if i < len(lineDescs) {
+					ln.Description = strings.TrimSpace(lineDescs[i])
+				}
+				if i < len(lineNorms) {
+					ln.NormalizedName = strings.TrimSpace(lineNorms[i])
+				}
+				if i < len(lineObs) {
+					ln.ObservedDescription = strings.TrimSpace(lineObs[i])
+				}
 			}
 			if ln.Description == "" {
 				if ln.NormalizedName != "" {

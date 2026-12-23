@@ -309,10 +309,14 @@
             <div class="stack" style="margin-top:8px">
               <small class="muted">Keep customer supply/billing addresses and utility IDs here — never in the merchant branch field.</small>
               {{range $d.Attributes}}
-              <div class="row wrap" style="gap:6px">
+              <div class="row wrap" style="gap:6px;align-items:center">
                 <input class="small-input" style="min-width:160px" name="attr_key" value="{{.Key}}" list="attrKeyList" aria-label="Metadata key">
                 <input class="small-input" style="flex:1;min-width:180px" name="attr_value" value="{{.Value}}" aria-label="Metadata value">
+                <input type="hidden" name="attr_orig_value" value="{{.OrigValue}}">
+                <input type="hidden" name="attr_is_typed" value="{{if .IsTyped}}true{{else}}false{{end}}">
                 <input type="hidden" name="attr_prov" value="{{.Provenance}}">
+                {{if .IsTyped}}<span class="tag" title="Typed JSON value preserved unless edited">typed</span>{{end}}
+                {{if .Confidence}}<small class="muted">{{.Confidence}}</small>{{end}}
                 <button type="submit" name="submit_action" value="remove_attr:{{.Key}}" title="Remove metadata">×</button>
               </div>
               {{end}}
@@ -342,7 +346,9 @@
           <div class="line-card stack" style="gap:4px">
             <div class="row wrap" style="align-items:center">
               <input type="hidden" name="line_id" value="{{.ID}}">
-              <input class="small-input" style="flex:3;min-width:180px" name="line_desc" value="{{if .NormalizedName}}{{.NormalizedName}}{{else}}{{.Desc}}{{end}}" placeholder="Item name" aria-label="Item name">
+              <input type="hidden" name="line_primary_target" value="{{if .NormalizedName}}normalized{{else}}description{{end}}">
+              <input type="hidden" name="line_primary_orig" value="{{if .NormalizedName}}{{.NormalizedName}}{{else}}{{.Desc}}{{end}}">
+              <input class="small-input" style="flex:3;min-width:180px" name="line_primary" value="{{if .NormalizedName}}{{.NormalizedName}}{{else}}{{.Desc}}{{end}}" placeholder="Item name" aria-label="Item name">
               <input class="small-input" style="width:65px" name="line_qty" value="{{.Qty}}" placeholder="Qty" aria-label="Quantity">
               <input class="small-input" style="width:100px" name="line_total" value="{{.TotalInput}}" placeholder="0.00" aria-label="Line total">
               <button type="submit" name="submit_action" value="remove_line:{{.Index}}" title="Remove line">×</button>
@@ -362,10 +368,16 @@
                     <option value="adjustment"{{if eq .Kind "adjustment"}} selected{{end}}>adjustment</option>
                   </select>
                 </label>
+                <label class="field" style="flex:1;min-width:140px">Description
+                  <input type="hidden" name="line_desc_orig" value="{{.Desc}}">
+                  <input class="small-input" name="line_desc" value="{{.Desc}}" placeholder="Line description">
+                </label>
                 <label class="field" style="flex:1;min-width:140px">Normalized name
+                  <input type="hidden" name="line_normalized_orig" value="{{.NormalizedName}}">
                   <input class="small-input" name="line_normalized" value="{{.NormalizedName}}" placeholder="Optional readable name">
                 </label>
                 <label class="field" style="flex:1;min-width:140px">Verbatim receipt text
+                  <input type="hidden" name="line_observed_orig" value="{{.ObservedDescription}}">
                   <input class="small-input" name="line_observed" value="{{.ObservedDescription}}" placeholder="Exact printed wording">
                 </label>
               </div>

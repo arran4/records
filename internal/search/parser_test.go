@@ -74,6 +74,12 @@ func TestParseAndCompile_Basics(t *testing.T) {
 			wantContains: []string{"LIKE ? ESCAPE"},
 			wantArgs:     1,
 		},
+		{
+			name:         "metadata attribute key=value and existence",
+			expr:         `meta(utility.nmi=NMI998877) AND attr(service.address)`,
+			wantContains: []string{"json_extract(cr.facts_json, ?)"},
+			wantArgs:     3,
+		},
 	}
 
 	for _, tc := range tests {
