@@ -150,6 +150,18 @@ function initFragmentEnhancement() {
     }
   }
 
+  document.addEventListener('input', (e) => {
+    const inp = e.target;
+    if (!inp || !inp.hasAttribute?.('data-filter-list')) return;
+    const list = document.getElementById(inp.getAttribute('data-filter-list'));
+    if (!list) return;
+    const q = String(inp.value || '').trim().toLowerCase();
+    list.querySelectorAll('[data-filter-item]').forEach((el) => {
+      const txt = String(el.getAttribute('data-filter-item') || '').toLowerCase();
+      el.classList.toggle('hidden', q !== '' && !txt.includes(q));
+    });
+  });
+
   document.addEventListener('click', (e) => {
     const copyBtn = e.target.closest?.('button[data-copy-text]');
     if (copyBtn) {

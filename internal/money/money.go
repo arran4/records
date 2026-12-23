@@ -222,7 +222,7 @@ func ResolveAllocations(targetMinor int64, inputs []AllocationInput) ([]Allocati
 				return nil, fmt.Errorf("participant %q percent %q exceeds 100", in.PartyKey, in.Value)
 			}
 			percentSum.Add(percentSum, r)
-		case MethodShares:
+		case MethodShares, AllocationMethod("quantity"):
 			hasShares = true
 			shareSum.Add(shareSum, r)
 		default:

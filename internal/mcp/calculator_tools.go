@@ -45,4 +45,34 @@ func registerCalculatorTools(srv *mcp.Server, svc *records.Records) {
 		out, err := svc.GetAccountBalances(ctx, actor)
 		return nil, out, formatErr(err)
 	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_list_contacts",
+		Description: "List contacts owned by the authenticated user (people/organisations usable on private or shared splits without invitations or group membership).",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		items, err := svc.ListContacts(ctx, actor)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		if items == nil {
+			items = []domain.Contact{}
+		}
+		return nil, map[string]any{"items": items}, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_create_contact",
+		Description: "Create a standalone contact (display_name required; email/notes optional). Contacts are distinct from accounts/groups and creating one never invites or shares any record.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in records.CreateContactInput) (*mcp.CallToolResult, *domain.Contact, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		ct, err := svc.CreateContact(ctx, actor, in)
+		return nil, ct, formatErr(err)
+	})
 }
