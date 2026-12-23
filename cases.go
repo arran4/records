@@ -403,6 +403,9 @@ func (s *Records) createSingleCase(ctx context.Context, actor *domain.Actor, in 
 		created, err = s.loadCaseTx(ctx, q, actor, caseID)
 		return err
 	})
+	if err == nil && created != nil {
+		s.notifyCaseParticipants(ctx, actor, created.ID, created.OwnerAccountID, created.Scope, "captured", "New record captured")
+	}
 	return created, err
 }
 
@@ -616,6 +619,19 @@ func (s *Records) AttachFile(ctx context.Context, actor *domain.Actor, in Attach
 		// Unreferenced immutable blobs are intentionally retained rather than immediately
 		// deleted so concurrent deduplicating uploads cannot lose committed evidence.
 		return nil, err
+	}
+	if vis, vErr := s.q.GetCaseVisibility(ctx, in.CaseID); vErr == nil {
+		sc := domain.Scope{Kind: domain.ScopeKind(vis.ScopeKind)}
+		if vis.GroupID.Valid {
+			sc.GroupID = vis.GroupID.String
+		}
+		evKind := "evidence_added"
+		msg := "Evidence attached to record"
+		if in.SupersedesAttachmentID != "" {
+			evKind = "evidence_retake"
+			msg = "Replacement evidence photo uploaded"
+		}
+		s.notifyCaseParticipants(ctx, actor, in.CaseID, vis.OwnerAccountID, sc, evKind, msg)
 	}
 	return att, nil
 }

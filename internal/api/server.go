@@ -122,6 +122,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/notes", s.withAuth(s.handleListNotes))
 	s.mux.HandleFunc("GET /api/v1/notes/{id}", s.withAuth(s.handleGetNote))
 	s.mux.HandleFunc("POST /api/v1/notes", s.withAuth(s.handleUpsertNote))
+	s.mux.HandleFunc("GET /api/v1/events", s.handleEventsSSE)
+	s.mux.HandleFunc("GET /api/v1/notifications", s.withAuth(s.handleListNotifications))
+	s.mux.HandleFunc("POST /api/v1/notifications/{id}/read", s.withAuth(s.handleMarkNotificationRead))
+	s.mux.HandleFunc("POST /api/v1/notifications/read-all", s.withAuth(s.handleMarkAllNotificationsRead))
 	s.mux.HandleFunc("GET /api/v1/rules", s.withAuth(s.handleListRules))
 	s.mux.HandleFunc("POST /api/v1/rules", s.withAuth(s.handleUpsertRule))
 
@@ -331,7 +335,7 @@ func runIdempotent(w http.ResponseWriter, r *http.Request, svc *records.Records,
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if key != "" && actor != nil {
 		reqHash := records.HashIdempotencyPayload(reqPayload)
-		hit, code, respJSON, err := svc.CheckIdempotency(r.Context(), actor.AccountID, operation, key, reqHash)
+		hit, code, respJSON, err := svc.ClaimIdempotency(r.Context(), actor.AccountID, operation, key, reqHash)
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -345,10 +349,15 @@ func runIdempotent(w http.ResponseWriter, r *http.Request, svc *records.Records,
 		}
 		res, err := fn()
 		if err != nil {
+			svc.AbortIdempotency(r.Context(), actor.AccountID, operation, key)
 			writeServiceError(w, err)
 			return
 		}
-		_ = svc.SaveIdempotency(r.Context(), actor.AccountID, operation, key, reqHash, statusCode, res)
+		if cErr := svc.CompleteIdempotency(r.Context(), actor.AccountID, operation, key, reqHash, statusCode, res); cErr != nil {
+			svc.AbortIdempotency(r.Context(), actor.AccountID, operation, key)
+			writeServiceError(w, cErr)
+			return
+		}
 		writeJSON(w, statusCode, res)
 		return
 	}

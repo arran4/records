@@ -434,6 +434,16 @@
       {{end}}
     </div>
 
+    {{if $d.PotentialDuplicates}}
+    <div class="callout warn" role="status">
+      <b>Potential duplicate record(s) found (never auto-merged):</b>
+      <ul style="margin:6px 0 0 18px">
+        {{range $d.PotentialDuplicates}}
+        <li><a href="{{.URL}}" data-fragment><strong>{{.Title}}</strong></a> ({{.ScopeDisplayName}}) — {{.Reason}}</li>
+        {{end}}
+      </ul>
+    </div>
+    {{end}}
     {{if $d.Validation.Clean}}
     <div class="callout"><b>Validation clean.</b> Save draft to recompute after edits.</div>
     {{else}}

@@ -541,6 +541,26 @@ func (h *appHandler) renderRecordDetail(
 	if notes, nErr := h.svc.ResolveContextualNotes(r.Context(), actor, string(c.Scope.Kind), c.Scope.GroupID, facts.VendorID, c.ID, true); nErr == nil {
 		ctxNotes = toContextualNoteViews(notes)
 	}
+	var shas []string
+	for _, a := range c.Attachments {
+		shas = append(shas, a.SHA256)
+	}
+	var dupViews []DuplicateRowView
+	if dupes, dErr := h.svc.FindPotentialDuplicates(r.Context(), actor, c.ID, &facts, shas); dErr == nil {
+		for _, dp := range dupes {
+			t := dp.Title
+			if t == "" {
+				t = dp.RecordID
+			}
+			dupViews = append(dupViews, DuplicateRowView{
+				RecordID:         dp.RecordID,
+				URL:              "/records/" + url.PathEscape(dp.RecordID),
+				Title:            t,
+				Reason:           dp.Reason,
+				ScopeDisplayName: dp.ScopeDisplayName,
+			})
+		}
+	}
 	actions := deriveReviewActionsView(c, len(valReport.Discrepancies) > 0)
 	data := PageData{
 		Title:     title,
@@ -612,6 +632,7 @@ func (h *appHandler) renderRecordDetail(
 			TotalDisplay:               totalDisp,
 			WholeAllocations:           allocViews,
 			Validation:                 valView,
+			PotentialDuplicates:        dupViews,
 			Events:                     events,
 			Revisions:                  revViews,
 			Actions:                    actions,

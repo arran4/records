@@ -115,6 +115,9 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("POST /notes/save", h.handleNoteUpsertPost)
 	h.mux.HandleFunc("POST /rules/notes", h.handleNoteUpsertPost)
 	h.mux.HandleFunc("POST /rules/standing", h.handleRuleUpsertPost)
+	h.mux.HandleFunc("GET /notifications", h.handleNotificationsGet)
+	h.mux.HandleFunc("POST /notifications/{id}/read", h.handleNotificationReadPost)
+	h.mux.HandleFunc("POST /notifications/read-all", h.handleNotificationsReadAllPost)
 
 	h.mux.HandleFunc("GET /connections", h.handleConnectionsGet)
 	h.mux.HandleFunc("POST /connections/tokens", h.handleTokenCreatePost)
@@ -476,12 +479,14 @@ func (h *appHandler) basePageData(r *http.Request, actor *domain.Actor, sess *do
 	if ctxPayload, err := h.svc.GetContext(r.Context(), actor, "", ""); err == nil && ctxPayload != nil {
 		groups = buildGroupNavRows(ctxPayload.Groups)
 	}
+	unread, _ := h.svc.UnreadNotificationCount(r.Context(), actor)
 	return PageData{
-		Title:       title,
-		ActiveNav:   activeNav,
-		Version:     h.svc.AppVersion(),
-		CSRFToken:   sess.CSRFToken,
-		ActiveCount: activeCount,
+		Title:               title,
+		ActiveNav:           activeNav,
+		Version:             h.svc.AppVersion(),
+		CSRFToken:           sess.CSRFToken,
+		ActiveCount:         activeCount,
+		UnreadNotifications: unread,
 		Actor: &ActorView{
 			AccountID:   actor.AccountID,
 			DisplayName: actor.DisplayName,
