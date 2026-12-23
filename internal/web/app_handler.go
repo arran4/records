@@ -60,9 +60,51 @@ func newAppHandlerWithDeps(svc *records.Records, cfg Config, assets *assetRegist
 	return h
 }
 
+type routeInfoSetter interface {
+	SetRouteInfo(pattern, errCategory string)
+}
+
+func setWebErrorCategory(w http.ResponseWriter, category string) {
+	if s, ok := w.(routeInfoSetter); ok && category != "" {
+		s.SetRouteInfo("", category)
+	}
+}
+
+func classifyWebErrorCategory(status int, err error) string {
+	switch {
+	case errors.Is(err, domain.ErrConflict):
+		return "conflict"
+	case errors.Is(err, domain.ErrNotFound):
+		return "not_found"
+	case errors.Is(err, domain.ErrForbidden):
+		return "forbidden"
+	case errors.Is(err, domain.ErrUnauthorized):
+		return "unauthorized"
+	case errors.Is(err, domain.ErrValidation):
+		return "validation_error"
+	case status >= 500:
+		return "internal_error"
+	case status == http.StatusConflict:
+		return "conflict"
+	case status == http.StatusNotFound:
+		return "not_found"
+	case status == http.StatusForbidden:
+		return "forbidden"
+	case status == http.StatusUnauthorized:
+		return "unauthorized"
+	case status >= 400:
+		return "bad_request"
+	default:
+		return ""
+	}
+}
+
 func (h *appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req := r.WithContext(records.WithProvenance(r.Context(), domain.Provenance{Channel: "web"}))
 	h.mux.ServeHTTP(w, req)
+	if s, ok := w.(routeInfoSetter); ok && req.Pattern != "" {
+		s.SetRouteInfo(req.Pattern, "")
+	}
 }
 
 func (h *appHandler) registerRoutes() {
@@ -147,6 +189,9 @@ func isFragmentRequest(r *http.Request) bool {
 }
 
 func (h *appHandler) render(w http.ResponseWriter, r *http.Request, status int, page string, data PageData) {
+	if status >= 400 {
+		setWebErrorCategory(w, classifyWebErrorCategory(status, nil))
+	}
 	setPrivateNoStore(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if isFragmentRequest(r) && page != "auth" {

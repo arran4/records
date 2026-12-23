@@ -65,6 +65,49 @@ export function shouldShowLiveBanner(eventData, currentPath) {
   return true;
 }
 
+export function isSameRecordPath(fromPath, toPath) {
+  const recBase = (p) => {
+    const m = String(p || '').match(/^\/records\/([^/]+)(?:\/(?:draft|review|evidence|attachments|scope|processing-mode|comments|information-requests|archive|dismiss|restore)(?:\/.*)?$|$)/);
+    return m && m[1] !== 'new' ? m[1] : '';
+  };
+  const a = recBase(fromPath);
+  const b = recBase(toPath);
+  return a !== '' && a === b;
+}
+
+export function shouldRenderErrorFragment(status, fragmentHeader) {
+  return status >= 400 && status < 600 && fragmentHeader === 'main';
+}
+
+function captureFocusKey() {
+  const el = document.activeElement;
+  if (!el || el === document.body || el === document.documentElement) return null;
+  if (el.id) return { id: el.id };
+  const name = el.getAttribute?.('name');
+  if (name) return { name, value: el.getAttribute?.('value') ?? '' };
+  return null;
+}
+
+function restoreFocusKey(target, key) {
+  if (!key || !target) return false;
+  let el = key.id ? document.getElementById(key.id) : null;
+  if (!el && key.name) {
+    const candidates = target.querySelectorAll?.(`[name="${key.name.replaceAll('"', '\\"')}"]`) || [];
+    for (const c of candidates) {
+      if ((c.getAttribute?.('value') ?? '') === key.value) {
+        el = c;
+        break;
+      }
+    }
+    if (!el && candidates.length === 1) el = candidates[0];
+  }
+  if (el && typeof el.focus === 'function') {
+    el.focus({ preventScroll: true });
+    return true;
+  }
+  return false;
+}
+
 function initFragmentEnhancement() {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   const main = () => document.getElementById('app-main');
@@ -132,10 +175,17 @@ function initFragmentEnhancement() {
         return;
       }
 
-      if (!resp.ok) {
+      const isFrag = resp.headers.get('X-Records-Fragment') === 'main';
+      if (!resp.ok && !shouldRenderErrorFragment(resp.status, isFrag ? 'main' : '')) {
         showError(`Request failed (${resp.status}). Please try again.`);
         return;
       }
+
+      const sameRecord = isSameRecordPath(window.location.pathname, parsedFinal.pathname);
+      const preserveViewport = sameRecord || (method === 'POST' && parsedFinal.pathname.startsWith('/records/'));
+      const savedScrollX = preserveViewport ? window.scrollX : 0;
+      const savedScrollY = preserveViewport ? window.scrollY : 0;
+      const savedFocus = preserveViewport ? captureFocusKey() : null;
 
       const html = await resp.text();
       const tmp = document.createElement('div');
@@ -147,10 +197,21 @@ function initFragmentEnhancement() {
       if (meta.title) document.title = meta.title;
       updateActiveNav(meta.activeNav);
       if (push) {
-        window.history.pushState({ recordsFragment: true }, '', finalURL);
+        const isDraftActionPath = /\/records\/[^/]+\/draft$/.test(parsedFinal.pathname);
+        if (isDraftActionPath && sameRecord) {
+          // Keep the canonical /records/{id} URL in history so Refresh reloads cleanly.
+        } else {
+          window.history.pushState({ recordsFragment: true }, '', finalURL);
+        }
       }
       initEvidenceViewer();
-      target.focus({ preventScroll: false });
+      if (preserveViewport) {
+        window.scrollTo(savedScrollX, savedScrollY);
+        restoreFocusKey(target, savedFocus);
+      } else {
+        window.scrollTo(0, 0);
+        target.focus({ preventScroll: false });
+      }
     } catch (err) {
       if (err && err.name === 'AbortError') return;
       showError('Network error while loading page. Please try again.');

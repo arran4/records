@@ -225,6 +225,14 @@ func (h *appHandler) handleRecordDetail(w http.ResponseWriter, r *http.Request) 
 	h.renderRecordDetail(w, r, actor, sess, c, c.Facts, fileIdx, attachMode, notice, errMsg, "", http.StatusOK)
 }
 
+type recordDetailFeedback struct {
+	notice         string
+	errMsg         string
+	splitNotice    string
+	splitError     string
+	conflictNotice string
+}
+
 func (h *appHandler) renderRecordDetail(
 	w http.ResponseWriter, r *http.Request,
 	actor *domain.Actor, sess *domain.Session,
@@ -233,6 +241,22 @@ func (h *appHandler) renderRecordDetail(
 	notice, errMsg, conflictNotice string,
 	status int,
 ) {
+	h.renderRecordDetailWithFeedback(w, r, actor, sess, c, facts, fileIdx, attachMode, recordDetailFeedback{
+		notice:         notice,
+		errMsg:         errMsg,
+		conflictNotice: conflictNotice,
+	}, status)
+}
+
+func (h *appHandler) renderRecordDetailWithFeedback(
+	w http.ResponseWriter, r *http.Request,
+	actor *domain.Actor, sess *domain.Session,
+	c *domain.Case, facts domain.RecordFacts,
+	fileIdx int, attachMode bool,
+	fb recordDetailFeedback,
+	status int,
+) {
+	notice, errMsg, conflictNotice := fb.notice, fb.errMsg, fb.conflictNotice
 	ctxPayload, _ := h.svc.GetContext(r.Context(), actor, "", c.ID)
 	hist, _ := h.svc.GetCaseHistory(r.Context(), actor, c.ID)
 	revs, _ := h.svc.ListCaseRevisions(r.Context(), actor, c.ID)
@@ -700,6 +724,8 @@ func (h *appHandler) renderRecordDetail(
 			AttachMode:                 attachMode,
 			Notice:                     notice,
 			Error:                      errMsg,
+			SplitNotice:                fb.splitNotice,
+			SplitError:                 fb.splitError,
 			ConflictNotice:             conflictNotice,
 			SuggestedScopeLabel:        sugLabel,
 			SuggestedScopeKind:         sugKind,
@@ -1188,16 +1214,19 @@ func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Reques
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	if err := parseFormAny(r); err != nil {
+		setWebErrorCategory(w, "bad_request")
 		http.Error(w, "invalid form submission", http.StatusBadRequest)
 		return
 	}
 	if !constantTimeEqual(sess.CSRFToken, r.FormValue("csrf_token")) {
+		setWebErrorCategory(w, "csrf_invalid")
 		http.Error(w, "invalid or missing CSRF token", http.StatusForbidden)
 		return
 	}
 	rid := r.PathValue("id")
 	c, err := h.svc.GetCase(r.Context(), actor, rid)
 	if err != nil {
+		setWebErrorCategory(w, classifyWebErrorCategory(httpStatusForError(err), err))
 		h.renderError(w, r, actor, sess, httpStatusForError(err), "Record unavailable", err.Error())
 		return
 	}
@@ -1208,6 +1237,7 @@ func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Reques
 
 	facts, err := parseFactsFromForm(r, c.Facts)
 	if err != nil {
+		setWebErrorCategory(w, "validation_error")
 		h.renderRecordDetail(w, r, actor, sess, c, c.Facts, 0, false, "", err.Error(), "", http.StatusBadRequest)
 		return
 	}
@@ -1291,22 +1321,35 @@ func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Reques
 		return
 	case action == "enable_split":
 		seedPayersIfEnabling()
-		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		h.renderRecordDetailWithFeedback(w, r, actor, sess, c, facts, 0, false, recordDetailFeedback{
+			splitNotice: "Expense splitting enabled. Add participants or adjust shares below.",
+		}, http.StatusOK)
 		return
 	case action == "add_split_parties":
 		selected := r.Form["add_split_parties"]
 		if len(selected) == 0 {
-			h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "Select at least one person or contact to add.", "", http.StatusBadRequest)
+			setWebErrorCategory(w, "validation_error")
+			h.renderRecordDetailWithFeedback(w, r, actor, sess, c, facts, 0, false, recordDetailFeedback{
+				splitError: "Select at least one person or contact to add.",
+			}, http.StatusBadRequest)
 			return
 		}
 		seedPayersIfEnabling()
+		before := len(facts.Allocations)
 		for _, raw := range selected {
 			ref := parsePartyKey(raw)
 			if ref.Kind != "" && ref.ID != "" {
 				appendUniqueParticipant(&facts, ref)
 			}
 		}
-		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		added := len(facts.Allocations) - before
+		msg := "Selected participant(s) are already in the split."
+		if added > 0 {
+			msg = fmt.Sprintf("Added %d participant(s) to the split.", added)
+		}
+		h.renderRecordDetailWithFeedback(w, r, actor, sess, c, facts, 0, false, recordDetailFeedback{
+			splitNotice: msg,
+		}, http.StatusOK)
 		return
 	case action == "apply_matrix":
 		facts.SplitEnabled = true
@@ -1423,7 +1466,22 @@ func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Reques
 			facts.Allocations[i].Method = "shares"
 			facts.Allocations[i].Value = "1"
 		}
-		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		msg := "Equal shares applied."
+		if len(facts.Allocations) == 0 {
+			msg = "Add participants before applying equal shares."
+		} else {
+			preview := records.CalculateAllocationPreview(records.AllocationPreviewInput{Facts: facts, Scope: c.Scope})
+			cur := strings.ToUpper(strings.TrimSpace(facts.Currency))
+			if cur == "" {
+				cur = "AUD"
+			}
+			if facts.TotalMinor != nil && preview.AllocatedMinor > 0 {
+				msg = fmt.Sprintf("Equal shares applied across %d participant(s) (%s %s total).", len(facts.Allocations), cur, money.FormatMinor(preview.AllocatedMinor, cur))
+			}
+		}
+		h.renderRecordDetailWithFeedback(w, r, actor, sess, c, facts, 0, false, recordDetailFeedback{
+			splitNotice: msg,
+		}, http.StatusOK)
 		return
 	case action == "clear_split":
 		facts.SplitEnabled = false
@@ -1432,12 +1490,15 @@ func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Reques
 		for i := range facts.Lines {
 			facts.Lines[i].Allocations = nil
 		}
-		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		h.renderRecordDetailWithFeedback(w, r, actor, sess, c, facts, 0, false, recordDetailFeedback{
+			splitNotice: "Split removed.",
+		}, http.StatusOK)
 		return
 	}
 
 	// Persistence actions.
 	handleErr := func(opErr error) {
+		setWebErrorCategory(w, classifyWebErrorCategory(httpStatusForError(opErr), opErr))
 		if errors.Is(opErr, domain.ErrConflict) {
 			h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "Revision conflict: this record was modified elsewhere. Reload latest before saving.", http.StatusConflict)
 			return

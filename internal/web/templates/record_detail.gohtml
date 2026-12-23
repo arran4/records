@@ -112,7 +112,7 @@
     </div>
     <div class="preview">
       <div class="viewer-stage" data-viewer-stage data-viewer-key="{{$d.ID}}:{{$d.ActiveAttachment.ID}}">
-        <img id="evidence-img" src="{{$d.ActiveAttachment.ContentURL}}" alt="{{$d.ActiveAttachment.Name}}">
+        <img id="evidence-img" src="{{$d.ActiveAttachment.ContentURL}}" alt="{{$d.ActiveAttachment.Name}}" draggable="false">
       </div>
     </div>
     {{else if $d.ActiveAttachment.IsPDF}}
@@ -443,6 +443,8 @@
           </div>
         </div>
         <div class="pad stack">
+          {{if $d.SplitNotice}}<div class="callout" role="status">{{$d.SplitNotice}}</div>{{end}}
+          {{if $d.SplitError}}<div class="callout danger" role="alert">{{$d.SplitError}}</div>{{end}}
           {{if $d.UnresolvedProposedContacts}}
           <div class="callout warn"><b>Proposed new contact(s):</b> {{range $i, $name := $d.UnresolvedProposedContacts}}{{if $i}}, {{end}}{{$name}}{{end}} — created (or matched without mutating existing contacts) only on human approval.</div>
           {{end}}
