@@ -894,4 +894,60 @@ func TestUnifiedParticipantPickerAndReversibleSplitModes(t *testing.T) {
 	if backRec.Code != http.StatusOK || !strings.Contains(backRec.Body.String(), `value="1000"`) || !strings.Contains(backRec.Body.String(), `value="2000"`) {
 		t.Fatalf("switching back to overall failed to restore fixed amounts: code=%d", backRec.Code)
 	}
+
+	// 6. Unsaved weighted Overall allocations survive switching to Per item and back via hidden inputs.
+	piRec := postDraft(url.Values{
+		"csrf_token":       {csrf},
+		"base_revision_id": {rev},
+		"prev_split_mode":  {"overall"},
+		"split_mode":       {"per_item"},
+		"submit_action":    {"switch_split_mode"},
+		"alloc_party":      {"member:" + acc.ID, "contact:" + alex.ID},
+		"alloc_method":     {"shares", "shares"},
+		"alloc_value":      {"1", "2"},
+		"payer_party":      {"member:" + acc.ID},
+		"payer_amount":     {"30.00"},
+		"payer_prov":       {"explicit"},
+		"currency":         {"AUD"},
+		"total":            {"30.00"},
+		"payment_status":   {"paid"},
+	})
+	if piRec.Code != http.StatusOK || !strings.Contains(piRec.Body.String(), `type="hidden" name="alloc_party"`) {
+		t.Fatalf("expected hidden dormant alloc_party inputs in per_item mode: code=%d", piRec.Code)
+	}
+	if !strings.Contains(piRec.Body.String(), `type="hidden" name="alloc_value" value="2"`) {
+		t.Fatalf("expected unsaved share weight 2 preserved in hidden input")
+	}
+	// Switching to per_item and back using hidden inputs preserves unsaved WholeAllocations & line overrides.
+	rtRec := postDraft(url.Values{
+		"csrf_token":                 {csrf},
+		"base_revision_id":           {rev},
+		"prev_split_mode":            {"per_item"},
+		"split_mode":                 {"overall"},
+		"submit_action":              {"switch_split_mode"},
+		"line_id":                    {"l_burger", "l_pizza", "l_delivery"},
+		"line_desc":                  {"Burger", "Pizza", "Delivery"},
+		"line_qty":                   {"1", "1", "1"},
+		"line_total":                 {"12.00", "14.00", "4.00"},
+		"line_fee_policy_l_delivery": {"equal"},
+		"line_alloc_party_l_burger":  {"member:" + acc.ID},
+		"line_alloc_method_l_burger": {"shares"},
+		"line_alloc_value_l_burger":  {"1"},
+		"alloc_party":                {"member:" + acc.ID, "contact:" + alex.ID},
+		"alloc_method":               {"shares", "shares"},
+		"alloc_value":                {"1", "2"},
+		"payer_party":                {"member:" + acc.ID},
+		"payer_amount":               {"30.00"},
+		"payer_prov":                 {"explicit"},
+		"currency":                   {"AUD"},
+		"total":                      {"30.00"},
+		"payment_status":             {"paid"},
+	})
+	rtBody := rtRec.Body.String()
+	if rtRec.Code != http.StatusOK || !strings.Contains(rtBody, "Whole-expense allocation") {
+		t.Fatalf("expected Overall editor restored with Whole-expense allocation: code=%d", rtRec.Code)
+	}
+	if !strings.Contains(rtBody, `name="line_fee_policy_l_delivery" value="equal"`) || !strings.Contains(rtBody, `name="line_alloc_party_l_burger"`) {
+		t.Fatalf("expected dormant line fee policy & allocations preserved in hidden inputs in overall mode")
+	}
 }

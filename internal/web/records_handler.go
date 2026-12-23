@@ -1176,43 +1176,41 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 			facts.SplitMode = "none"
 		}
 	}
-	if splitMode == "per_item" {
-		for i := range facts.Lines {
-			ln := &facts.Lines[i]
-			if fpVals, ok := r.Form["line_fee_policy_"+ln.ID]; ok && len(fpVals) > 0 {
-				ln.FeePolicy = strings.TrimSpace(fpVals[0])
-			}
-			pKey := "line_alloc_party_" + ln.ID
-			mKey := "line_alloc_method_" + ln.ID
-			vKey := "line_alloc_value_" + ln.ID
-			lp := r.Form[pKey]
-			if len(lp) == 0 {
+	for i := range facts.Lines {
+		ln := &facts.Lines[i]
+		if fpVals, ok := r.Form["line_fee_policy_"+ln.ID]; ok && len(fpVals) > 0 {
+			ln.FeePolicy = strings.TrimSpace(fpVals[0])
+		}
+		pKey := "line_alloc_party_" + ln.ID
+		mKey := "line_alloc_method_" + ln.ID
+		vKey := "line_alloc_value_" + ln.ID
+		lp := r.Form[pKey]
+		if len(lp) == 0 {
+			continue
+		}
+		lm := r.Form[mKey]
+		lv := r.Form[vKey]
+		var lallocs []domain.Allocation
+		for j := range lp {
+			pk := strings.TrimSpace(lp[j])
+			if pk == "" {
 				continue
 			}
-			lm := r.Form[mKey]
-			lv := r.Form[vKey]
-			var lallocs []domain.Allocation
-			for j := range lp {
-				pk := strings.TrimSpace(lp[j])
-				if pk == "" {
-					continue
-				}
-				a := domain.Allocation{
-					LineID:      ln.ID,
-					Participant: parsePartyKey(pk),
-					Method:      "shares",
-					Value:       "1",
-				}
-				if j < len(lm) && strings.TrimSpace(lm[j]) != "" {
-					a.Method = strings.TrimSpace(lm[j])
-				}
-				if j < len(lv) && strings.TrimSpace(lv[j]) != "" {
-					a.Value = strings.TrimSpace(lv[j])
-				}
-				lallocs = append(lallocs, a)
+			a := domain.Allocation{
+				LineID:      ln.ID,
+				Participant: parsePartyKey(pk),
+				Method:      "shares",
+				Value:       "1",
 			}
-			ln.Allocations = lallocs
+			if j < len(lm) && strings.TrimSpace(lm[j]) != "" {
+				a.Method = strings.TrimSpace(lm[j])
+			}
+			if j < len(lv) && strings.TrimSpace(lv[j]) != "" {
+				a.Value = strings.TrimSpace(lv[j])
+			}
+			lallocs = append(lallocs, a)
 		}
+		ln.Allocations = lallocs
 	}
 	aParties := r.Form["alloc_party"]
 	aMethods := r.Form["alloc_method"]

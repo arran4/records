@@ -635,7 +635,7 @@
             </details>
             {{end}}
           </div>
-          {{else if $d.WholeAllocations}}
+          {{else if and (eq $d.SplitMode "overall") $d.WholeAllocations}}
           <div class="row wrap">
             <span class="muted">Whole-expense allocation</span>
             <button type="submit" name="submit_action" value="equal_shares">Equal shares</button>
@@ -663,7 +663,25 @@
             </table>
           </div>
           {{else}}
-          <p class="muted">Not split. Splitting is independent of filing scope — add people or expand a group shorthand above.</p>
+          <p class="muted">{{if eq $d.SplitMode "overall"}}No split participants yet. Use <strong>+ Add participants…</strong> above.{{else}}Not split. Splitting is independent of filing scope — add people or expand a group shorthand above.{{end}}</p>
+          {{end}}
+          {{if ne $d.SplitMode "overall"}}
+          {{range $d.WholeAllocations}}
+          <input type="hidden" name="alloc_party" value="{{.PartyKey}}">
+          <input type="hidden" name="alloc_method" value="{{.Method}}">
+          <input type="hidden" name="alloc_value" value="{{.Value}}">
+          {{end}}
+          {{end}}
+          {{if ne $d.SplitMode "per_item"}}
+          {{range $d.Lines}}
+          {{$ln := .}}
+          {{if .FeePolicy}}<input type="hidden" name="line_fee_policy_{{.ID}}" value="{{.FeePolicy}}">{{end}}
+          {{range .LineAllocations}}
+          <input type="hidden" name="line_alloc_party_{{$ln.ID}}" value="{{.PartyKey}}">
+          <input type="hidden" name="line_alloc_method_{{$ln.ID}}" value="{{.Method}}">
+          <input type="hidden" name="line_alloc_value_{{$ln.ID}}" value="{{.Value}}">
+          {{end}}
+          {{end}}
           {{end}}
         </div>
       </div>
