@@ -629,6 +629,22 @@ func (h *appHandler) renderRecordDetail(
 			})
 		}
 	}
+	var attrViews []AttributeRowView
+	if len(facts.Attributes) > 0 {
+		keys := make([]string, 0, len(facts.Attributes))
+		for k := range facts.Attributes {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			av := facts.Attributes[k]
+			attrViews = append(attrViews, AttributeRowView{
+				Key:        k,
+				Value:      fmt.Sprint(av.Value),
+				Provenance: av.Provenance,
+			})
+		}
+	}
 	actions := deriveReviewActionsView(c, len(valReport.Discrepancies) > 0)
 	data := PageData{
 		Title:     title,
@@ -693,6 +709,7 @@ func (h *appHandler) renderRecordDetail(
 			PaymentMethod:              facts.PaymentMethod,
 			LabelsInput:                strings.Join(facts.Labels, ", "),
 			Itemisation:                facts.Itemisation,
+			Attributes:                 attrViews,
 			SplitEnabled:               facts.SplitEnabled,
 			SplitMode:                  splitMode,
 			FeePolicy:                  facts.FeePolicy,
@@ -812,6 +829,33 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 		facts.PaymentStatus = domain.PaymentStatus(ps)
 	}
 	facts.PaymentMethod = strings.TrimSpace(r.FormValue("payment_method"))
+
+	// Extensible record metadata attributes (#106).
+	if attrKeys, hasAttrs := r.Form["attr_key"]; hasAttrs {
+		attrVals := r.Form["attr_value"]
+		attrProvs := r.Form["attr_prov"]
+		attrs := map[string]domain.AttributeValue{}
+		for i, rawK := range attrKeys {
+			k := strings.TrimSpace(rawK)
+			if k == "" {
+				continue
+			}
+			val := ""
+			if i < len(attrVals) {
+				val = strings.TrimSpace(attrVals[i])
+			}
+			prov := "explicit"
+			if i < len(attrProvs) && strings.TrimSpace(attrProvs[i]) != "" {
+				prov = strings.TrimSpace(attrProvs[i])
+			}
+			attrs[k] = domain.AttributeValue{Value: val, Provenance: prov}
+		}
+		if len(attrs) > 0 {
+			facts.Attributes = attrs
+		} else {
+			facts.Attributes = nil
+		}
+	}
 
 	rawLabels := strings.Split(r.FormValue("labels"), ",")
 	var labels []string
@@ -1075,6 +1119,29 @@ func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Reques
 
 	action := strings.TrimSpace(r.FormValue("submit_action"))
 	switch {
+	case action == "add_attr":
+		if facts.Attributes == nil {
+			facts.Attributes = map[string]domain.AttributeValue{}
+		}
+		newK := strings.TrimSpace(r.FormValue("new_attr_key"))
+		newV := strings.TrimSpace(r.FormValue("new_attr_value"))
+		if newK == "" {
+			h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "Metadata key is required.", "", http.StatusBadRequest)
+			return
+		}
+		facts.Attributes[newK] = domain.AttributeValue{Value: newV, Provenance: "explicit"}
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		return
+	case strings.HasPrefix(action, "remove_attr:"):
+		rk := strings.TrimPrefix(action, "remove_attr:")
+		if facts.Attributes != nil {
+			delete(facts.Attributes, rk)
+			if len(facts.Attributes) == 0 {
+				facts.Attributes = nil
+			}
+		}
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		return
 	case action == "add_line":
 		facts.Lines = append(facts.Lines, domain.LineItem{ID: id.New(), Quantity: "1"})
 		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)

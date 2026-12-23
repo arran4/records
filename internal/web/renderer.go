@@ -189,6 +189,13 @@ type SplitGroupOption struct {
 }
 
 // LineItemView represents one editable line item in record review.
+// AttributeRowView renders an extensible record metadata key/value pair (#106).
+type AttributeRowView struct {
+	Key        string
+	Value      string
+	Provenance string
+}
+
 type LineItemView struct {
 	Index               int
 	ID                  string
@@ -349,6 +356,7 @@ type RecordDetailView struct {
 	PaymentMethod              string
 	LabelsInput                string
 	Itemisation                string
+	Attributes                 []AttributeRowView
 	SplitEnabled               bool
 	SplitMode                  string // none | overall | per_item
 	FeePolicy                  string

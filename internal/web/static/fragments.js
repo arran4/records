@@ -1,6 +1,7 @@
 // Progressive HTML fragment enhancement for server-rendered Records pages.
 // All links and forms work natively without JavaScript; this module intercepts
 // same-origin [data-fragment] navigations and submissions to swap #app-main.
+import { initEvidenceViewer } from './viewer.js';
 
 export function shouldInterceptLink(href, origin, opts = {}) {
   if (!href) return false;
@@ -148,6 +149,7 @@ function initFragmentEnhancement() {
       if (push) {
         window.history.pushState({ recordsFragment: true }, '', finalURL);
       }
+      initEvidenceViewer();
       target.focus({ preventScroll: false });
     } catch (err) {
       if (err && err.name === 'AbortError') return;
@@ -250,7 +252,6 @@ function initFragmentEnhancement() {
       });
     } catch { /* ignore */ }
   }
-
   // Non-intrusive authenticated SSE invalidation hints (never auto-reloads or overwrites forms).
   const liveBanner = document.getElementById('live-update-banner');
   const liveRefreshBtn = document.getElementById('live-update-refresh');
@@ -273,6 +274,7 @@ function initFragmentEnhancement() {
       });
     } catch { /* ignore unsupported SSE */ }
   }
+  initEvidenceViewer();
 }
 
 initFragmentEnhancement();
