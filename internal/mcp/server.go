@@ -675,7 +675,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_search_records",
-		Description: "Search accessible records by view, group, queue, state, exact labels (any/all), structured filter expression (e.g. #groceries AND amount_min(20) NOT(has(split))), date sort (record_date/created_at/approved_at), or query.",
+		Description: "Search accessible records by view, group, queue, state, exact labels (any/all), structured filter expression (e.g. #groceries AND amount_min(20), meta(utility.nmi=NMI123), attr(service.address), has(evidence|warranty|split|questions)), date sort (record_date/created_at/approved_at), or query.",
 	}, searchHandler)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "records_search_cases",

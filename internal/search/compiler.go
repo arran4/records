@@ -201,11 +201,37 @@ func (c *compiler) compilePredicate(field, rawValue string) (string, error) {
 		default:
 			return "", &ParseError{Message: fmt.Sprintf("invalid has(%s) value (use evidence, warranty, split, or questions)", val), Pos: -1}
 		}
+	case "attr", "meta":
+		k, v, hasEq := strings.Cut(val, "=")
+		k = strings.TrimSpace(k)
+		if !isSafeAttrKey(k) {
+			return "", &ParseError{Message: fmt.Sprintf("invalid metadata attribute key %q (use letters, digits, _, ., -)", k), Pos: -1}
+		}
+		jsonPath := `$."attributes"."` + k + `"."value"`
+		if hasEq {
+			c.args = append(c.args, jsonPath, strings.ToLower(strings.TrimSpace(v)))
+			return `EXISTS (SELECT 1 FROM case_revisions cr WHERE cr.id = c.current_revision_id AND LOWER(CAST(json_extract(cr.facts_json, ?) AS TEXT)) = ?)`, nil
+		}
+		c.args = append(c.args, jsonPath)
+		return `EXISTS (SELECT 1 FROM case_revisions cr WHERE cr.id = c.current_revision_id AND json_extract(cr.facts_json, ?) IS NOT NULL)`, nil
 	case "text":
 		return c.compileText(val), nil
 	default:
 		return "", &ParseError{Message: fmt.Sprintf("unknown search predicate %q", field), Pos: -1}
 	}
+}
+
+func isSafeAttrKey(k string) bool {
+	if k == "" || len(k) > 128 {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func parseAmountMinor(raw string) (int64, error) {

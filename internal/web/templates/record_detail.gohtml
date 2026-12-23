@@ -52,30 +52,85 @@
 </div>
 {{end}}
 
-<div class="review-grid">
-  <div class="card">
-    <div class="section row"><h2>Evidence ({{len $d.Attachments}})</h2></div>
+<div class="mobile-pane-tabs" role="tablist" aria-label="Verification view">
+  <button type="button" class="btn" role="tab" data-pane-tab="evidence" aria-selected="false">Attachments ({{len $d.Attachments}})</button>
+  <button type="button" class="btn active" role="tab" data-pane-tab="details" aria-selected="true">Details</button>
+</div>
+<div class="review-grid" data-review-grid data-record-id="{{$d.ID}}" data-active-pane="details">
+  <div class="card review-pane review-evidence-pane">
+    <div class="section row"><h2>Attachments ({{len $d.Attachments}})</h2></div>
     {{if $d.Attachments}}
-    <div class="filelist">
-      {{range $d.Attachments}}
-      <a href="{{.PreviewURL}}" data-fragment class="file{{if .Active}} active{{end}}" style="text-decoration:none;color:inherit">
-        <span class="ext">{{.Role}}{{if and .IsOriginal .IsPreferred}} ★{{end}}</span>
-        <span><b>{{.Name}}</b><small>{{.MimeType}} · {{.SizeBytes}} B{{if and .IsOriginal (not .IsPreferred)}} · Older version{{end}}{{if .HasTransform}} · Derived transform{{end}}</small></span>
-      </a>
-      {{end}}
+    <div class="table" style="border-bottom:1px solid var(--line)">
+      <table>
+        <thead><tr><th>File</th><th>Role</th><th class="num">Size</th><th>Actions</th></tr></thead>
+        <tbody>
+          {{range $d.Attachments}}
+          <tr{{if .Active}} style="background:var(--tint)"{{end}}>
+            <td>
+              <strong>{{.Name}}</strong>
+              <small style="display:block">{{.MimeType}}{{if and .IsOriginal (not .IsPreferred)}} · Older version{{end}}{{if .HasTransform}} · Derived{{end}}</small>
+            </td>
+            <td><span class="tag">{{.Role}}{{if and .IsOriginal .IsPreferred}} ★{{end}}</span></td>
+            <td class="num">{{.SizeBytes}} B</td>
+            <td>
+              <div class="row wrap" style="gap:6px;align-items:center">
+                <a href="{{.PreviewURL}}" data-fragment class="btn">Preview</a>
+                <a href="{{.ContentURL}}" target="_blank" rel="noopener">Open</a>
+                <a href="{{.ContentURL}}?download=1">Download</a>
+                {{if .IsOriginal}}
+                <details style="display:inline-block">
+                  <summary class="btn" style="cursor:pointer">Replace</summary>
+                  <form method="post" action="/records/{{$d.ID}}/attachments" enctype="multipart/form-data" class="stack" style="margin-top:6px;min-width:200px">
+                    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                    <input type="hidden" name="base_revision_id" value="{{$d.RevisionID}}">
+                    <input type="hidden" name="supersedes_attachment_id" value="{{.ID}}">
+                    <label class="field">Retake / Add improved photo (keeps older original intact)
+                      <input type="file" name="file" accept="image/*,.pdf" required>
+                    </label>
+                    <button type="submit">Upload replacement</button>
+                  </form>
+                </details>
+                {{end}}
+              </div>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
     </div>
     {{if $d.ActiveAttachment}}
-    <div class="preview">
-      {{if $d.ActiveAttachment.IsImage}}
-        <img src="{{$d.ActiveAttachment.ContentURL}}" alt="{{$d.ActiveAttachment.Name}}">
-      {{else if $d.ActiveAttachment.IsPDF}}
-        <iframe src="{{$d.ActiveAttachment.ContentURL}}" title="{{$d.ActiveAttachment.Name}}"></iframe>
-      {{else if $d.ActiveAttachment.IsText}}
-        <pre>{{$d.TextPreview}}</pre>
-      {{else}}
-        <div class="card pad"><strong>No inline preview for {{$d.ActiveAttachment.MimeType}}</strong><p class="muted" style="margin-top:6px">Open or download original safely below.</p></div>
-      {{end}}
+    {{if $d.ActiveAttachment.IsImage}}
+    <div class="viewer-toolbar" role="toolbar" aria-label="Attachment viewer controls">
+      <button type="button" class="btn" data-viewer-action="zoom-in" aria-label="Zoom in">+</button>
+      <button type="button" class="btn" data-viewer-action="zoom-out" aria-label="Zoom out">−</button>
+      <span id="viewer-zoom-label" class="muted" style="min-width:42px;text-align:center">100%</span>
+      <button type="button" class="btn" data-viewer-action="fit-width">Fit width</button>
+      <button type="button" class="btn" data-viewer-action="fit-page">Fit page</button>
+      <button type="button" class="btn" data-viewer-action="actual">100%</button>
+      <button type="button" class="btn" data-viewer-action="rotate" title="Temporary view-only rotation">Rotate view</button>
+      <button type="button" class="btn" data-viewer-action="reset">Reset</button>
     </div>
+    <div class="preview">
+      <div class="viewer-stage" data-viewer-stage data-viewer-key="{{$d.ID}}:{{$d.ActiveAttachment.ID}}">
+        <img id="evidence-img" src="{{$d.ActiveAttachment.ContentURL}}" alt="{{$d.ActiveAttachment.Name}}">
+      </div>
+    </div>
+    {{else if $d.ActiveAttachment.IsPDF}}
+    <div class="preview">
+      <div class="pdf-card">
+        <strong>PDF document: {{$d.ActiveAttachment.Name}}</strong>
+        <small class="muted">{{$d.ActiveAttachment.MimeType}} · {{$d.ActiveAttachment.SizeBytes}} B — not loaded automatically to avoid unsolicited browser downloads.</small>
+        <div class="row wrap" style="gap:8px;margin-top:4px">
+          <a href="{{$d.ActiveAttachment.ContentURL}}" target="_blank" rel="noopener" class="btn primary">Open PDF</a>
+          <a href="{{$d.ActiveAttachment.ContentURL}}?download=1" class="btn">Download original</a>
+        </div>
+      </div>
+    </div>
+    {{else if $d.ActiveAttachment.IsText}}
+    <div class="preview"><pre>{{$d.TextPreview}}</pre></div>
+    {{else}}
+    <div class="preview"><div class="card pad"><strong>No inline preview for {{$d.ActiveAttachment.MimeType}}</strong><p class="muted" style="margin-top:6px">Open or download original safely below.</p></div></div>
+    {{end}}
     <div class="pad row wrap" style="gap:8px;align-items:center">
       <a href="{{$d.ActiveAttachment.ContentURL}}" target="_blank" rel="noopener">Open in new tab</a>
       <a href="{{$d.ActiveAttachment.ContentURL}}?download=1">Download original</a>
@@ -93,17 +148,6 @@
       </form>
       {{end}}
     </div>
-    {{if $d.ActiveAttachment.IsOriginal}}
-    <form method="post" action="/records/{{$d.ID}}/attachments" enctype="multipart/form-data" class="pad stack" style="border-top:1px solid var(--line)">
-      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-      <input type="hidden" name="base_revision_id" value="{{$d.RevisionID}}">
-      <input type="hidden" name="supersedes_attachment_id" value="{{$d.ActiveAttachment.ID}}">
-      <label class="field">Retake / Add improved photo (keeps older original intact)
-        <input type="file" name="file" accept="image/*" capture="environment" required>
-      </label>
-      <div><button type="submit">Upload retake</button></div>
-    </form>
-    {{end}}
     {{end}}
     {{else}}
     <div class="preview"><div class="empty">No attachments on this record.</div></div>
@@ -111,14 +155,14 @@
     <form method="post" action="/records/{{$d.ID}}/attachments" enctype="multipart/form-data" class="pad stack" style="border-top:1px solid var(--line)">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
       <input type="hidden" name="base_revision_id" value="{{$d.RevisionID}}">
-      <label class="field">Attach additional page / file
+      <label class="field">Add attachment (Attach additional page / file)
         <input type="file" name="file" required>
       </label>
-      <div><button type="submit">+ Add evidence</button></div>
+      <div><button type="submit">+ Add attachment</button></div>
     </form>
   </div>
 
-  <div class="stack">
+  <div class="stack review-pane review-details-pane">
     <div class="card">
       <div class="section row wrap">
         <h2>Filing &amp; processing</h2>
@@ -259,6 +303,39 @@
           <label class="field">Labels (comma-separated)<input name="labels" value="{{$d.LabelsInput}}"></label>
         </div>
         <datalist id="vendorList">{{range $d.Vendors}}<option value="{{.}}">{{end}}</datalist>
+        <div class="pad" style="border-top:1px solid var(--line)">
+          <details{{if $d.Attributes}} open{{end}}>
+            <summary>Record metadata &amp; service identifiers ({{len $d.Attributes}})</summary>
+            <div class="stack" style="margin-top:8px">
+              <small class="muted">Keep customer supply/billing addresses and utility IDs here — never in the merchant branch field.</small>
+              {{range $d.Attributes}}
+              <div class="row wrap" style="gap:6px;align-items:center">
+                <input class="small-input" style="min-width:160px" name="attr_key" value="{{.Key}}" list="attrKeyList" aria-label="Metadata key">
+                <input class="small-input" style="flex:1;min-width:180px" name="attr_value" value="{{.Value}}" aria-label="Metadata value">
+                <input type="hidden" name="attr_orig_value" value="{{.OrigValue}}">
+                <input type="hidden" name="attr_is_typed" value="{{if .IsTyped}}true{{else}}false{{end}}">
+                <input type="hidden" name="attr_prov" value="{{.Provenance}}">
+                {{if .IsTyped}}<span class="tag" title="Typed JSON value preserved unless edited">typed</span>{{end}}
+                {{if .Confidence}}<small class="muted">{{.Confidence}}</small>{{end}}
+                <button type="submit" name="submit_action" value="remove_attr:{{.Key}}" title="Remove metadata">×</button>
+              </div>
+              {{end}}
+              <div class="row wrap" style="gap:6px">
+                <input class="small-input" style="min-width:160px" name="new_attr_key" list="attrKeyList" placeholder="e.g. utility.nmi">
+                <input class="small-input" style="flex:1;min-width:180px" name="new_attr_value" placeholder="Value (e.g. NMI or supply address)">
+                <button type="submit" name="submit_action" value="add_attr">+ Add metadata</button>
+              </div>
+              <datalist id="attrKeyList">
+                <option value="utility.nmi">
+                <option value="utility.account_reference">
+                <option value="service.address">
+                <option value="billing.address">
+                <option value="shipping.address">
+                <option value="customer.name">
+              </datalist>
+            </div>
+          </details>
+        </div>
       </div>
 
       <div class="card">
@@ -267,22 +344,44 @@
           {{if $d.Lines}}
           {{range $d.Lines}}
           <div class="line-card stack" style="gap:4px">
-            <div class="row wrap">
+            <div class="row wrap" style="align-items:center">
               <input type="hidden" name="line_id" value="{{.ID}}">
-              <select class="small-input" name="line_kind" aria-label="Line kind">
-                <option value=""{{if eq .Kind ""}} selected{{end}}>item</option>
-                <option value="fee"{{if eq .Kind "fee"}} selected{{end}}>fee</option>
-                <option value="delivery"{{if eq .Kind "delivery"}} selected{{end}}>delivery</option>
-                <option value="discount"{{if eq .Kind "discount"}} selected{{end}}>discount</option>
-                <option value="adjustment"{{if eq .Kind "adjustment"}} selected{{end}}>adjustment</option>
-              </select>
-              <input class="small-input" style="flex:2;min-width:140px" name="line_desc" value="{{.Desc}}" placeholder="Item description">
-              <input class="small-input" style="flex:1;min-width:120px" name="line_normalized" value="{{.NormalizedName}}" placeholder="Normalized name">
-              <input class="small-input" style="flex:1;min-width:120px" name="line_observed" value="{{.ObservedDescription}}" placeholder="Verbatim receipt text">
-              <input class="small-input" style="width:65px" name="line_qty" value="{{.Qty}}" placeholder="Qty">
-              <input class="small-input" style="width:100px" name="line_total" value="{{.TotalInput}}" placeholder="0.00">
+              <input type="hidden" name="line_primary_target" value="{{if .NormalizedName}}normalized{{else}}description{{end}}">
+              <input type="hidden" name="line_primary_orig" value="{{if .NormalizedName}}{{.NormalizedName}}{{else}}{{.Desc}}{{end}}">
+              <input class="small-input" style="flex:3;min-width:180px" name="line_primary" value="{{if .NormalizedName}}{{.NormalizedName}}{{else}}{{.Desc}}{{end}}" placeholder="Item name" aria-label="Item name">
+              <input class="small-input" style="width:65px" name="line_qty" value="{{.Qty}}" placeholder="Qty" aria-label="Quantity">
+              <input class="small-input" style="width:100px" name="line_total" value="{{.TotalInput}}" placeholder="0.00" aria-label="Line total">
               <button type="submit" name="submit_action" value="remove_line:{{.Index}}" title="Remove line">×</button>
             </div>
+            {{if and .NormalizedName .ObservedDescription (ne .NormalizedName .ObservedDescription)}}
+            <small class="muted">Receipt text: {{.ObservedDescription}}</small>
+            {{end}}
+            <details>
+              <summary class="muted" style="cursor:pointer;font-size:12px">Details{{if .Kind}} ({{.Kind}}){{end}}</summary>
+              <div class="row wrap" style="gap:6px;margin-top:6px">
+                <label class="field" style="min-width:110px">Kind
+                  <select class="small-input" name="line_kind" aria-label="Line kind">
+                    <option value=""{{if eq .Kind ""}} selected{{end}}>item</option>
+                    <option value="fee"{{if eq .Kind "fee"}} selected{{end}}>fee</option>
+                    <option value="delivery"{{if eq .Kind "delivery"}} selected{{end}}>delivery</option>
+                    <option value="discount"{{if eq .Kind "discount"}} selected{{end}}>discount</option>
+                    <option value="adjustment"{{if eq .Kind "adjustment"}} selected{{end}}>adjustment</option>
+                  </select>
+                </label>
+                <label class="field" style="flex:1;min-width:140px">Description
+                  <input type="hidden" name="line_desc_orig" value="{{.Desc}}">
+                  <input class="small-input" name="line_desc" value="{{.Desc}}" placeholder="Line description">
+                </label>
+                <label class="field" style="flex:1;min-width:140px">Normalized name
+                  <input type="hidden" name="line_normalized_orig" value="{{.NormalizedName}}">
+                  <input class="small-input" name="line_normalized" value="{{.NormalizedName}}" placeholder="Optional readable name">
+                </label>
+                <label class="field" style="flex:1;min-width:140px">Verbatim receipt text
+                  <input type="hidden" name="line_observed_orig" value="{{.ObservedDescription}}">
+                  <input class="small-input" name="line_observed" value="{{.ObservedDescription}}" placeholder="Exact printed wording">
+                </label>
+              </div>
+            </details>
             {{if or .AllocationSummary .MetaSummary}}
             <small class="muted">{{if .AllocationSummary}}<b>{{.AllocationSummary}}</b>{{end}}{{if and .AllocationSummary .MetaSummary}} · {{end}}{{.MetaSummary}}</small>
             {{end}}
