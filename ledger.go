@@ -97,37 +97,59 @@ func (s *Records) GetGroupLedger(ctx context.Context, actor *domain.Actor, group
 			}
 
 			var facts domain.RecordFacts
-			var val domain.ValidationReport
 			_ = json.Unmarshal([]byte(r.FactsJson), &facts)
-			_ = json.Unmarshal([]byte(r.ValidationJson), &val)
 			currency := r.Currency
 			if facts.Currency != "" {
 				currency = facts.Currency
 			}
 
+			refsByKey := map[string]domain.PartyRef{}
+			recordRef := func(ref domain.PartyRef) {
+				if ref.Kind == "" || ref.ID == "" {
+					return
+				}
+				pk := partyKey(ref)
+				if _, ok := refsByKey[pk]; !ok {
+					refsByKey[pk] = ref
+				}
+			}
 			for _, c := range facts.Funding {
+				recordRef(c.Payer)
 				if c.AmountMinor != nil {
 					b := getBucket(currency, c.Payer)
 					b.ContributedMinor += *c.AmountMinor
 				}
 			}
+			for _, a := range facts.Allocations {
+				recordRef(a.Participant)
+			}
+			for _, ln := range facts.Lines {
+				for _, a := range ln.Allocations {
+					recordRef(a.Participant)
+				}
+			}
 
-			if len(facts.Allocations) > 0 {
-				for _, a := range facts.Allocations {
-					if a.ResolvedMinor != nil {
-						b := getBucket(currency, a.Participant)
-						b.AllocatedMinor += *a.ResolvedMinor
+			// Recompute authoritative effective allocations via the same validation
+			// engine used on approval/preview so inherited lines, fee policies,
+			// explicit split modes, and legacy revisions match without trusting
+			// stale or dormant ResolvedMinor values (#116).
+			effVal := ValidateAndNormalizeFacts(&facts, domain.Scope{Kind: domain.ScopeGroup, GroupID: groupID})
+			pks := make([]string, 0, len(effVal.AllocationByParty))
+			for pk := range effVal.AllocationByParty {
+				pks = append(pks, pk)
+			}
+			sort.Strings(pks)
+			for _, pk := range pks {
+				ref, ok := refsByKey[pk]
+				if !ok {
+					if parts := strings.SplitN(pk, ":", 2); len(parts) == 2 {
+						ref = domain.PartyRef{Kind: domain.PartyKind(parts[0]), ID: parts[1]}
+					} else {
+						continue
 					}
 				}
-			} else {
-				for _, ln := range facts.Lines {
-					for _, a := range ln.Allocations {
-						if a.ResolvedMinor != nil {
-							b := getBucket(currency, a.Participant)
-							b.AllocatedMinor += *a.ResolvedMinor
-						}
-					}
-				}
+				b := getBucket(currency, ref)
+				b.AllocatedMinor += effVal.AllocationByParty[pk]
 			}
 		}
 

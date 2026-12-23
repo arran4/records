@@ -335,6 +335,7 @@ type RecordDetailView struct {
 	Notice                     string
 	Error                      string
 	SplitNotice                string
+	SplitWarning               string
 	SplitError                 string
 	ConflictNotice             string
 	SuggestedScopeLabel        string
@@ -366,7 +367,13 @@ type RecordDetailView struct {
 	SplitMode                  string // none | overall | per_item
 	FeePolicy                  string
 	HasPerItemAllocations      bool
+	DormantOverallAllocsJSON   string
 	ActiveSplitParticipants    []PartyOptionView
+	SplitPreviewHasSummary     bool
+	SplitPreviewRows           []AllocationRowView
+	SplitPreviewFunded         string
+	SplitPreviewAllocated      string
+	SplitPreviewDiff           string
 	Lines                      []LineItemView
 	Funding                    []FundingRowView
 	FundingTotalDisplay        string

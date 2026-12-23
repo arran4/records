@@ -79,6 +79,17 @@ export function shouldRenderErrorFragment(status, fragmentHeader) {
   return status >= 400 && status < 600 && fragmentHeader === 'main';
 }
 
+export function shouldSuppressEnterKey(target) {
+  if (!target || typeof target.hasAttribute !== 'function') return false;
+  return target.hasAttribute('data-picker-search');
+}
+
+export function matchPickerItem(label, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (q === '') return true;
+  return String(label || '').toLowerCase().includes(q);
+}
+
 function captureFocusKey() {
   const el = document.activeElement;
   if (!el || el === document.body || el === document.documentElement) return null;
@@ -205,6 +216,7 @@ function initFragmentEnhancement() {
         }
       }
       initEvidenceViewer();
+      initParticipantPickers();
       if (preserveViewport) {
         window.scrollTo(savedScrollX, savedScrollY);
         restoreFocusKey(target, savedFocus);
@@ -221,9 +233,83 @@ function initFragmentEnhancement() {
     }
   }
 
+  function initParticipantPickers() {
+    document.querySelectorAll('[data-participant-picker]').forEach((details) => {
+      details.classList.add('is-modal');
+      if (details.dataset.pickerBound === '1') return;
+      details.dataset.pickerBound = '1';
+      details.addEventListener('toggle', () => {
+        if (details.open) {
+          const search = details.querySelector('[data-picker-search]');
+          if (search && typeof search.focus === 'function') search.focus({ preventScroll: true });
+        }
+      });
+    });
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      document.querySelectorAll('[data-participant-picker][open]').forEach((d) => {
+        d.open = false;
+      });
+      return;
+    }
+    if (e.key !== 'Enter') return;
+    const target = e.target;
+    if (shouldSuppressEnterKey(target)) {
+      e.preventDefault();
+      return;
+    }
+    const nameAttr = target?.getAttribute?.('name') || '';
+    if (nameAttr.startsWith('inline_contact_')) {
+      e.preventDefault();
+      const picker = target.closest?.('[data-participant-picker]');
+      const form = target.form;
+      const nameInput = picker?.querySelector('[data-picker-contact-name]');
+      const createBtn = picker?.querySelector('button[value="create_inline_contact"]');
+      if (nameInput && nameInput.value.trim() && form && createBtn && typeof form.requestSubmit === 'function') {
+        form.requestSubmit(createBtn);
+      } else if (nameInput && typeof nameInput.focus === 'function') {
+        nameInput.focus();
+      }
+    }
+  });
+
+  document.addEventListener('change', (e) => {
+    const sel = e.target;
+    if (!sel || !sel.hasAttribute?.('data-auto-submit')) return;
+    const actionVal = sel.getAttribute('data-auto-submit');
+    const form = sel.form;
+    if (!form || !actionVal) return;
+    const btn = form.querySelector(`button[name="submit_action"][value="${actionVal}"]`);
+    if (btn && typeof form.requestSubmit === 'function') {
+      form.requestSubmit(btn);
+    }
+  });
+
   document.addEventListener('input', (e) => {
     const inp = e.target;
-    if (!inp || !inp.hasAttribute?.('data-filter-list')) return;
+    if (!inp) return;
+    if (inp.hasAttribute?.('data-picker-search')) {
+      const picker = inp.closest?.('[data-participant-picker]');
+      if (!picker) return;
+      const q = String(inp.value || '').trim();
+      let visible = 0;
+      picker.querySelectorAll('[data-picker-item]').forEach((el) => {
+        const match = matchPickerItem(el.getAttribute('data-picker-item'), q);
+        el.classList.toggle('hidden', !match);
+        if (match) visible++;
+      });
+      const empty = picker.querySelector('[data-picker-empty]');
+      if (empty) empty.classList.toggle('hidden', visible > 0);
+      const useBtn = picker.querySelector('[data-picker-use-query]');
+      if (useBtn) {
+        useBtn.classList.toggle('hidden', q === '');
+        useBtn.textContent = q ? `Use "${q}"` : 'Use search text';
+      }
+      return;
+    }
+    if (!inp.hasAttribute?.('data-filter-list')) return;
     const list = document.getElementById(inp.getAttribute('data-filter-list'));
     if (!list) return;
     const q = String(inp.value || '').trim().toLowerCase();
@@ -234,6 +320,23 @@ function initFragmentEnhancement() {
   });
 
   document.addEventListener('click', (e) => {
+    const closeBtn = e.target.closest?.('[data-picker-close]');
+    if (closeBtn) {
+      const picker = closeBtn.closest?.('[data-participant-picker]');
+      if (picker) picker.open = false;
+      return;
+    }
+    const useQueryBtn = e.target.closest?.('[data-picker-use-query]');
+    if (useQueryBtn) {
+      const picker = useQueryBtn.closest?.('[data-participant-picker]');
+      const search = picker?.querySelector('[data-picker-search]');
+      const nameInput = picker?.querySelector('[data-picker-contact-name]');
+      if (search && nameInput) {
+        nameInput.value = search.value.trim();
+        nameInput.focus();
+      }
+      return;
+    }
     const copyBtn = e.target.closest?.('button[data-copy-text]');
     if (copyBtn) {
       const text = getCopyButtonText(copyBtn);
@@ -336,6 +439,7 @@ function initFragmentEnhancement() {
     } catch { /* ignore unsupported SSE */ }
   }
   initEvidenceViewer();
+  initParticipantPickers();
 }
 
 initFragmentEnhancement();

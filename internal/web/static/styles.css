@@ -188,6 +188,15 @@ label.field input, label.field select, label.field textarea {
 .redirect-uri-row input { flex: 1; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); background: var(--pane); border-radius: 5px; color: var(--ink); }
 .modal-dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--pane); color: var(--ink); padding: 20px; width: min(94vw, 600px); max-height: 90vh; overflow: auto; box-shadow: 0 12px 36px #0004; }
 .modal-dialog::backdrop { background: #0006; }
+.participant-picker > summary { list-style: none; }
+.participant-picker > summary::-webkit-details-marker { display: none; }
+.participant-picker .picker-backdrop { display: none; }
+.participant-picker[open] .picker-panel { margin-top: 8px; min-width: min(92vw, 480px); }
+.participant-picker .picker-list { max-height: 240px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; padding: 6px; background: var(--bg); }
+.participant-picker .picker-item { padding: 6px 8px; border-radius: 5px; cursor: pointer; }
+.participant-picker .picker-item:hover { background: var(--pane); }
+.participant-picker.is-modal[open] .picker-backdrop { display: block; position: fixed; inset: 0; background: #0006; z-index: 60; }
+.participant-picker.is-modal[open] .picker-panel { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0; width: min(94vw, 540px); max-height: 88vh; overflow-y: auto; z-index: 61; box-shadow: 0 12px 36px #0004; }
 .secret-row { display: grid; gap: 4px; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
 .secret-row code { overflow-wrap: anywhere; user-select: all; }
 .mobile-nav { display: none; }

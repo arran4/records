@@ -8,6 +8,8 @@ import {
   shouldShowLiveBanner,
   isSameRecordPath,
   shouldRenderErrorFragment,
+  shouldSuppressEnterKey,
+  matchPickerItem,
 } from './fragments.js';
 
 test('shouldInterceptLink allows same-origin page links and rejects unsafe cases', () => {
@@ -65,4 +67,17 @@ test('shouldRenderErrorFragment renders 4xx/5xx HTML fragment bodies instead of 
   assert.equal(shouldRenderErrorFragment(409, 'main'), true);
   assert.equal(shouldRenderErrorFragment(400, ''), false);
   assert.equal(shouldRenderErrorFragment(200, 'main'), false);
+});
+
+test('shouldSuppressEnterKey prevents search input Enter from submitting unrelated form actions', () => {
+  assert.equal(shouldSuppressEnterKey({ hasAttribute: (a) => a === 'data-picker-search' }), true);
+  assert.equal(shouldSuppressEnterKey({ hasAttribute: () => false }), false);
+  assert.equal(shouldSuppressEnterKey(null), false);
+});
+
+test('matchPickerItem filters people, contacts, and groups case-insensitively', () => {
+  assert.equal(matchPickerItem('Lunch Crew group', 'lunch'), true);
+  assert.equal(matchPickerItem('Sam (Contact)', 'SAM'), true);
+  assert.equal(matchPickerItem('Alex (Contact)', 'sam'), false);
+  assert.equal(matchPickerItem('Alex (Contact)', ''), true);
 });
