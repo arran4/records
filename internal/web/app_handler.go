@@ -693,26 +693,47 @@ func (h *appHandler) handleInbox(w http.ResponseWriter, r *http.Request) {
 		queue = "all_active"
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	filterExpr := strings.TrimSpace(r.URL.Query().Get("filter"))
 	sortBy := strings.TrimSpace(r.URL.Query().Get("sort_by"))
 	sortDir := strings.TrimSpace(r.URL.Query().Get("sort_dir"))
 	cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
 
+	filterError := ""
 	res, err := h.svc.ListCases(r.Context(), actor, records.ListCasesFilter{
-		View:    "all",
-		Queue:   queue,
-		Query:   query,
-		SortBy:  sortBy,
-		SortDir: sortDir,
-		Cursor:  cursor,
-		Limit:   50,
+		View:       "all",
+		Queue:      queue,
+		Query:      query,
+		FilterExpr: filterExpr,
+		SortBy:     sortBy,
+		SortDir:    sortDir,
+		Cursor:     cursor,
+		Limit:      50,
 	})
 	if err != nil {
-		h.renderError(w, r, actor, sess, http.StatusInternalServerError, "Failed to load inbox", err.Error())
-		return
+		var apiErr *domain.APIError
+		if errors.As(err, &apiErr) && apiErr.Code == "invalid_search_expression" {
+			filterError = apiErr.Message
+			res, err = h.svc.ListCases(r.Context(), actor, records.ListCasesFilter{
+				View:  "all",
+				Queue: queue,
+				Limit: 1,
+			})
+			if err == nil {
+				res.Items = nil
+				res.NextCursor = nil
+			}
+		}
+		if err != nil {
+			h.renderError(w, r, actor, sess, http.StatusInternalServerError, "Failed to load inbox", err.Error())
+			return
+		}
 	}
 	extra := url.Values{}
 	if query != "" {
 		extra.Set("q", query)
+	}
+	if filterExpr != "" {
+		extra.Set("filter", filterExpr)
 	}
 	if sortBy != "" {
 		extra.Set("sort_by", sortBy)
@@ -734,6 +755,9 @@ func (h *appHandler) handleInbox(w http.ResponseWriter, r *http.Request) {
 		if query != "" {
 			nq.Set("q", query)
 		}
+		if filterExpr != "" {
+			nq.Set("filter", filterExpr)
+		}
 		if sortBy != "" {
 			nq.Set("sort_by", sortBy)
 		}
@@ -743,10 +767,16 @@ func (h *appHandler) handleInbox(w http.ResponseWriter, r *http.Request) {
 		nq.Set("cursor", *res.NextCursor)
 		nextURL = "/inbox?" + nq.Encode()
 	}
+	status := http.StatusOK
+	if filterError != "" {
+		status = http.StatusBadRequest
+	}
 	data := h.basePageData(r, actor, sess, "Inbox", "inbox", res.Counts.AllActive)
 	data.Inbox = &InboxView{
 		ActiveQueue: queue,
 		Query:       query,
+		Filter:      filterExpr,
+		FilterError: filterError,
 		SortBy:      sortBy,
 		SortDir:     sortDir,
 		SearchURL:   "/inbox",
@@ -756,7 +786,7 @@ func (h *appHandler) handleInbox(w http.ResponseWriter, r *http.Request) {
 		NextURL:     nextURL,
 		AllActive:   res.Counts.AllActive,
 	}
-	h.render(w, r, http.StatusOK, "inbox", data)
+	h.render(w, r, status, "inbox", data)
 }
 
 func (h *appHandler) handleRecords(w http.ResponseWriter, r *http.Request) {
@@ -766,6 +796,7 @@ func (h *appHandler) handleRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	qv := r.URL.Query()
 	query := strings.TrimSpace(qv.Get("q"))
+	filterExpr := strings.TrimSpace(qv.Get("filter"))
 	docKind := strings.TrimSpace(qv.Get("document_kind"))
 	splitStr := strings.TrimSpace(qv.Get("split"))
 	labelsRaw := strings.TrimSpace(qv.Get("labels"))
@@ -788,6 +819,7 @@ func (h *appHandler) handleRecords(w http.ResponseWriter, r *http.Request) {
 		labelList = []string{labelsRaw}
 	}
 
+	filterError := ""
 	res, err := h.svc.ListCases(r.Context(), actor, records.ListCasesFilter{
 		View:          "all",
 		ApprovalState: "filed",
@@ -799,16 +831,35 @@ func (h *appHandler) handleRecords(w http.ResponseWriter, r *http.Request) {
 		SortBy:        sortBy,
 		SortDir:       sortDir,
 		Query:         query,
+		FilterExpr:    filterExpr,
 		Cursor:        cursor,
 		Limit:         50,
 	})
 	if err != nil {
-		h.renderError(w, r, actor, sess, http.StatusInternalServerError, "Failed to load records", err.Error())
-		return
+		var apiErr *domain.APIError
+		if errors.As(err, &apiErr) && apiErr.Code == "invalid_search_expression" {
+			filterError = apiErr.Message
+			res, err = h.svc.ListCases(r.Context(), actor, records.ListCasesFilter{
+				View:          "all",
+				ApprovalState: "filed",
+				Limit:         1,
+			})
+			if err == nil {
+				res.Items = nil
+				res.NextCursor = nil
+			}
+		}
+		if err != nil {
+			h.renderError(w, r, actor, sess, http.StatusInternalServerError, "Failed to load records", err.Error())
+			return
+		}
 	}
 	baseQ := url.Values{}
 	if query != "" {
 		baseQ.Set("q", query)
+	}
+	if filterExpr != "" {
+		baseQ.Set("filter", filterExpr)
 	}
 	if docKind != "" {
 		baseQ.Set("document_kind", docKind)
@@ -846,9 +897,15 @@ func (h *appHandler) handleRecords(w http.ResponseWriter, r *http.Request) {
 		nq.Set("cursor", *res.NextCursor)
 		nextURL = "/records?" + nq.Encode()
 	}
+	status := http.StatusOK
+	if filterError != "" {
+		status = http.StatusBadRequest
+	}
 	data := h.basePageData(r, actor, sess, "All Records", "records", res.Counts.AllActive)
 	data.Records = &RecordsView{
 		Query:        query,
+		Filter:       filterExpr,
+		FilterError:  filterError,
 		DocumentKind: docKind,
 		Split:        splitStr,
 		Labels:       labelsRaw,
@@ -862,7 +919,7 @@ func (h *appHandler) handleRecords(w http.ResponseWriter, r *http.Request) {
 		Rows:         toRecordRows(res.Items),
 		NextURL:      nextURL,
 	}
-	h.render(w, r, http.StatusOK, "records", data)
+	h.render(w, r, status, "records", data)
 }
 
 func (h *appHandler) handleUncategorized(w http.ResponseWriter, r *http.Request) {

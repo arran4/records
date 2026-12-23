@@ -19,6 +19,7 @@
 <form method="get" action="{{.Inbox.SearchURL}}" data-fragment class="filters">
   {{if .Inbox.ActiveQueue}}<input type="hidden" name="queue" value="{{.Inbox.ActiveQueue}}">{{end}}
   <input type="search" name="q" value="{{.Inbox.Query}}" placeholder="Search merchant, branch, reference, labels, note..." aria-label="Search inbox records">
+  <input type="text" name="filter" value="{{.Inbox.Filter}}" placeholder="Filter expression, e.g. #groceries AND has(questions)" aria-label="Structured filter expression">
   <select name="sort_by" aria-label="Sort inbox by">
     <option value=""{{if eq .Inbox.SortBy ""}} selected{{end}}>Sort: Updated</option>
     <option value="record_date"{{if eq .Inbox.SortBy "record_date"}} selected{{end}}>Sort: Receipt date</option>
@@ -30,8 +31,12 @@
     <option value="asc"{{if eq .Inbox.SortDir "asc"}} selected{{end}}>Oldest first</option>
   </select>
   <button type="submit">Apply</button>
-  {{if .Inbox.Query}}<a href="/inbox?queue={{.Inbox.ActiveQueue}}" data-fragment class="btn">Clear</a>{{end}}
+  {{if or .Inbox.Query .Inbox.Filter}}<a href="/inbox?queue={{.Inbox.ActiveQueue}}" data-fragment class="btn">Clear</a>{{end}}
 </form>
+
+{{if .Inbox.FilterError}}
+<div class="card alert warn" role="alert"><strong>Invalid filter expression:</strong> {{.Inbox.FilterError}}</div>
+{{end}}
 
 <div class="card">
   {{if .Inbox.Rows}}

@@ -504,6 +504,7 @@ func (s *Server) handleListCases(w http.ResponseWriter, r *http.Request, actor *
 		DateFrom:         q.Get("date_from"),
 		DateTo:           q.Get("date_to"),
 		Query:            q.Get("q"),
+		FilterExpr:       q.Get("filter"),
 		SortBy:           q.Get("sort_by"),
 		SortDir:          q.Get("sort_dir"),
 		Cursor:           q.Get("cursor"),
