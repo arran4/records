@@ -447,3 +447,219 @@ func TestExplicitSplitModeExcludesDormantAllocationsAndSupportsInheritedPerItem(
 		t.Fatalf("none mode must not calculate dormant allocations: %+v", resNone)
 	}
 }
+
+func TestApprovedLedgerUsesAuthoritativeEffectiveAllocations(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	arranAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		Email:       "arran-ledger@example.test",
+		DisplayName: "Arran",
+		Password:    "StrongPass-1234!",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	arran := &domain.Actor{
+		Kind:               domain.ActorHuman,
+		AccountID:          arranAcc.ID,
+		DisplayName:        arranAcc.DisplayName,
+		Email:              arranAcc.Email,
+		SelfContactID:      arranAcc.SelfContactID,
+		AllowUncategorized: true,
+		IsAdmin:            true,
+	}
+	sam, err := svc.CreateContact(ctx, arran, records.CreateContactInput{DisplayName: "Sam"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	arranRef := domain.PartyRef{Kind: domain.PartyMember, ID: arranAcc.ID}
+	samRef := domain.PartyRef{Kind: domain.PartyContact, ID: sam.ID}
+
+	captureAndApprove := func(groupName string, facts domain.RecordFacts) *domain.Ledger {
+		t.Helper()
+		gn := groupName
+		grp, gErr := svc.CreateGroup(ctx, arran, records.CreateGroupInput{
+			Name: &gn,
+			Members: []records.GroupMemberInput{
+				{PartyKind: domain.PartyMember, PartyID: arranAcc.ID},
+				{PartyKind: domain.PartyContact, PartyID: sam.ID},
+			},
+		})
+		if gErr != nil {
+			t.Fatal(gErr)
+		}
+		capRes, cErr := svc.CaptureCases(ctx, arran, records.CaptureCaseInput{
+			Scope:          domain.Scope{Kind: domain.ScopeGroup, GroupID: grp.ID},
+			ProcessingMode: domain.ModeNormal,
+			Facts:          &facts,
+		})
+		if cErr != nil {
+			t.Fatal(cErr)
+		}
+		if _, aErr := svc.ApproveRevision(ctx, arran, capRes[0].ID, records.ApproveInput{
+			BaseRevisionID: capRes[0].RevisionID,
+			SkipAI:         true,
+		}); aErr != nil {
+			t.Fatalf("approve %s: %v", groupName, aErr)
+		}
+		ledger, lErr := svc.GetGroupLedger(ctx, arran, grp.ID)
+		if lErr != nil {
+			t.Fatal(lErr)
+		}
+		return ledger
+	}
+
+	assertBal := func(t *testing.T, l *domain.Ledger, partyID string, wantContrib, wantAlloc, wantNet int64) {
+		t.Helper()
+		for _, b := range l.Balances {
+			if b.Party.ID == partyID {
+				if b.ContributedMinor != wantContrib || b.AllocatedMinor != wantAlloc || b.NetMinor != wantNet {
+					t.Fatalf("party %s: got contrib=%d alloc=%d net=%d, want contrib=%d alloc=%d net=%d",
+						partyID, b.ContributedMinor, b.AllocatedMinor, b.NetMinor, wantContrib, wantAlloc, wantNet)
+				}
+				return
+			}
+		}
+		t.Fatalf("party %s not found in ledger balances: %+v", partyID, l.Balances)
+	}
+
+	// 1. Canonical $30 shared lunch: explicit per_item with default participants in facts.Allocations
+	//    (carrying stale ResolvedMinor values to prove dormant overall totals are ignored),
+	//    Burger $12 (Arran), Pizza $14 (Sam), Delivery $4 (equal).
+	//    Expect: Arran paid $30, allocated $14, net +$16; Sam allocated $16, net -$16; Sam owes $16.
+	t.Run("shared_lunch_per_item_with_stale_default_and_equal_fee", func(t *testing.T) {
+		l := captureAndApprove("Lunch $30", domain.RecordFacts{
+			Title:         "$30 Shared Lunch",
+			DocumentKind:  domain.KindReceipt,
+			VendorName:    "Corner Bistro",
+			RecordDate:    "2026-12-23",
+			Itemisation:   "complete",
+			Currency:      "AUD",
+			TotalMinor:    int64Ptr(3000),
+			PaymentStatus: domain.PaymentPaid,
+			SplitEnabled:  true,
+			SplitMode:     "per_item",
+			FeePolicy:     "equal",
+			Funding:       []domain.Contribution{{Payer: arranRef, AmountMinor: int64Ptr(3000), Provenance: "explicit"}},
+			Allocations: []domain.Allocation{
+				{Participant: arranRef, Method: "shares", Value: "1", ResolvedMinor: int64Ptr(1500)},
+				{Participant: samRef, Method: "shares", Value: "1", ResolvedMinor: int64Ptr(1500)},
+			},
+			Lines: []domain.LineItem{
+				{ID: "l1", Description: "Burger", Quantity: "1", LineTotalMinor: int64Ptr(1200),
+					Allocations: []domain.Allocation{{LineID: "l1", Participant: arranRef, Method: "shares", Value: "1", ResolvedMinor: int64Ptr(999)}}},
+				{ID: "l2", Description: "Pizza", Quantity: "1", LineTotalMinor: int64Ptr(1400),
+					Allocations: []domain.Allocation{{LineID: "l2", Participant: samRef, Method: "shares", Value: "1", ResolvedMinor: int64Ptr(999)}}},
+				{ID: "l3", Kind: "delivery", Description: "Delivery", Quantity: "1", LineTotalMinor: int64Ptr(400)},
+			},
+		})
+		assertBal(t, l, arranAcc.ID, 3000, 1400, 1600)
+		assertBal(t, l, sam.ID, 0, 1600, -1600)
+		if len(l.PairwiseSummaries) != 1 || l.PairwiseSummaries[0].Debtor.ID != sam.ID || l.PairwiseSummaries[0].Creditor.ID != arranAcc.ID || l.PairwiseSummaries[0].AmountMinor != 1600 {
+			t.Fatalf("expected Sam owes Arran 1600, got %+v", l.PairwiseSummaries)
+		}
+	})
+
+	// 2. Inherited-only per_item with proportional_value fee policy (no explicit line overrides).
+	t.Run("inherited_only_per_item_and_fee_policy", func(t *testing.T) {
+		l := captureAndApprove("Inherited Per Item", domain.RecordFacts{
+			Title:         "Inherited Lunch",
+			DocumentKind:  domain.KindReceipt,
+			VendorName:    "Corner Bistro",
+			RecordDate:    "2026-12-23",
+			Itemisation:   "complete",
+			Currency:      "AUD",
+			TotalMinor:    int64Ptr(3000),
+			PaymentStatus: domain.PaymentPaid,
+			SplitEnabled:  true,
+			SplitMode:     "per_item",
+			FeePolicy:     "payer_pays_all",
+			Funding:       []domain.Contribution{{Payer: arranRef, AmountMinor: int64Ptr(3000), Provenance: "explicit"}},
+			Allocations: []domain.Allocation{
+				{Participant: arranRef, Method: "shares", Value: "1"},
+				{Participant: samRef, Method: "shares", Value: "1"},
+			},
+			Lines: []domain.LineItem{
+				{ID: "l1", Description: "Burger", Quantity: "1", LineTotalMinor: int64Ptr(1200)},
+				{ID: "l2", Description: "Pizza", Quantity: "1", LineTotalMinor: int64Ptr(1400)},
+				{ID: "l3", Kind: "delivery", Description: "Delivery", Quantity: "1", LineTotalMinor: int64Ptr(400)},
+			},
+		})
+		// Items $26 split equally ($13 each) + Delivery $4 paid by payer Arran -> Arran $17, Sam $13.
+		assertBal(t, l, arranAcc.ID, 3000, 1700, 1300)
+		assertBal(t, l, sam.ID, 0, 1300, -1300)
+	})
+
+	// 3. Explicit overall mode ignores dormant per-item line allocations.
+	t.Run("overall_mode_ignores_dormant_line_allocations", func(t *testing.T) {
+		l := captureAndApprove("Overall With Dormant", domain.RecordFacts{
+			Title:         "Switched Overall",
+			DocumentKind:  domain.KindReceipt,
+			VendorName:    "Corner Bistro",
+			RecordDate:    "2026-12-23",
+			Itemisation:   "complete",
+			Currency:      "AUD",
+			TotalMinor:    int64Ptr(3000),
+			PaymentStatus: domain.PaymentPaid,
+			SplitEnabled:  true,
+			SplitMode:     "overall",
+			Funding:       []domain.Contribution{{Payer: arranRef, AmountMinor: int64Ptr(3000), Provenance: "explicit"}},
+			Allocations: []domain.Allocation{
+				{Participant: arranRef, Method: "shares", Value: "1"},
+				{Participant: samRef, Method: "shares", Value: "1"},
+			},
+			Lines: []domain.LineItem{
+				{ID: "l1", Description: "Burger", Quantity: "1", LineTotalMinor: int64Ptr(1200),
+					Allocations: []domain.Allocation{{LineID: "l1", Participant: arranRef, Method: "shares", Value: "1"}}},
+				{ID: "l2", Description: "Pizza", Quantity: "1", LineTotalMinor: int64Ptr(1800),
+					Allocations: []domain.Allocation{{LineID: "l2", Participant: samRef, Method: "shares", Value: "1"}}},
+			},
+		})
+		assertBal(t, l, arranAcc.ID, 3000, 1500, 1500)
+		assertBal(t, l, sam.ID, 0, 1500, -1500)
+	})
+
+	// 4. Legacy records with empty SplitMode: both overall-only and per-item-only.
+	t.Run("legacy_overall_and_per_item_empty_split_mode", func(t *testing.T) {
+		lOver := captureAndApprove("Legacy Overall", domain.RecordFacts{
+			Title:         "Legacy Overall",
+			DocumentKind:  domain.KindReceipt,
+			VendorName:    "Cafe",
+			RecordDate:    "2026-12-23",
+			Itemisation:   "summary_only",
+			Currency:      "AUD",
+			TotalMinor:    int64Ptr(2000),
+			PaymentStatus: domain.PaymentPaid,
+			SplitEnabled:  true,
+			Funding:       []domain.Contribution{{Payer: arranRef, AmountMinor: int64Ptr(2000), Provenance: "explicit"}},
+			Allocations: []domain.Allocation{
+				{Participant: arranRef, Method: "shares", Value: "1"},
+				{Participant: samRef, Method: "shares", Value: "1"},
+			},
+		})
+		assertBal(t, lOver, arranAcc.ID, 2000, 1000, 1000)
+		assertBal(t, lOver, sam.ID, 0, 1000, -1000)
+
+		lItem := captureAndApprove("Legacy Per Item", domain.RecordFacts{
+			Title:         "Legacy Per Item",
+			DocumentKind:  domain.KindReceipt,
+			VendorName:    "Cafe",
+			RecordDate:    "2026-12-23",
+			Itemisation:   "complete",
+			Currency:      "AUD",
+			TotalMinor:    int64Ptr(3000),
+			PaymentStatus: domain.PaymentPaid,
+			SplitEnabled:  true,
+			Funding:       []domain.Contribution{{Payer: arranRef, AmountMinor: int64Ptr(3000), Provenance: "explicit"}},
+			Lines: []domain.LineItem{
+				{ID: "l1", Description: "Burger", Quantity: "1", LineTotalMinor: int64Ptr(1200),
+					Allocations: []domain.Allocation{{LineID: "l1", Participant: arranRef, Method: "shares", Value: "1"}}},
+				{ID: "l2", Description: "Pizza", Quantity: "1", LineTotalMinor: int64Ptr(1800),
+					Allocations: []domain.Allocation{{LineID: "l2", Participant: samRef, Method: "shares", Value: "1"}}},
+			},
+		})
+		assertBal(t, lItem, arranAcc.ID, 3000, 1200, 1800)
+		assertBal(t, lItem, sam.ID, 0, 1800, -1800)
+	})
+}
