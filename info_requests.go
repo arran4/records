@@ -101,6 +101,15 @@ func (s *Records) CreateInformationRequest(ctx context.Context, actor *domain.Ac
 		}
 		return nil
 	})
+	if err == nil && out != nil {
+		if vis, vErr := s.q.GetCaseVisibility(ctx, caseID); vErr == nil {
+			sc := domain.Scope{Kind: domain.ScopeKind(vis.ScopeKind)}
+			if vis.GroupID.Valid {
+				sc.GroupID = vis.GroupID.String
+			}
+			s.notifyCaseParticipants(ctx, actor, caseID, vis.OwnerAccountID, sc, "info_requested", "Information requested on record: "+out.Question)
+		}
+	}
 	return out, err
 }
 

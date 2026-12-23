@@ -361,11 +361,21 @@ type RecordDetailView struct {
 	TotalDisplay               string
 	WholeAllocations           []AllocationRowView
 	Validation                 ValidationView
+	PotentialDuplicates        []DuplicateRowView
 	Events                     []EventView
 	Revisions                  []RevisionView
 	Actions                    ReviewActionsView
 	ContextualNotes            []ContextualNoteView
 	CopyAIPrompt               string
+}
+
+// DuplicateRowView renders a non-destructive potential duplicate banner item.
+type DuplicateRowView struct {
+	RecordID         string
+	URL              string
+	Title            string
+	Reason           string
+	ScopeDisplayName string
 }
 
 // AssetRowView formats one inventory/warranty asset.
@@ -624,32 +634,52 @@ type SettingsView struct {
 }
 
 // PageData is the typed root view model passed to SSR page and fragment templates.
+// NotificationView formats one persisted notification entry.
+type NotificationView struct {
+	ID        string
+	CaseID    string
+	RecordURL string
+	Kind      string
+	Message   string
+	Unread    bool
+	CreatedAt string
+}
+
+// NotificationsView drives /notifications.
+type NotificationsView struct {
+	Items       []NotificationView
+	UnreadCount int
+	Notice      string
+}
+
 type PageData struct {
-	Title          string
-	ActiveNav      string
-	Version        string
-	StylesURL      string
-	FragmentsJSURL string
-	CSRFToken      string
-	Actor          *ActorView
-	ActiveCount    int
-	Groups         []GroupNavRow
-	Auth           *AuthView
-	Inbox          *InboxView
-	Records        *RecordsView
-	Uncategorized  *UncategorizedView
-	RecordNew      *RecordNewView
-	RecordDetail   *RecordDetailView
-	Inventory      *InventoryView
-	Group          *GroupView
-	Ledger         *LedgerView
-	Contacts       *ContactsView
-	Merchants      *MerchantsView
-	MerchantDetail *MerchantDetailView
-	Rules          *RulesView
-	Connections    *ConnectionsView
-	Settings       *SettingsView
-	Error          *ErrorView
+	Title               string
+	ActiveNav           string
+	Version             string
+	StylesURL           string
+	FragmentsJSURL      string
+	CSRFToken           string
+	Actor               *ActorView
+	ActiveCount         int
+	UnreadNotifications int
+	Groups              []GroupNavRow
+	Auth                *AuthView
+	Inbox               *InboxView
+	Records             *RecordsView
+	Uncategorized       *UncategorizedView
+	RecordNew           *RecordNewView
+	RecordDetail        *RecordDetailView
+	Inventory           *InventoryView
+	Group               *GroupView
+	Ledger              *LedgerView
+	Contacts            *ContactsView
+	Merchants           *MerchantsView
+	MerchantDetail      *MerchantDetailView
+	Rules               *RulesView
+	Connections         *ConnectionsView
+	Settings            *SettingsView
+	Notifications       *NotificationsView
+	Error               *ErrorView
 }
 
 // Renderer renders embedded GoHTML pages and HTML fragments using typed view models.
@@ -675,6 +705,7 @@ var ssrPageFiles = []string{
 	"rules.gohtml",
 	"connections.gohtml",
 	"settings.gohtml",
+	"notifications.gohtml",
 	"error.gohtml",
 }
 

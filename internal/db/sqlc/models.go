@@ -298,12 +298,24 @@ type IdempotencyKey struct {
 	StatusCode   int64
 	ResponseJson string
 	CreatedAt    string
+	Status       string
+	UpdatedAt    string
 }
 
 type InstanceMetum struct {
 	ID         int64
 	InstanceID string
 	CreatedAt  string
+}
+
+type Notification struct {
+	ID        string
+	AccountID string
+	CaseID    string
+	Kind      string
+	Message   string
+	ReadAt    sql.NullString
+	CreatedAt string
 }
 
 type OauthAccessToken struct {

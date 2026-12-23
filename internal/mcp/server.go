@@ -227,15 +227,16 @@ type CaptureCaseOutcome struct {
 }
 
 type CaptureCaseOutput struct {
-	Cases          []domain.Case        `json:"cases"`
-	Replayed       bool                 `json:"replayed,omitempty"`
-	EvidenceStatus string               `json:"evidence_status"`
-	RecordURL      string               `json:"record_url,omitempty"`
-	CaseURL        string               `json:"case_url,omitempty"`
-	AttachURL      string               `json:"attach_url,omitempty"`
-	UploadOptions  []string             `json:"upload_options,omitempty"`
-	Outcomes       []CaptureCaseOutcome `json:"outcomes,omitempty"`
-	NextSteps      []string             `json:"next_steps,omitempty"`
+	Cases               []domain.Case               `json:"cases"`
+	Replayed            bool                        `json:"replayed,omitempty"`
+	EvidenceStatus      string                      `json:"evidence_status"`
+	RecordURL           string                      `json:"record_url,omitempty"`
+	CaseURL             string                      `json:"case_url,omitempty"`
+	AttachURL           string                      `json:"attach_url,omitempty"`
+	UploadOptions       []string                    `json:"upload_options,omitempty"`
+	Outcomes            []CaptureCaseOutcome        `json:"outcomes,omitempty"`
+	PotentialDuplicates []domain.PotentialDuplicate `json:"potential_duplicates,omitempty"`
+	NextSteps           []string                    `json:"next_steps,omitempty"`
 }
 
 type PrepareEvidenceUploadInput struct {
@@ -830,7 +831,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 				hashIn.IdempotencyKey = idemKey
 				hashIn.Files = hashFiles
 				reqHash = records.HashIdempotencyPayload(hashIn)
-				hit, _, prior, err := svc.CheckIdempotency(ctx, actor.AccountID, idemOp, idemKey, reqHash)
+				hit, _, prior, err := svc.ClaimIdempotency(ctx, actor.AccountID, idemOp, idemKey, reqHash)
 				if err != nil {
 					return nil, nil, formatErr(err)
 				}
@@ -859,22 +860,33 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 				Comment:        in.Comment,
 			})
 			if err != nil {
+				if idemKey != "" {
+					svc.AbortIdempotency(ctx, actor.AccountID, idemOp, idemKey)
+				}
 				logEvidenceIngest(ctx, toolName, "rejected", ingestRejectionReason(err, "capture_error"), fileCount, sourceKind, attachmentRole, in.ExpectEvidence, "rejected", 0)
 				return nil, nil, formatErr(err)
 			}
 			if idemKey != "" {
-				if err := svc.SaveIdempotency(ctx, actor.AccountID, idemOp, idemKey, reqHash, 200, created); err != nil {
+				if err := svc.CompleteIdempotency(ctx, actor.AccountID, idemOp, idemKey, reqHash, 200, created); err != nil {
 					slog.WarnContext(ctx, "records.event", "stage", "mcp.idempotency_save", "result", "error", "error", err.Error())
+					return nil, nil, formatErr(err)
 				}
 			}
 			var storedBytes int64
+			var shas []string
 			for _, c := range created {
 				for _, a := range c.Attachments {
 					storedBytes += a.SizeBytes
+					shas = append(shas, a.SHA256)
 					attachmentRole = mergeKind(attachmentRole, a.Role)
 				}
 			}
 			out := buildCaptureOutput(created, in.ExpectEvidence, svc.PublicURL(), false)
+			if len(created) > 0 {
+				if dupes, dErr := svc.FindPotentialDuplicates(ctx, actor, created[0].ID, &created[0].Facts, shas); dErr == nil && len(dupes) > 0 {
+					out.PotentialDuplicates = dupes
+				}
+			}
 			logEvidenceIngest(ctx, toolName, "ok", "", fileCount, sourceKind, attachmentRole, in.ExpectEvidence, out.EvidenceStatus, storedBytes)
 			return nil, out, nil
 		}
@@ -1015,7 +1027,7 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 				IdempotencyKey: idemKey,
 			}
 			reqHash = records.HashIdempotencyPayload(hashIn)
-			hit, _, prior, err := svc.CheckIdempotency(ctx, actor.AccountID, idemOp, idemKey, reqHash)
+			hit, _, prior, err := svc.ClaimIdempotency(ctx, actor.AccountID, idemOp, idemKey, reqHash)
 			if err != nil {
 				return nil, nil, formatErr(err)
 			}
@@ -1040,12 +1052,16 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 			Reader:                 rd,
 		})
 		if err != nil {
+			if idemKey != "" {
+				svc.AbortIdempotency(ctx, actor.AccountID, idemOp, idemKey)
+			}
 			logEvidenceIngest(ctx, "records_upload_attachment", "rejected", ingestRejectionReason(err, "attach_error"), 1, sourceKind, string(role), expectOrig, "rejected", 0)
 			return nil, nil, formatErr(err)
 		}
 		if idemKey != "" {
-			if err := svc.SaveIdempotency(ctx, actor.AccountID, idemOp, idemKey, reqHash, 200, att); err != nil {
+			if err := svc.CompleteIdempotency(ctx, actor.AccountID, idemOp, idemKey, reqHash, 200, att); err != nil {
 				slog.WarnContext(ctx, "records.event", "stage", "mcp.idempotency_save", "result", "error", "error", err.Error())
+				return nil, nil, formatErr(err)
 			}
 		}
 		evStatus := "retained"

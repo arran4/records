@@ -269,6 +269,28 @@ type StandingRule struct {
 	UpdatedAt      string  `json:"updated_at"`
 }
 
+type Notification struct {
+	ID        string `json:"id"`
+	AccountID string `json:"account_id"`
+	CaseID    string `json:"case_id,omitempty"`
+	Kind      string `json:"kind"`
+	Message   string `json:"message"`
+	ReadAt    string `json:"read_at,omitempty"`
+	CreatedAt string `json:"created_at"`
+}
+
+type PotentialDuplicate struct {
+	RecordID         string `json:"record_id"`
+	Title            string `json:"title,omitempty"`
+	VendorName       string `json:"vendor_name,omitempty"`
+	RecordDate       string `json:"record_date,omitempty"`
+	Currency         string `json:"currency,omitempty"`
+	TotalMinor       *int64 `json:"total_minor,omitempty"`
+	MatchKind        string `json:"match_kind"` // exact_evidence_sha256 | candidate_facts
+	Reason           string `json:"reason"`
+	ScopeDisplayName string `json:"scope_display_name,omitempty"`
+}
+
 type ProcessingMode string
 
 const (

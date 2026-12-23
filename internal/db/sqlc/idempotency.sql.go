@@ -9,8 +9,86 @@ import (
 	"context"
 )
 
+const claimIdempotencyKey = `-- name: ClaimIdempotencyKey :execrows
+INSERT INTO idempotency_keys (actor_id, operation, key, request_hash, status, status_code, response_json, created_at, updated_at)
+VALUES (?, ?, ?, ?, 'in_progress', 0, '', ?, ?)
+ON CONFLICT(actor_id, operation, key) DO NOTHING
+`
+
+type ClaimIdempotencyKeyParams struct {
+	ActorID     string
+	Operation   string
+	Key         string
+	RequestHash string
+	CreatedAt   string
+	UpdatedAt   string
+}
+
+func (q *Queries) ClaimIdempotencyKey(ctx context.Context, arg ClaimIdempotencyKeyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, claimIdempotencyKey,
+		arg.ActorID,
+		arg.Operation,
+		arg.Key,
+		arg.RequestHash,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const completeIdempotencyKey = `-- name: CompleteIdempotencyKey :execrows
+UPDATE idempotency_keys
+SET status = 'completed', status_code = ?, response_json = ?, updated_at = ?
+WHERE actor_id = ? AND operation = ? AND key = ? AND request_hash = ?
+`
+
+type CompleteIdempotencyKeyParams struct {
+	StatusCode   int64
+	ResponseJson string
+	UpdatedAt    string
+	ActorID      string
+	Operation    string
+	Key          string
+	RequestHash  string
+}
+
+func (q *Queries) CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempotencyKeyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, completeIdempotencyKey,
+		arg.StatusCode,
+		arg.ResponseJson,
+		arg.UpdatedAt,
+		arg.ActorID,
+		arg.Operation,
+		arg.Key,
+		arg.RequestHash,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteInProgressIdempotencyKey = `-- name: DeleteInProgressIdempotencyKey :exec
+DELETE FROM idempotency_keys
+WHERE actor_id = ? AND operation = ? AND key = ? AND status = 'in_progress'
+`
+
+type DeleteInProgressIdempotencyKeyParams struct {
+	ActorID   string
+	Operation string
+	Key       string
+}
+
+func (q *Queries) DeleteInProgressIdempotencyKey(ctx context.Context, arg DeleteInProgressIdempotencyKeyParams) error {
+	_, err := q.db.ExecContext(ctx, deleteInProgressIdempotencyKey, arg.ActorID, arg.Operation, arg.Key)
+	return err
+}
+
 const getIdempotencyKey = `-- name: GetIdempotencyKey :one
-SELECT request_hash, status_code, response_json
+SELECT request_hash, status, status_code, response_json, created_at, updated_at
 FROM idempotency_keys
 WHERE actor_id = ? AND operation = ? AND key = ?
 `
@@ -23,20 +101,30 @@ type GetIdempotencyKeyParams struct {
 
 type GetIdempotencyKeyRow struct {
 	RequestHash  string
+	Status       string
 	StatusCode   int64
 	ResponseJson string
+	CreatedAt    string
+	UpdatedAt    string
 }
 
 func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyParams) (GetIdempotencyKeyRow, error) {
 	row := q.db.QueryRowContext(ctx, getIdempotencyKey, arg.ActorID, arg.Operation, arg.Key)
 	var i GetIdempotencyKeyRow
-	err := row.Scan(&i.RequestHash, &i.StatusCode, &i.ResponseJson)
+	err := row.Scan(
+		&i.RequestHash,
+		&i.Status,
+		&i.StatusCode,
+		&i.ResponseJson,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
 const insertIdempotencyKey = `-- name: InsertIdempotencyKey :exec
-INSERT INTO idempotency_keys (actor_id, operation, key, request_hash, status_code, response_json, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO idempotency_keys (actor_id, operation, key, request_hash, status, status_code, response_json, created_at, updated_at)
+VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?)
 ON CONFLICT(actor_id, operation, key) DO NOTHING
 `
 
@@ -48,6 +136,7 @@ type InsertIdempotencyKeyParams struct {
 	StatusCode   int64
 	ResponseJson string
 	CreatedAt    string
+	UpdatedAt    string
 }
 
 func (q *Queries) InsertIdempotencyKey(ctx context.Context, arg InsertIdempotencyKeyParams) error {
@@ -59,6 +148,7 @@ func (q *Queries) InsertIdempotencyKey(ctx context.Context, arg InsertIdempotenc
 		arg.StatusCode,
 		arg.ResponseJson,
 		arg.CreatedAt,
+		arg.UpdatedAt,
 	)
 	return err
 }
