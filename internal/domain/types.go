@@ -394,6 +394,7 @@ type RecordFacts struct {
 	Itemisation      string                    `json:"itemisation,omitempty"`
 	Funding          []Contribution            `json:"funding,omitempty"`
 	SplitEnabled     bool                      `json:"split_enabled,omitempty"`
+	FeePolicy        string                    `json:"fee_policy,omitempty"`  // payer_pays_all | equal | proportional_value | proportional_quantity | custom_shares | percentages | explicit_amounts
 	Allocations      []Allocation              `json:"allocations,omitempty"` // optional whole-expense allocations
 	ProposedContacts []ProposedContact         `json:"proposed_contacts,omitempty"`
 	AssetProposals   []AssetProposal           `json:"asset_proposals,omitempty"`

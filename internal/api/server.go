@@ -109,6 +109,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/v1/groups/{group_id}", s.withAuth(s.handleUpdateGroup))
 	s.mux.HandleFunc("POST /api/v1/groups/{group_id}/members", s.withAuth(s.handleAddGroupMember))
 	s.mux.HandleFunc("GET /api/v1/groups/{group_id}/ledger", s.withAuth(s.handleGetLedger))
+	s.mux.HandleFunc("POST /api/v1/allocations/preview", s.withAuth(s.handleAllocationPreview))
+	s.mux.HandleFunc("GET /api/v1/balances", s.withAuth(s.handleGetBalances))
 	s.mux.HandleFunc("POST /api/v1/groups/{group_id}/repayments", s.withAuth(s.handleRecordRepayment))
 
 	s.mux.HandleFunc("GET /api/v1/contacts", s.withAuth(s.handleListContacts))

@@ -397,6 +397,25 @@ func (h *appHandler) renderRecordDetail(
 		if len(ln.Attributes) > 0 {
 			metaParts = append(metaParts, fmt.Sprintf("%d attr(s)", len(ln.Attributes)))
 		}
+		var lineAllocViews []AllocationRowView
+		for _, a := range ln.Allocations {
+			pk := formatPartyKey(a.Participant)
+			lbl := partyLabels[pk]
+			if lbl == "" {
+				lbl = a.Participant.ID
+			}
+			resDisp := ""
+			if a.ResolvedMinor != nil {
+				resDisp = cur + " " + money.FormatMinor(*a.ResolvedMinor, cur)
+			}
+			lineAllocViews = append(lineAllocViews, AllocationRowView{
+				PartyKey:        pk,
+				Label:           lbl,
+				Method:          a.Method,
+				Value:           a.Value,
+				ResolvedDisplay: resDisp,
+			})
+		}
 		lineViews = append(lineViews, LineItemView{
 			Index:               i,
 			ID:                  ln.ID,
@@ -408,7 +427,24 @@ func (h *appHandler) renderRecordDetail(
 			TotalInput:          totIn,
 			AllocationSummary:   allocSummary,
 			MetaSummary:         strings.Join(metaParts, " · "),
+			IsFee:               ln.Kind == "fee" || ln.Kind == "delivery",
+			LineAllocations:     lineAllocViews,
 		})
+	}
+	hasPerItemAllocs := false
+	for _, lv := range lineViews {
+		if len(lv.LineAllocations) > 0 {
+			hasPerItemAllocs = true
+			break
+		}
+	}
+	splitMode := "none"
+	if facts.SplitEnabled || len(facts.Allocations) > 0 || hasPerItemAllocs {
+		if hasPerItemAllocs {
+			splitMode = "per_item"
+		} else {
+			splitMode = "overall"
+		}
 	}
 	fundingViews := make([]FundingRowView, 0, len(facts.Funding))
 	var fundingSum int64
@@ -453,6 +489,11 @@ func (h *appHandler) renderRecordDetail(
 	}
 
 	totalInput := ""
+	fundingDiffDisp := ""
+	if facts.TotalMinor != nil {
+		diff := *facts.TotalMinor - fundingSum
+		fundingDiffDisp = cur + " " + money.FormatMinor(diff, cur)
+	}
 	totalDisp := ""
 	if facts.TotalMinor != nil {
 		totalInput = money.FormatMinor(*facts.TotalMinor, cur)
@@ -606,9 +647,13 @@ func (h *appHandler) renderRecordDetail(
 			LabelsInput:                strings.Join(facts.Labels, ", "),
 			Itemisation:                facts.Itemisation,
 			SplitEnabled:               facts.SplitEnabled,
+			SplitMode:                  splitMode,
+			FeePolicy:                  facts.FeePolicy,
+			HasPerItemAllocations:      hasPerItemAllocs,
 			Lines:                      lineViews,
 			Funding:                    fundingViews,
 			FundingTotalDisplay:        cur + " " + money.FormatMinor(fundingSum, cur),
+			FundingDifferenceDisplay:   fundingDiffDisp,
 			TotalDisplay:               totalDisp,
 			WholeAllocations:           allocViews,
 			Validation:                 valView,
@@ -837,8 +882,54 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 		facts.Funding = nil
 	}
 
-	// Whole-expense allocations
-	facts.SplitEnabled = r.FormValue("split_enabled") == "true"
+	// Whole-expense allocations and split mode / fee policy (#100).
+	splitMode := strings.TrimSpace(r.FormValue("split_mode"))
+	if fp, ok := r.Form["fee_policy"]; ok && len(fp) > 0 {
+		facts.FeePolicy = strings.TrimSpace(fp[0])
+	}
+	switch splitMode {
+	case "none":
+		facts.SplitEnabled = false
+	case "overall", "per_item":
+		facts.SplitEnabled = true
+	default:
+		facts.SplitEnabled = r.FormValue("split_enabled") == "true"
+	}
+	if splitMode == "per_item" {
+		for i := range facts.Lines {
+			ln := &facts.Lines[i]
+			pKey := "line_alloc_party_" + ln.ID
+			mKey := "line_alloc_method_" + ln.ID
+			vKey := "line_alloc_value_" + ln.ID
+			lp := r.Form[pKey]
+			if len(lp) == 0 {
+				continue
+			}
+			lm := r.Form[mKey]
+			lv := r.Form[vKey]
+			var lallocs []domain.Allocation
+			for j := range lp {
+				pk := strings.TrimSpace(lp[j])
+				if pk == "" {
+					continue
+				}
+				a := domain.Allocation{
+					LineID:      ln.ID,
+					Participant: parsePartyKey(pk),
+					Method:      "shares",
+					Value:       "1",
+				}
+				if j < len(lm) && strings.TrimSpace(lm[j]) != "" {
+					a.Method = strings.TrimSpace(lm[j])
+				}
+				if j < len(lv) && strings.TrimSpace(lv[j]) != "" {
+					a.Value = strings.TrimSpace(lv[j])
+				}
+				lallocs = append(lallocs, a)
+			}
+			ln.Allocations = lallocs
+		}
+	}
 	aParties := r.Form["alloc_party"]
 	aMethods := r.Form["alloc_method"]
 	aVals := r.Form["alloc_value"]
@@ -954,6 +1045,58 @@ func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Reques
 		}
 		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
 		return
+	case action == "enable_split":
+		facts.SplitEnabled = true
+		if len(facts.Allocations) == 0 {
+			for _, fn := range facts.Funding {
+				if fn.Payer.Kind != "" && fn.Payer.ID != "" && fn.Payer.Kind != domain.PartyUnknown {
+					appendUniqueParticipant(&facts, fn.Payer)
+				}
+			}
+			if len(facts.Allocations) == 0 {
+				appendUniqueParticipant(&facts, domain.PartyRef{Kind: domain.PartyMember, ID: actor.AccountID})
+			}
+		}
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		return
+	case action == "create_inline_contact":
+		cName := strings.TrimSpace(r.FormValue("inline_contact_name"))
+		cEmail := strings.TrimSpace(r.FormValue("inline_contact_email"))
+		if cName == "" {
+			h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "Contact name is required.", "", http.StatusBadRequest)
+			return
+		}
+		ct, cErr := h.svc.CreateContact(r.Context(), actor, records.CreateContactInput{
+			DisplayName: cName,
+			Email:       cEmail,
+		})
+		if cErr != nil {
+			h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", cErr.Error(), "", httpStatusForError(cErr))
+			return
+		}
+		appendUniqueParticipant(&facts, domain.PartyRef{Kind: domain.PartyContact, ID: ct.ID})
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "Added contact "+ct.DisplayName+" as split participant without sharing or moving this record.", "", "", http.StatusOK)
+		return
+	case strings.HasPrefix(action, "add_line_alloc:"):
+		lid := strings.TrimPrefix(action, "add_line_alloc:")
+		facts.SplitEnabled = true
+		ref := parsePartyKey(r.FormValue("add_line_alloc_party_" + lid))
+		if ref.Kind == "" || ref.ID == "" {
+			ref = domain.PartyRef{Kind: domain.PartyMember, ID: actor.AccountID}
+		}
+		for i := range facts.Lines {
+			if facts.Lines[i].ID == lid {
+				facts.Lines[i].Allocations = append(facts.Lines[i].Allocations, domain.Allocation{
+					LineID:      lid,
+					Participant: ref,
+					Method:      "shares",
+					Value:       "1",
+				})
+				break
+			}
+		}
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		return
 	case action == "add_split_party":
 		ref := parsePartyKey(r.FormValue("add_split_party"))
 		if ref.Kind == "" || ref.ID == "" {
@@ -999,7 +1142,11 @@ func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Reques
 		return
 	case action == "clear_split":
 		facts.SplitEnabled = false
+		facts.FeePolicy = ""
 		facts.Allocations = nil
+		for i := range facts.Lines {
+			facts.Lines[i].Allocations = nil
+		}
 		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
 		return
 	}

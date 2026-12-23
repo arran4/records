@@ -58,6 +58,7 @@ func newServer(svc *records.Records, localFiles bool) *mcp.Server {
 	srv.AddReceivingMiddleware(mcpLoggingMiddleware)
 	registerResources(srv)
 	registerTools(srv, svc, localFiles)
+	registerCalculatorTools(srv, svc)
 	return srv
 }
 

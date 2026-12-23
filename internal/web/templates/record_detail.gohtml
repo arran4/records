@@ -271,6 +271,8 @@
               <input type="hidden" name="line_id" value="{{.ID}}">
               <select class="small-input" name="line_kind" aria-label="Line kind">
                 <option value=""{{if eq .Kind ""}} selected{{end}}>item</option>
+                <option value="fee"{{if eq .Kind "fee"}} selected{{end}}>fee</option>
+                <option value="delivery"{{if eq .Kind "delivery"}} selected{{end}}>delivery</option>
                 <option value="discount"{{if eq .Kind "discount"}} selected{{end}}>discount</option>
                 <option value="adjustment"{{if eq .Kind "adjustment"}} selected{{end}}>adjustment</option>
               </select>
@@ -312,26 +314,34 @@
               <option value="{{.Key}}"{{if eq .Key $fn.PartyKey}} selected{{end}}>{{.Label}}</option>
               {{end}}
             </select>
-            <input class="small-input" style="width:120px" name="payer_amount" value="{{.AmountInput}}" placeholder="0.00">
-            <select class="small-input" name="payer_prov" aria-label="Provenance">
-              <option value="explicit"{{if eq .Provenance "explicit"}} selected{{end}}>explicit</option>
-              <option value="inferred"{{if eq .Provenance "inferred"}} selected{{end}}>inferred</option>
-              <option value="unknown"{{if eq .Provenance "unknown"}} selected{{end}}>unknown</option>
-            </select>
+            <input class="small-input" style="width:120px" name="payer_amount" value="{{.AmountInput}}" placeholder="0.00" aria-label="Amount paid">
+            <input type="hidden" name="payer_prov" value="{{.Provenance}}">
+            {{if ne .Provenance "explicit"}}<span class="tag warn">{{.Provenance}}</span>{{end}}
             <button type="submit" name="submit_action" value="remove_payer:{{.Index}}" title="Remove payer">×</button>
           </div>
           {{end}}
           {{else}}
           <p class="muted">No payer rows recorded.</p>
           {{end}}
-          <small>Funding total: <b>{{$d.FundingTotalDisplay}}</b>{{if $d.TotalDisplay}} / {{$d.TotalDisplay}}{{end}}</small>
+          <small>Funding total: <b>{{$d.FundingTotalDisplay}}</b>{{if $d.TotalDisplay}} / {{$d.TotalDisplay}}{{if $d.FundingDifferenceDisplay}} · Difference: <b>{{$d.FundingDifferenceDisplay}}</b>{{end}}{{end}}</small>
         </div>
       </div>
 
       <div class="card">
-        <div class="section row">
-          <h2>Optional expense allocation</h2>
-          {{if $d.SplitEnabled}}<button type="submit" name="submit_action" value="clear_split">Remove split</button>{{end}}
+        <div class="section row wrap" style="gap:8px">
+          <h2>Expense splitting</h2>
+          <div class="row wrap" style="gap:6px;align-items:center">
+            <select class="small-input" name="split_mode" aria-label="Split mode">
+              <option value="none"{{if eq $d.SplitMode "none"}} selected{{end}}>No split</option>
+              <option value="overall"{{if eq $d.SplitMode "overall"}} selected{{end}}>Overall</option>
+              <option value="per_item"{{if eq $d.SplitMode "per_item"}} selected{{end}}>Per item</option>
+            </select>
+            {{if eq $d.SplitMode "none"}}
+            <button type="submit" name="submit_action" value="enable_split">+ Enable split</button>
+            {{else}}
+            <button type="submit" name="submit_action" value="clear_split">Remove split</button>
+            {{end}}
+          </div>
         </div>
         <div class="pad stack">
           {{if $d.UnresolvedProposedContacts}}
@@ -347,6 +357,11 @@
               </select>
               <button type="submit" name="submit_action" value="add_split_party">+ Add person</button>
             </div>
+            <div class="row wrap" style="gap:6px;align-items:center">
+              <input class="small-input" style="flex:1;min-width:140px" name="inline_contact_name" placeholder="New contact name (required)">
+              <input class="small-input" style="flex:1;min-width:140px" name="inline_contact_email" type="email" placeholder="Email (optional)">
+              <button type="submit" name="submit_action" value="create_inline_contact">+ Add new contact</button>
+            </div>
             {{if $d.SplitGroups}}
             <div class="row wrap" style="gap:6px;align-items:center">
               <select name="add_split_group" class="small-input" aria-label="Add group members as shorthand">
@@ -357,10 +372,58 @@
               </select>
               <button type="submit" name="submit_action" value="add_split_group">+ Add group members</button>
             </div>
-            <small class="muted">Shorthand only: adds group members as participants without moving or disclosing this record.</small>
+            <small class="muted">Contacts and group shorthand never move or disclose this record.</small>
             {{end}}
           </div>
-          {{if $d.WholeAllocations}}
+          {{if eq $d.SplitMode "per_item"}}
+          <div class="row wrap" style="gap:8px;align-items:center">
+            <label class="field" style="min-width:220px">Service / delivery fee policy
+              <select class="small-input" name="fee_policy" aria-label="Fee allocation policy">
+                <option value=""{{if eq $d.FeePolicy ""}} selected{{end}}>Explicit / default</option>
+                <option value="payer_pays_all"{{if eq $d.FeePolicy "payer_pays_all"}} selected{{end}}>Payer pays all</option>
+                <option value="equal"{{if eq $d.FeePolicy "equal"}} selected{{end}}>Equal across participants</option>
+                <option value="proportional_value"{{if eq $d.FeePolicy "proportional_value"}} selected{{end}}>Proportional to item value</option>
+                <option value="proportional_quantity"{{if eq $d.FeePolicy "proportional_quantity"}} selected{{end}}>Proportional to quantity</option>
+                <option value="custom_shares"{{if eq $d.FeePolicy "custom_shares"}} selected{{end}}>Custom shares</option>
+                <option value="percentages"{{if eq $d.FeePolicy "percentages"}} selected{{end}}>Percentages</option>
+                <option value="explicit_amounts"{{if eq $d.FeePolicy "explicit_amounts"}} selected{{end}}>Explicit amounts</option>
+              </select>
+            </label>
+          </div>
+          <div class="stack">
+            {{range $d.Lines}}
+            {{$ln := .}}
+            <div class="rule stack" style="gap:6px">
+              <div class="row wrap" style="justify-content:space-between">
+                <span><strong>{{if .NormalizedName}}{{.NormalizedName}}{{else}}{{.Desc}}{{end}}</strong> {{if .IsFee}}<span class="tag">fee</span>{{end}} <small>{{$.RecordDetail.Currency}} {{.TotalInput}}</small></span>
+                <div class="row wrap" style="gap:4px">
+                  <select class="small-input" name="add_line_alloc_party_{{.ID}}" aria-label="Add participant to line">
+                    {{range $d.PartyOptions}}
+                    {{if ne .Kind "unknown"}}<option value="{{.Key}}">{{.Label}}</option>{{end}}
+                    {{end}}
+                  </select>
+                  <button type="submit" name="submit_action" value="add_line_alloc:{{.ID}}">+ Assign</button>
+                </div>
+              </div>
+              {{range .LineAllocations}}
+              <div class="row wrap" style="gap:6px">
+                <input type="hidden" name="line_alloc_party_{{$ln.ID}}" value="{{.PartyKey}}">
+                <span style="min-width:120px">{{.Label}}</span>
+                <select class="small-input" name="line_alloc_method_{{$ln.ID}}">
+                  <option value="shares"{{if eq .Method "shares"}} selected{{end}}>shares</option>
+                  <option value="percent"{{if eq .Method "percent"}} selected{{end}}>percent</option>
+                  <option value="amount"{{if eq .Method "amount"}} selected{{end}}>amount</option>
+                </select>
+                <input class="small-input" style="width:90px" name="line_alloc_value_{{$ln.ID}}" value="{{.Value}}">
+                <small>{{.ResolvedDisplay}}</small>
+              </div>
+              {{else}}
+              <small class="muted">{{if .IsFee}}Uses fee allocation policy above.{{else}}No per-item participants assigned yet.{{end}}</small>
+              {{end}}
+            </div>
+            {{end}}
+          </div>
+          {{else if $d.WholeAllocations}}
           <div class="row wrap">
             <span class="muted">Whole-expense allocation</span>
             <button type="submit" name="submit_action" value="equal_shares">Equal shares</button>

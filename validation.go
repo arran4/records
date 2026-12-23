@@ -2,6 +2,7 @@ package records
 
 import (
 	"fmt"
+	"math/big"
 	"strings"
 
 	"github.com/arran4/records/internal/domain"
@@ -99,9 +100,9 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %d is missing description", i+1))
 		}
 		switch ln.Kind {
-		case "", "item", "discount", "adjustment":
+		case "", "item", "fee", "delivery", "discount", "adjustment":
 		default:
-			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %q has invalid kind %q (use item, discount, or adjustment)", ln.Description, ln.Kind))
+			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %q has invalid kind %q (use item, fee, delivery, discount, or adjustment)", ln.Description, ln.Kind))
 		}
 		if ln.DiscountMinor != nil && *ln.DiscountMinor < 0 {
 			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %q has negative discount_minor", ln.Description))
@@ -167,12 +168,23 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 		}
 	}
 
+	// Validate optional fee allocation policy (#100).
+	facts.FeePolicy = strings.ToLower(strings.TrimSpace(facts.FeePolicy))
+	switch facts.FeePolicy {
+	case "", "payer_pays_all", "equal", "proportional_value", "proportional_quantity", "custom_shares", "percentages", "explicit_amounts":
+	default:
+		report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("invalid fee_policy %q", facts.FeePolicy))
+	}
+
 	// Resolve allocations (per-line or whole-expense).
 	if hasPerLineAllocations && len(facts.Allocations) > 0 {
 		report.BlockingErrors = append(report.BlockingErrors, "cannot specify both per-line allocations and whole-expense allocations")
 	}
 
 	if hasPerLineAllocations {
+		participantValue := map[string]int64{}
+		participantQty := map[string]*big.Rat{}
+		participantRefs := map[string]domain.PartyRef{}
 		for i := range facts.Lines {
 			ln := &facts.Lines[i]
 			if len(ln.Allocations) == 0 {
@@ -187,6 +199,7 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 				report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("line %q allocations: %v", ln.Description, err))
 				continue
 			}
+			isFee := ln.Kind == "fee" || ln.Kind == "delivery"
 			for j := range ln.Allocations {
 				val := resolved[j].ResolvedMinor
 				ln.Allocations[j].LineID = ln.ID
@@ -194,6 +207,50 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 				pk := partyKey(ln.Allocations[j].Participant)
 				report.AllocationByParty[pk] += val
 				report.AllocatedSumMinor += val
+				if !isFee {
+					participantRefs[pk] = ln.Allocations[j].Participant
+					participantValue[pk] += val
+					qtyRat, qErr := money.ParseRat(strings.TrimSpace(ln.Quantity))
+					if qErr != nil || qtyRat.Sign() <= 0 {
+						qtyRat = big.NewRat(1, 1)
+					}
+					if _, ok := participantQty[pk]; !ok {
+						participantQty[pk] = new(big.Rat)
+					}
+					shareVal := big.NewRat(val, 1)
+					lineTotRat := big.NewRat(*ln.LineTotalMinor, 1)
+					if *ln.LineTotalMinor > 0 {
+						frac := new(big.Rat).Quo(shareVal, lineTotRat)
+						participantQty[pk].Add(participantQty[pk], new(big.Rat).Mul(qtyRat, frac))
+					} else {
+						participantQty[pk].Add(participantQty[pk], qtyRat)
+					}
+				}
+			}
+		}
+
+		// Apply shared fee_policy to any unallocated fee/delivery lines using exact Hamilton rounding.
+		if facts.SplitEnabled && facts.FeePolicy != "" {
+			for i := range facts.Lines {
+				ln := &facts.Lines[i]
+				if (ln.Kind != "fee" && ln.Kind != "delivery") || len(ln.Allocations) > 0 || ln.LineTotalMinor == nil || *ln.LineTotalMinor <= 0 {
+					continue
+				}
+				derived := deriveFeeLineAllocations(facts.FeePolicy, facts.Funding, participantRefs, participantValue, participantQty)
+				if len(derived) == 0 {
+					continue
+				}
+				resolved, err := resolveAllocationSlice(*ln.LineTotalMinor, derived)
+				if err != nil {
+					report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("fee line %q (%s): %v", ln.Description, facts.FeePolicy, err))
+					continue
+				}
+				for j := range derived {
+					val := resolved[j].ResolvedMinor
+					pk := partyKey(derived[j].Participant)
+					report.AllocationByParty[pk] += val
+					report.AllocatedSumMinor += val
+				}
 			}
 		}
 	} else if len(facts.Allocations) > 0 {
