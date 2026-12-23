@@ -11,12 +11,19 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"path/filepath"
 	"strings"
 
 	"github.com/arran4/records/internal/db/sqlc"
 	"github.com/arran4/records/internal/domain"
 	"github.com/arran4/records/internal/storage"
+)
+
+const (
+	maxImageSourceBytes     = 25 << 20
+	maxImageDecodeDimension = 12000
+	maxImageDecodePixels    = 48_000_000
 )
 
 type CropBox struct {
@@ -70,6 +77,13 @@ func (s *Records) SelectPreferredAttachment(ctx context.Context, actor *domain.A
 	err := s.withTx(ctx, func(q *sqlc.Queries) error {
 		if _, _, err := requireCaseVisible(ctx, q, actor, caseID); err != nil {
 			return err
+		}
+		state, err := s.loadCaseRevisionStateTx(ctx, q, caseID)
+		if err != nil {
+			return err
+		}
+		if state.ApprovalState == domain.StateArchived {
+			return domain.ConflictError("case_archived", "record is archived", nil)
 		}
 		row, err := q.GetAttachmentByIDAndCase(ctx, sqlc.GetAttachmentByIDAndCaseParams{
 			ID:     attachmentID,
@@ -148,12 +162,33 @@ func (s *Records) CreateDerivedImagePreview(ctx context.Context, actor *domain.A
 		}
 	}
 
+	state, err := s.loadCaseRevisionStateTx(ctx, s.q, caseID)
+	if err != nil {
+		return nil, err
+	}
+	if state.ApprovalState == domain.StateArchived {
+		return nil, domain.ConflictError("case_archived", "record is archived", nil)
+	}
 	att, f, err := s.OpenAttachment(ctx, actor, caseID, sourceAttachmentID)
 	if err != nil {
 		return nil, err
 	}
-	img, _, err := image.Decode(f)
+	raw, err := io.ReadAll(io.LimitReader(f, maxImageSourceBytes+1))
 	_ = f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("read source attachment: %w", err)
+	}
+	if len(raw) > maxImageSourceBytes {
+		return nil, domain.ValidationError("image_too_large", fmt.Sprintf("source image exceeds %d byte decode limit", maxImageSourceBytes), nil)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, domain.ValidationError("unsupported_image", "source attachment is not a decodable JPEG or PNG image: "+err.Error(), nil)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDecodeDimension || cfg.Height > maxImageDecodeDimension || int64(cfg.Width)*int64(cfg.Height) > maxImageDecodePixels {
+		return nil, domain.ValidationError("image_too_large", fmt.Sprintf("source image dimensions %dx%d exceed safe decode limits", cfg.Width, cfg.Height), nil)
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, domain.ValidationError("unsupported_image", "source attachment is not a decodable JPEG or PNG image: "+err.Error(), nil)
 	}

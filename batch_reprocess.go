@@ -92,7 +92,10 @@ func (s *Records) BatchReprocessRecords(ctx context.Context, actor *domain.Actor
 	}
 
 	for _, c := range listed.Items {
-		title := strings.TrimSpace(c.Facts.VendorName)
+		title := strings.TrimSpace(c.Facts.Title)
+		if title == "" {
+			title = strings.TrimSpace(c.Facts.VendorName)
+		}
 		if title == "" {
 			title = strings.TrimSpace(c.CaptureNote)
 		}
@@ -141,9 +144,37 @@ func (s *Records) BatchReprocessRecords(ctx context.Context, actor *domain.Actor
 
 		var taskID string
 		qErr := s.withTx(ctx, func(q *sqlc.Queries) error {
+			if _, _, vErr := requireCaseVisible(ctx, q, actor, c.ID); vErr != nil {
+				outcome.Status = "excluded"
+				outcome.Reason = "unauthorized"
+				res.ExcludedCount++
+				res.EligibleCount--
+				return nil
+			}
 			state, sErr := s.loadCaseRevisionStateTx(ctx, q, c.ID)
 			if sErr != nil {
 				return sErr
+			}
+			if state.ApprovalState == domain.StateArchived {
+				outcome.Status = "excluded"
+				outcome.Reason = "archived"
+				res.ExcludedCount++
+				res.EligibleCount--
+				return nil
+			}
+			if state.ProcessingMode == domain.ModeHumanOnly {
+				outcome.Status = "excluded"
+				outcome.Reason = "human_only"
+				res.ExcludedCount++
+				res.EligibleCount--
+				return nil
+			}
+			if state.ProcessingMode == domain.ModeHumanFirst && state.AIReleased == 0 {
+				outcome.Status = "excluded"
+				outcome.Reason = "human_first_unreleased"
+				res.ExcludedCount++
+				res.EligibleCount--
+				return nil
 			}
 			if existing, tErr := q.GetActiveAITaskForCase(ctx, c.ID); tErr == nil && (existing.State == "queued" || existing.State == "leased") {
 				taskID = existing.ID
@@ -151,6 +182,7 @@ func (s *Records) BatchReprocessRecords(ctx context.Context, actor *domain.Actor
 				outcome.TaskID = existing.ID
 				outcome.Reason = "active task already exists"
 				res.AlreadyQueuedCount++
+				res.EligibleCount--
 				return nil
 			}
 			kind := "triage"
@@ -178,8 +210,10 @@ func (s *Records) BatchReprocessRecords(ctx context.Context, actor *domain.Actor
 			}); err != nil {
 				return err
 			}
-			if err := q.UpdateCaseAIReleased(ctx, c.ID); err != nil {
-				return err
+			if actor.Kind == domain.ActorHuman && state.AIReleased == 0 {
+				if err := q.UpdateCaseAIReleased(ctx, c.ID); err != nil {
+					return err
+				}
 			}
 			if err := s.updateCaseFactsAndStateTx(ctx, q, c.ID, state.CurrentRevisionID, state.ApprovalState, state.HasPendingProposal, state.InHumanTriage, state.InHumanReview, 1, state.InNeedsInfo, state.Facts, now); err != nil {
 				return err

@@ -223,6 +223,8 @@ type EvidenceDownload struct {
 	TokenHash          string
 	ExpiresAt          string
 	CreatedAt          string
+	CreatedByTokenID   string
+	RevokedAt          sql.NullString
 }
 
 type EvidenceUpload struct {

@@ -7,6 +7,7 @@ package sqlc
 
 import (
 	"context"
+	"database/sql"
 )
 
 const deleteExpiredEvidenceDownloads = `-- name: DeleteExpiredEvidenceDownloads :exec
@@ -19,7 +20,7 @@ func (q *Queries) DeleteExpiredEvidenceDownloads(ctx context.Context, expiresAt 
 }
 
 const getEvidenceDownloadByID = `-- name: GetEvidenceDownloadByID :one
-SELECT id, owner_account_id, created_by_actor_kind, case_id, attachment_id, token_hash, expires_at, created_at FROM evidence_downloads WHERE id = ?
+SELECT id, owner_account_id, created_by_actor_kind, case_id, attachment_id, token_hash, expires_at, created_at, created_by_token_id, revoked_at FROM evidence_downloads WHERE id = ?
 `
 
 func (q *Queries) GetEvidenceDownloadByID(ctx context.Context, id string) (EvidenceDownload, error) {
@@ -34,20 +35,23 @@ func (q *Queries) GetEvidenceDownloadByID(ctx context.Context, id string) (Evide
 		&i.TokenHash,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.CreatedByTokenID,
+		&i.RevokedAt,
 	)
 	return i, err
 }
 
 const insertEvidenceDownload = `-- name: InsertEvidenceDownload :exec
 INSERT INTO evidence_downloads (
-    id, owner_account_id, created_by_actor_kind, case_id, attachment_id, token_hash, expires_at, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    id, owner_account_id, created_by_actor_kind, created_by_token_id, case_id, attachment_id, token_hash, expires_at, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertEvidenceDownloadParams struct {
 	ID                 string
 	OwnerAccountID     string
 	CreatedByActorKind string
+	CreatedByTokenID   string
 	CaseID             string
 	AttachmentID       string
 	TokenHash          string
@@ -60,11 +64,46 @@ func (q *Queries) InsertEvidenceDownload(ctx context.Context, arg InsertEvidence
 		arg.ID,
 		arg.OwnerAccountID,
 		arg.CreatedByActorKind,
+		arg.CreatedByTokenID,
 		arg.CaseID,
 		arg.AttachmentID,
 		arg.TokenHash,
 		arg.ExpiresAt,
 		arg.CreatedAt,
 	)
+	return err
+}
+
+const revokeEvidenceDownloadsByOAuthClient = `-- name: RevokeEvidenceDownloadsByOAuthClient :exec
+UPDATE evidence_downloads
+SET revoked_at = COALESCE(revoked_at, ?)
+WHERE created_by_token_id IN (
+    SELECT 'oauth:' || id FROM oauth_grants WHERE client_id = ?
+)
+`
+
+type RevokeEvidenceDownloadsByOAuthClientParams struct {
+	RevokedAt sql.NullString
+	ClientID  string
+}
+
+func (q *Queries) RevokeEvidenceDownloadsByOAuthClient(ctx context.Context, arg RevokeEvidenceDownloadsByOAuthClientParams) error {
+	_, err := q.db.ExecContext(ctx, revokeEvidenceDownloadsByOAuthClient, arg.RevokedAt, arg.ClientID)
+	return err
+}
+
+const revokeEvidenceDownloadsByTokenID = `-- name: RevokeEvidenceDownloadsByTokenID :exec
+UPDATE evidence_downloads
+SET revoked_at = COALESCE(revoked_at, ?)
+WHERE created_by_token_id = ?
+`
+
+type RevokeEvidenceDownloadsByTokenIDParams struct {
+	RevokedAt        sql.NullString
+	CreatedByTokenID string
+}
+
+func (q *Queries) RevokeEvidenceDownloadsByTokenID(ctx context.Context, arg RevokeEvidenceDownloadsByTokenIDParams) error {
+	_, err := q.db.ExecContext(ctx, revokeEvidenceDownloadsByTokenID, arg.RevokedAt, arg.CreatedByTokenID)
 	return err
 }

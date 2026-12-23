@@ -1037,7 +1037,10 @@ func revokeClientDependentsTx(ctx context.Context, q *sqlc.Queries, clientID, no
 	if err := q.RevokeOAuthAccessTokensByClient(ctx, sqlc.RevokeOAuthAccessTokensByClientParams{RevokedAt: nullStr(now), ClientID: clientID}); err != nil {
 		return err
 	}
-	return q.RevokeOAuthRefreshTokensByClient(ctx, sqlc.RevokeOAuthRefreshTokensByClientParams{RevokedAt: nullStr(now), ClientID: clientID})
+	if err := q.RevokeOAuthRefreshTokensByClient(ctx, sqlc.RevokeOAuthRefreshTokensByClientParams{RevokedAt: nullStr(now), ClientID: clientID}); err != nil {
+		return err
+	}
+	return q.RevokeEvidenceDownloadsByOAuthClient(ctx, sqlc.RevokeEvidenceDownloadsByOAuthClientParams{RevokedAt: nullStr(now), ClientID: clientID})
 }
 
 func revokeGrantTx(ctx context.Context, q *sqlc.Queries, grantID, now string) error {
@@ -1047,7 +1050,10 @@ func revokeGrantTx(ctx context.Context, q *sqlc.Queries, grantID, now string) er
 	if err := q.RevokeOAuthAccessTokensByGrant(ctx, sqlc.RevokeOAuthAccessTokensByGrantParams{RevokedAt: nullStr(now), GrantID: grantID}); err != nil {
 		return err
 	}
-	return q.RevokeOAuthRefreshTokensByGrant(ctx, sqlc.RevokeOAuthRefreshTokensByGrantParams{RevokedAt: nullStr(now), GrantID: grantID})
+	if err := q.RevokeOAuthRefreshTokensByGrant(ctx, sqlc.RevokeOAuthRefreshTokensByGrantParams{RevokedAt: nullStr(now), GrantID: grantID}); err != nil {
+		return err
+	}
+	return q.RevokeEvidenceDownloadsByTokenID(ctx, sqlc.RevokeEvidenceDownloadsByTokenIDParams{RevokedAt: nullStr(now), CreatedByTokenID: "oauth:" + grantID})
 }
 
 func (s *Records) authenticateOAuthClientTx(ctx context.Context, q *sqlc.Queries, clientID, clientSecret string, usedBasic, usedPost bool) (sqlc.OauthClient, error) {

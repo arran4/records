@@ -527,8 +527,9 @@ func (s *Records) RevokeAgentToken(ctx context.Context, actor *domain.Actor, tok
 	if err := requireHuman(actor); err != nil {
 		return err
 	}
+	now := nowUTC()
 	n, err := s.q.RevokeAgentToken(ctx, sqlc.RevokeAgentTokenParams{
-		RevokedAt: nullStr(nowUTC()),
+		RevokedAt: nullStr(now),
 		ID:        tokenID,
 		AccountID: actor.AccountID,
 	})
@@ -538,6 +539,10 @@ func (s *Records) RevokeAgentToken(ctx context.Context, actor *domain.Actor, tok
 	if n == 0 {
 		return domain.NotFoundError("agent token not found")
 	}
+	_ = s.q.RevokeEvidenceDownloadsByTokenID(ctx, sqlc.RevokeEvidenceDownloadsByTokenIDParams{
+		RevokedAt:        nullStr(now),
+		CreatedByTokenID: tokenID,
+	})
 	return nil
 }
 
