@@ -128,11 +128,13 @@ td strong { display: block; font-size: 14px; }
 .review-grid { display: grid; grid-template-columns: minmax(280px, .95fr) minmax(420px, 1.45fr); gap: 14px; align-items: start; }
 .mobile-pane-tabs { display: none; gap: 6px; margin-bottom: 10px; }
 .viewer-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--pane); }
-.viewer-stage { width: 100%; overflow: hidden; display: grid; place-items: center; min-height: 260px; cursor: grab; }
-.viewer-stage:active { cursor: grabbing; }
+.viewer-stage { width: 100%; overflow: hidden; display: grid; place-items: center; min-height: 260px; cursor: default; }
+.viewer-stage.is-pannable { cursor: grab; touch-action: none; }
+.viewer-stage.is-dragging { cursor: grabbing; }
+.viewer-stage img { user-select: none; -webkit-user-drag: none; }
 .pdf-card { width: 100%; padding: 18px; border: 1px solid var(--line); border-radius: 6px; background: var(--pane); display: grid; gap: 8px; }
 @media (min-width: 1024px) {
-  .review-pane { max-height: calc(100vh - 140px); overflow-y: auto; }
+  .review-evidence-pane { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; }
 }
 @media (max-width: 1023px) {
   .mobile-pane-tabs { display: flex; }

@@ -334,6 +334,8 @@ type RecordDetailView struct {
 	AttachMode                 bool
 	Notice                     string
 	Error                      string
+	SplitNotice                string
+	SplitError                 string
 	ConflictNotice             string
 	SuggestedScopeLabel        string
 	SuggestedScopeKind         string

@@ -6,6 +6,8 @@ import {
   extractFragmentMeta,
   getCopyButtonText,
   shouldShowLiveBanner,
+  isSameRecordPath,
+  shouldRenderErrorFragment,
 } from './fragments.js';
 
 test('shouldInterceptLink allows same-origin page links and rejects unsafe cases', () => {
@@ -47,4 +49,20 @@ test('shouldShowLiveBanner only accepts lightweight update hint events', () => {
   assert.equal(shouldShowLiveBanner({ type: 'notification' }, '/records/r1'), true);
   assert.equal(shouldShowLiveBanner({ type: 'other' }, '/inbox'), false);
   assert.equal(shouldShowLiveBanner(null, '/inbox'), false);
+});
+
+test('isSameRecordPath identifies same-record updates and excludes unrelated navigation', () => {
+  assert.equal(isSameRecordPath('/records/abc123', '/records/abc123/draft'), true);
+  assert.equal(isSameRecordPath('/records/abc123/review', '/records/abc123'), true);
+  assert.equal(isSameRecordPath('/records/abc123', '/records/abc123/attachments'), true);
+  assert.equal(isSameRecordPath('/records/abc123', '/records/def456'), false);
+  assert.equal(isSameRecordPath('/records/new', '/records/new'), false);
+  assert.equal(isSameRecordPath('/inbox', '/records/abc123'), false);
+});
+
+test('shouldRenderErrorFragment renders 4xx/5xx HTML fragment bodies instead of generic errors', () => {
+  assert.equal(shouldRenderErrorFragment(400, 'main'), true);
+  assert.equal(shouldRenderErrorFragment(409, 'main'), true);
+  assert.equal(shouldRenderErrorFragment(400, ''), false);
+  assert.equal(shouldRenderErrorFragment(200, 'main'), false);
 });

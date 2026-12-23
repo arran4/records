@@ -83,6 +83,10 @@ export function initEvidenceViewer() {
   const storageKey = 'records.viewer.' + (stage.getAttribute('data-viewer-key') || 'default');
   let state = loadState(storageKey);
 
+  img.draggable = false;
+  img.addEventListener?.('dragstart', (e) => e.preventDefault?.());
+
+  const canPan = () => state.zoom > 1 || state.fit === 'actual' || state.fit === 'width';
   const label = document.getElementById('viewer-zoom-label');
   const apply = () => {
     if (state.fit === 'width') {
@@ -100,6 +104,7 @@ export function initEvidenceViewer() {
     }
     img.style.transform = formatTransform(state);
     img.style.transformOrigin = 'center center';
+    stage.classList?.toggle('is-pannable', canPan());
     if (label) label.textContent = `${Math.round(state.zoom * 100)}%`;
     saveState(storageKey, state);
   };
@@ -146,28 +151,44 @@ export function initEvidenceViewer() {
     });
   });
 
-  // Drag-to-pan only when zoomed in (> 1.0x) so normal scrolling is never hijacked.
+  // Left-button pointer drag-to-pan when zoomed/enlarged so normal page scrolling is never hijacked.
   let dragging = false;
+  let activePointerId = null;
   let startX = 0;
   let startY = 0;
   let origX = 0;
   let origY = 0;
   stage.addEventListener('pointerdown', (e) => {
-    if (state.zoom <= 1 && state.fit !== 'actual') return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!canPan()) return;
+    e.preventDefault?.();
     dragging = true;
+    activePointerId = e.pointerId ?? null;
     startX = e.clientX;
     startY = e.clientY;
     origX = state.panX;
     origY = state.panY;
-    stage.setPointerCapture?.(e.pointerId);
+    stage.classList?.add('is-dragging');
+    if (activePointerId !== null) stage.setPointerCapture?.(activePointerId);
   });
   stage.addEventListener('pointermove', (e) => {
     if (!dragging) return;
+    if (activePointerId !== null && (e.pointerId ?? null) !== activePointerId) return;
     state.panX = origX + (e.clientX - startX);
     state.panY = origY + (e.clientY - startY);
     apply();
   });
-  const endDrag = () => { dragging = false; };
+  const endDrag = (e) => {
+    if (!dragging) return;
+    const pid = e?.pointerId ?? activePointerId;
+    dragging = false;
+    activePointerId = null;
+    stage.classList?.remove('is-dragging');
+    if (pid !== null && stage.hasPointerCapture?.(pid)) {
+      stage.releasePointerCapture?.(pid);
+    }
+  };
   stage.addEventListener('pointerup', endDrag);
   stage.addEventListener('pointercancel', endDrag);
+  stage.addEventListener('lostpointercapture', endDrag);
 }

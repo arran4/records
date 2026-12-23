@@ -34,8 +34,26 @@ func newRequestID() string {
 
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
-	wrote  bool
+	status       int
+	wrote        bool
+	routePattern string
+	errCategory  string
+}
+
+// SetRouteInfo records a low-cardinality route pattern and optional safe error
+// category emitted by downstream sub-routers (such as internal/web).
+func (sr *statusRecorder) SetRouteInfo(pattern, errCategory string) {
+	if pattern != "" {
+		sr.routePattern = pattern
+	}
+	if errCategory != "" && sr.errCategory == "" {
+		sr.errCategory = errCategory
+	}
+}
+
+// Unwrap exposes the underlying ResponseWriter for http.ResponseController.
+func (sr *statusRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
 }
 
 func (sr *statusRecorder) WriteHeader(code int) {
@@ -143,7 +161,10 @@ func (s *Server) requestLoggingMiddleware(next http.Handler) http.Handler {
 		next.ServeHTTP(sr, req)
 
 		durMs := time.Since(start).Milliseconds()
-		route := safeRouteLabel(req)
+		route := sr.routePattern
+		if route == "" {
+			route = safeRouteLabel(req)
+		}
 		if route == "GET /healthz" && sr.status == http.StatusOK {
 			if count, elapsed := s.healthChecks.record(); count != 0 {
 				s.logger().DebugContext(req.Context(), "http.health_checks",
@@ -163,13 +184,17 @@ func (s *Server) requestLoggingMiddleware(next http.Handler) http.Handler {
 		} else if sr.status >= 400 && sr.status != http.StatusUnauthorized {
 			level = slog.LevelWarn
 		}
-		s.logger().Log(req.Context(), level, "http.request",
+		attrs := []any{
 			"request_id", rid,
 			"method", req.Method,
 			"route", route,
 			"status", sr.status,
 			"duration_ms", durMs,
-		)
+		}
+		if sr.errCategory != "" {
+			attrs = append(attrs, "error_category", sr.errCategory)
+		}
+		s.logger().Log(req.Context(), level, "http.request", attrs...)
 		s.logOAuthDiagnostics(req, sr.Header(), sr.status)
 	})
 }

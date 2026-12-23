@@ -49,11 +49,25 @@ test('initEvidenceViewer persists zoom/rotation and pane switch without altering
   const tabDetails = mkBtn({ 'data-pane-tab': 'details' });
   const btnZoomIn = mkBtn({ 'data-viewer-action': 'zoom-in' });
   const btnRotate = mkBtn({ 'data-viewer-action': 'rotate' });
+  const stageListeners = new Map();
+  const captured = new Set();
+  const stageClasses = new Set();
   const stage = {
     getAttribute: (k) => (k === 'data-viewer-key' ? 'rec-1:att-1' : null),
-    addEventListener: () => {},
+    addEventListener: (evt, fn) => { stageListeners.set(evt, fn); },
+    classList: { toggle(c, on) { if (on) stageClasses.add(c); else stageClasses.delete(c); }, add(c) { stageClasses.add(c); }, remove(c) { stageClasses.delete(c); } },
+    setPointerCapture: (id) => { captured.add(id); },
+    hasPointerCapture: (id) => captured.has(id),
+    releasePointerCapture: (id) => { captured.delete(id); },
   };
-  const img = { style: {} };
+  let dragPrevented = false;
+  const img = {
+    style: {},
+    draggable: true,
+    addEventListener: (evt, fn) => {
+      if (evt === 'dragstart') fn({ preventDefault: () => { dragPrevented = true; } });
+    },
+  };
   const label = { textContent: '' };
   const unsavedInput = { value: 'edited unsaved title' };
 
@@ -67,7 +81,24 @@ test('initEvidenceViewer persists zoom/rotation and pane switch without altering
   };
   try {
     initEvidenceViewer();
+    assert.equal(img.draggable, false);
+    assert.equal(dragPrevented, true);
+    assert.equal(stageClasses.has('is-pannable'), false);
     handlers.get('click:zoom-in')();
+    assert.equal(stageClasses.has('is-pannable'), true);
+    // Right-button mouse press must not initiate panning.
+    stageListeners.get('pointerdown')({ pointerType: 'mouse', button: 2, pointerId: 9, clientX: 10, clientY: 10 });
+    assert.equal(stageClasses.has('is-dragging'), false);
+    // Primary left-button drag updates pan and releases capture cleanly on pointerup / cancel.
+    let pdPrevented = false;
+    stageListeners.get('pointerdown')({ pointerType: 'mouse', button: 0, pointerId: 1, clientX: 100, clientY: 120, preventDefault: () => { pdPrevented = true; } });
+    assert.equal(pdPrevented, true);
+    assert.equal(stageClasses.has('is-dragging'), true);
+    assert.equal(captured.has(1), true);
+    stageListeners.get('pointermove')({ pointerId: 1, clientX: 140, clientY: 95 });
+    stageListeners.get('pointerup')({ pointerId: 1 });
+    assert.equal(stageClasses.has('is-dragging'), false);
+    assert.equal(captured.has(1), false);
     handlers.get('click:rotate')();
     handlers.get('click:evidence')();
     assert.equal(grid.getAttribute('data-active-pane'), 'evidence');
@@ -75,7 +106,15 @@ test('initEvidenceViewer persists zoom/rotation and pane switch without altering
     assert.equal(unsavedInput.value, 'edited unsaved title');
     const saved = JSON.parse(store.get('records.viewer.rec-1:att-1'));
     assert.equal(saved.zoom, 1.25);
+    assert.equal(saved.panX, 40);
+    assert.equal(saved.panY, -25);
     assert.equal(saved.rotate, 90);
+    // Cancel also ends drag and releases capture.
+    stageListeners.get('pointerdown')({ pointerType: 'mouse', button: 0, pointerId: 2, clientX: 10, clientY: 10, preventDefault: () => {} });
+    assert.equal(stageClasses.has('is-dragging'), true);
+    stageListeners.get('pointercancel')({ pointerId: 2 });
+    assert.equal(stageClasses.has('is-dragging'), false);
+    assert.equal(captured.has(2), false);
     handlers.get('click:details')();
     assert.equal(grid.getAttribute('data-active-pane'), 'details');
     assert.equal(unsavedInput.value, 'edited unsaved title');
