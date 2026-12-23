@@ -266,19 +266,24 @@
         <div class="pad stack">
           {{if $d.Lines}}
           {{range $d.Lines}}
-          <div class="line-card row wrap">
-            <input type="hidden" name="line_id" value="{{.ID}}">
-            <select class="small-input" name="line_kind" aria-label="Line kind">
-              <option value=""{{if eq .Kind ""}} selected{{end}}>item</option>
-              <option value="discount"{{if eq .Kind "discount"}} selected{{end}}>discount</option>
-              <option value="adjustment"{{if eq .Kind "adjustment"}} selected{{end}}>adjustment</option>
-            </select>
-            <input class="small-input" style="flex:2;min-width:140px" name="line_desc" value="{{.Desc}}" placeholder="Item description">
-            <input class="small-input" style="flex:1;min-width:120px" name="line_normalized" value="{{.NormalizedName}}" placeholder="Normalized name">
-            <input class="small-input" style="flex:1;min-width:120px" name="line_observed" value="{{.ObservedDescription}}" placeholder="Verbatim receipt text">
-            <input class="small-input" style="width:65px" name="line_qty" value="{{.Qty}}" placeholder="Qty">
-            <input class="small-input" style="width:100px" name="line_total" value="{{.TotalInput}}" placeholder="0.00">
-            <button type="submit" name="submit_action" value="remove_line:{{.Index}}" title="Remove line">×</button>
+          <div class="line-card stack" style="gap:4px">
+            <div class="row wrap">
+              <input type="hidden" name="line_id" value="{{.ID}}">
+              <select class="small-input" name="line_kind" aria-label="Line kind">
+                <option value=""{{if eq .Kind ""}} selected{{end}}>item</option>
+                <option value="discount"{{if eq .Kind "discount"}} selected{{end}}>discount</option>
+                <option value="adjustment"{{if eq .Kind "adjustment"}} selected{{end}}>adjustment</option>
+              </select>
+              <input class="small-input" style="flex:2;min-width:140px" name="line_desc" value="{{.Desc}}" placeholder="Item description">
+              <input class="small-input" style="flex:1;min-width:120px" name="line_normalized" value="{{.NormalizedName}}" placeholder="Normalized name">
+              <input class="small-input" style="flex:1;min-width:120px" name="line_observed" value="{{.ObservedDescription}}" placeholder="Verbatim receipt text">
+              <input class="small-input" style="width:65px" name="line_qty" value="{{.Qty}}" placeholder="Qty">
+              <input class="small-input" style="width:100px" name="line_total" value="{{.TotalInput}}" placeholder="0.00">
+              <button type="submit" name="submit_action" value="remove_line:{{.Index}}" title="Remove line">×</button>
+            </div>
+            {{if or .AllocationSummary .MetaSummary}}
+            <small class="muted">{{if .AllocationSummary}}<b>{{.AllocationSummary}}</b>{{end}}{{if and .AllocationSummary .MetaSummary}} · {{end}}{{.MetaSummary}}</small>
+            {{end}}
           </div>
           {{end}}
           {{else}}
