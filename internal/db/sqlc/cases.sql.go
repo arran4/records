@@ -214,7 +214,7 @@ func (q *Queries) GetCaseCurrentRevisionID(ctx context.Context, id string) (stri
 }
 
 const getCaseDismissState = `-- name: GetCaseDismissState :one
-SELECT id, dismissed_at, dismiss_reason, COALESCE(pre_dismiss_state_json, '') AS pre_dismiss_state_json,
+SELECT id, current_revision_id, dismissed_at, dismiss_reason, COALESCE(pre_dismiss_state_json, '') AS pre_dismiss_state_json,
        approval_state, processing_mode, ai_released,
        in_human_triage, in_human_review, in_ai_processing, in_needs_info
 FROM cases
@@ -223,6 +223,7 @@ WHERE id = ?
 
 type GetCaseDismissStateRow struct {
 	ID                  string
+	CurrentRevisionID   string
 	DismissedAt         sql.NullString
 	DismissReason       string
 	PreDismissStateJson string
@@ -240,6 +241,7 @@ func (q *Queries) GetCaseDismissState(ctx context.Context, id string) (GetCaseDi
 	var i GetCaseDismissStateRow
 	err := row.Scan(
 		&i.ID,
+		&i.CurrentRevisionID,
 		&i.DismissedAt,
 		&i.DismissReason,
 		&i.PreDismissStateJson,

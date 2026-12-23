@@ -152,7 +152,7 @@ AND (
 AND (sqlc.arg(agent_only) = 0 OR (c.processing_mode = 'normal' OR (c.processing_mode = 'human_first' AND c.ai_released = 1)));
 
 -- name: GetCaseDismissState :one
-SELECT id, dismissed_at, dismiss_reason, COALESCE(pre_dismiss_state_json, '') AS pre_dismiss_state_json,
+SELECT id, current_revision_id, dismissed_at, dismiss_reason, COALESCE(pre_dismiss_state_json, '') AS pre_dismiss_state_json,
        approval_state, processing_mode, ai_released,
        in_human_triage, in_human_review, in_ai_processing, in_needs_info
 FROM cases
