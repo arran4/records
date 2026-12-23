@@ -83,8 +83,14 @@ func TestDismissAndRestoreRecordLifecycleAndLedgerSafety(t *testing.T) {
 		t.Fatalf("expected claimed task with lease, got %+v", prep)
 	}
 
+	// Optimistic BaseRevisionID conflict check on dismiss.
+	if _, err := svc.DismissRecord(ctx, owner, dup.ID, records.DismissRecordInput{BaseRevisionID: "stale-rev"}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected revision conflict on stale dismiss BaseRevisionID, got %v", err)
+	}
+
 	// 2. Dismiss while agent holds active lease; verify hidden from active inbox and visible in Trash.
-	dismissed, err := svc.DismissRecord(ctx, owner, dup.ID, records.DismissRecordInput{Reason: "duplicate"})
+	staleLeaseID := prep.LeaseID
+	dismissed, err := svc.DismissRecord(ctx, owner, dup.ID, records.DismissRecordInput{Reason: "duplicate", BaseRevisionID: dup.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,24 +132,67 @@ func TestDismissAndRestoreRecordLifecycleAndLedgerSafety(t *testing.T) {
 	// Late proposal from agent on dismissed record must fail safely without mutating/requeuing.
 	_, err = svc.SubmitProposal(ctx, agentNoDismiss, dup.ID, records.SubmitProposalInput{
 		BaseRevisionID: dup.RevisionID,
-		LeaseID:        prep.LeaseID,
+		LeaseID:        staleLeaseID,
 		Facts:          dup.Facts,
 	})
 	if err == nil || !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("expected conflict on late proposal for dismissed record, got %v", err)
 	}
 
-	// 3. Restore recovers active inbox visibility safely and is idempotent.
-	restored, err := svc.RestoreRecord(ctx, owner, dup.ID, records.RestoreRecordInput{})
+	// Optimistic BaseRevisionID conflict check on restore.
+	if _, err := svc.RestoreRecord(ctx, owner, dup.ID, records.RestoreRecordInput{BaseRevisionID: "stale-rev"}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected revision conflict on stale restore BaseRevisionID, got %v", err)
+	}
+
+	// 3. Restore recovers active inbox visibility AND recreates a fresh queued AI task transactionally.
+	restored, err := svc.RestoreRecord(ctx, owner, dup.ID, records.RestoreRecordInput{BaseRevisionID: dup.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if restored.IsDismissed {
 		t.Fatalf("expected restored record to clear IsDismissed")
 	}
+	// Repeated restore is idempotent and must NOT duplicate AI tasks.
 	if _, err := svc.RestoreRecord(ctx, owner, dup.ID, records.RestoreRecordInput{}); err != nil {
 		t.Fatalf("repeat restore should be idempotent, got %v", err)
 	}
+	tasksAfterRestore, err := svc.ListAITasks(ctx, agentNoDismiss, records.ListAITasksFilter{View: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasksAfterRestore) != 1 || tasksAfterRestore[0].Task.CaseID != dup.ID || tasksAfterRestore[0].Task.State != "queued" {
+		t.Fatalf("expected exactly 1 fresh queued task after restore, got %+v", tasksAfterRestore)
+	}
+
+	// Stale lease MUST still be rejected after restore!
+	if _, err := svc.SubmitProposal(ctx, agentNoDismiss, dup.ID, records.SubmitProposalInput{
+		BaseRevisionID: dup.RevisionID,
+		LeaseID:        staleLeaseID,
+		Facts:          dup.Facts,
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("stale lease must be rejected even after restore, got %v", err)
+	}
+
+	// Next-record iterator claims the restored task with a FRESH lease ID.
+	nextRes, err := svc.PrepareNextRecordForAIProcessing(ctx, agentNoDismiss, records.PrepareNextRecordInput{View: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nextRes.QueueEmpty || nextRes.Record == nil || nextRes.Record.RecordID != dup.ID {
+		t.Fatalf("expected PrepareNextRecordForAIProcessing to claim restored record, got %+v", nextRes)
+	}
+	if nextRes.Record.LeaseID == "" || nextRes.Record.LeaseID == staleLeaseID {
+		t.Fatalf("expected fresh lease ID distinct from stale lease %q, got %q", staleLeaseID, nextRes.Record.LeaseID)
+	}
+	// Fresh lease can submit a proposal cleanly.
+	if _, err := svc.SubmitProposal(ctx, agentNoDismiss, dup.ID, records.SubmitProposalInput{
+		BaseRevisionID: nextRes.Record.RevisionID,
+		LeaseID:        nextRes.Record.LeaseID,
+		Facts:          domain.RecordFacts{DocumentKind: domain.KindReceipt, Currency: "AUD", VendorName: "Coffee Co"},
+	}); err != nil {
+		t.Fatalf("expected fresh lease proposal to succeed, got %v", err)
+	}
+
 	activeAfter, err := svc.ListCases(ctx, owner, records.ListCasesFilter{View: "all"})
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +201,7 @@ func TestDismissAndRestoreRecordLifecycleAndLedgerSafety(t *testing.T) {
 		t.Fatalf("expected restored record back in active inbox, got %d", len(activeAfter.Items))
 	}
 
-	// 4. human_only record never releases to AI on dismiss -> restore.
+	// 4. human_only AND unreleased human_first records never release or queue AI tasks on dismiss -> restore.
 	hoRes, err := svc.CaptureCases(ctx, owner, records.CaptureCaseInput{
 		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
 		ProcessingMode: domain.ModeHumanOnly,
@@ -171,6 +220,32 @@ func TestDismissAndRestoreRecordLifecycleAndLedgerSafety(t *testing.T) {
 	}
 	if hoRestored.AIEligible {
 		t.Fatalf("human_only record must never become AI eligible after restore")
+	}
+	hfRes, err := svc.CaptureCases(ctx, owner, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeHumanFirst,
+		CaptureNote:    "Private human-first",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hf := hfRes[0]
+	if _, err := svc.DismissRecord(ctx, owner, hf.ID, records.DismissRecordInput{}); err != nil {
+		t.Fatal(err)
+	}
+	hfRestored, err := svc.RestoreRecord(ctx, owner, hf.ID, records.RestoreRecordInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hfRestored.AIEligible {
+		t.Fatalf("unreleased human_first record must never become AI eligible after restore")
+	}
+	tasksAfterPriv, err := svc.ListAITasks(ctx, agentNoDismiss, records.ListAITasksFilter{View: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasksAfterPriv) != 0 {
+		t.Fatalf("human_only/unreleased human_first restore must not queue AI tasks, got %+v", tasksAfterPriv)
 	}
 
 	// 5. Dismissing an approved/posted record leaves group ledger balances completely unchanged.
