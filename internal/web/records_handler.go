@@ -359,6 +359,44 @@ func (h *appHandler) renderRecordDetail(
 		if ln.LineTotalMinor != nil {
 			totIn = money.FormatMinor(*ln.LineTotalMinor, cur)
 		}
+		var allocParts []string
+		for _, a := range ln.Allocations {
+			lbl := partyLabels[string(a.Participant.Kind)+":"+a.Participant.ID]
+			if lbl == "" {
+				lbl = a.Participant.ID
+			}
+			switch a.Method {
+			case "percent":
+				allocParts = append(allocParts, lbl+" "+a.Value+"%")
+			case "amount":
+				allocParts = append(allocParts, lbl+" "+cur+" "+a.Value)
+			default:
+				allocParts = append(allocParts, lbl+" ("+a.Value+" share)")
+			}
+		}
+		allocSummary := ""
+		if len(allocParts) > 0 {
+			allocSummary = "Per-item split: " + strings.Join(allocParts, ", ") + " (preserved on save)"
+		}
+		var metaParts []string
+		if ln.SKU != "" {
+			metaParts = append(metaParts, "SKU "+ln.SKU)
+		}
+		if ln.Unit != "" {
+			metaParts = append(metaParts, "unit "+ln.Unit)
+		}
+		if ln.UnitPriceMinor != nil {
+			metaParts = append(metaParts, "unit price "+cur+" "+money.FormatMinor(*ln.UnitPriceMinor, cur))
+		}
+		if ln.TaxMinor != nil {
+			metaParts = append(metaParts, "tax "+cur+" "+money.FormatMinor(*ln.TaxMinor, cur))
+		}
+		if ln.DiscountMinor != nil {
+			metaParts = append(metaParts, "discount "+cur+" "+money.FormatMinor(*ln.DiscountMinor, cur))
+		}
+		if len(ln.Attributes) > 0 {
+			metaParts = append(metaParts, fmt.Sprintf("%d attr(s)", len(ln.Attributes)))
+		}
 		lineViews = append(lineViews, LineItemView{
 			Index:               i,
 			ID:                  ln.ID,
@@ -368,6 +406,8 @@ func (h *appHandler) renderRecordDetail(
 			NormalizedName:      ln.NormalizedName,
 			Qty:                 ln.Quantity,
 			TotalInput:          totIn,
+			AllocationSummary:   allocSummary,
+			MetaSummary:         strings.Join(metaParts, " · "),
 		})
 	}
 	fundingViews := make([]FundingRowView, 0, len(facts.Funding))
@@ -682,8 +722,16 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 	}
 	facts.Title = strings.TrimSpace(r.FormValue("title"))
 	facts.Itemisation = strings.TrimSpace(r.FormValue("itemisation"))
+	prevVendorName := facts.VendorName
+	prevVendorLoc := facts.VendorLocationName
 	facts.VendorName = strings.TrimSpace(r.FormValue("vendor_name"))
 	facts.VendorLocationName = strings.TrimSpace(r.FormValue("vendor_location_name"))
+	if facts.VendorName != prevVendorName {
+		facts.VendorID = ""
+		facts.VendorLocationID = ""
+	} else if facts.VendorLocationName != prevVendorLoc {
+		facts.VendorLocationID = ""
+	}
 	facts.RecordDate = strings.TrimSpace(r.FormValue("record_date"))
 	facts.PaymentDate = strings.TrimSpace(r.FormValue("payment_date"))
 	facts.Reference = strings.TrimSpace(r.FormValue("reference"))
@@ -711,6 +759,15 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 		facts.TotalMinor = &m
 	}
 
+	// Index existing lines by stable ID so unseen metadata (SKU, unit, unit price,
+	// tax, discount, attributes, and per-item allocations) is preserved across SSR edits.
+	existingLinesByID := make(map[string]domain.LineItem, len(base.Lines))
+	for _, el := range base.Lines {
+		if el.ID != "" {
+			existingLinesByID[el.ID] = el
+		}
+	}
+
 	// Lines
 	lineIDs := r.Form["line_id"]
 	lineKinds := r.Form["line_kind"]
@@ -728,9 +785,13 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 		}
 		lines := make([]domain.LineItem, 0, n)
 		for i := 0; i < n; i++ {
-			ln := domain.LineItem{}
+			var ln domain.LineItem
 			if i < len(lineIDs) && strings.TrimSpace(lineIDs[i]) != "" {
-				ln.ID = strings.TrimSpace(lineIDs[i])
+				lid := strings.TrimSpace(lineIDs[i])
+				if prev, ok := existingLinesByID[lid]; ok {
+					ln = prev
+				}
+				ln.ID = lid
 			} else {
 				ln.ID = id.New()
 			}
@@ -762,6 +823,8 @@ func parseFactsFromForm(r *http.Request, base domain.RecordFacts) (domain.Record
 					return facts, fmt.Errorf("line %d total: %w", i+1, err)
 				}
 				ln.LineTotalMinor = &m
+			} else if i < len(lineTotals) {
+				ln.LineTotalMinor = nil
 			}
 			lines = append(lines, ln)
 		}

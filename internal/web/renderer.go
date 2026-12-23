@@ -198,6 +198,8 @@ type LineItemView struct {
 	NormalizedName      string
 	Qty                 string
 	TotalInput          string
+	AllocationSummary   string
+	MetaSummary         string
 }
 
 // FundingRowView represents one merchant payment/funding row.
