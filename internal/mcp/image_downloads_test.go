@@ -80,7 +80,6 @@ func TestLargeJPEG_BoundedImagePreviewAndSignedDownload_NoDuplication(t *testing
 	}
 
 	now := time.Now().UTC()
-	var tsURL string
 	svc, err := records.New(ctx, sqlDB, blobs, records.Config{
 		UploadTTL: 5 * time.Minute,
 		Now:       func() time.Time { return now },
@@ -96,9 +95,22 @@ func TestLargeJPEG_BoundedImagePreviewAndSignedDownload_NoDuplication(t *testing
 		Logger:         logger,
 		MCPHandler:     mcpserver.NewHTTPHandler(svc),
 	})
-	ts := httptest.NewServer(srv)
-	t.Cleanup(ts.Close)
-	tsURL = ts.URL
+	baseURL := "http://in-process.test"
+	inProcClient := &http.Client{Transport: &inProcRoundTripper{handler: srv}}
+	connectInProc := func(token string) *mcp.ClientSession {
+		t.Helper()
+		client := mcp.NewClient(&mcp.Implementation{Name: "img-dl-test", Version: "1"}, nil)
+		session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{
+			Endpoint:             baseURL + "/mcp",
+			HTTPClient:           &http.Client{Transport: &inProcRoundTripper{handler: srv, token: token}},
+			DisableStandaloneSSE: true,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+		return session
+	}
 
 	youAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
 		Email:       "img@example.test",
@@ -146,7 +158,7 @@ func TestLargeJPEG_BoundedImagePreviewAndSignedDownload_NoDuplication(t *testing
 	}
 
 	// 1. Default records_read_attachment returns bounded native ImageContent + download_url and NO StructuredContent.
-	s := connectMCP(t, tsURL, rawTok)
+	s := connectInProc(rawTok)
 	res, err := s.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "records_read_attachment",
 		Arguments: map[string]any{"record_id": rec.ID, "attachment_id": origAtt.ID},
@@ -193,7 +205,7 @@ func TestLargeJPEG_BoundedImagePreviewAndSignedDownload_NoDuplication(t *testing
 		t.Fatalf("unexpected download_url: %q", dlRel)
 	}
 	sigVal := dlRel[strings.Index(dlRel, "sig=")+4:]
-	dlResp, err := http.Get(tsURL + dlRel)
+	dlResp, err := inProcClient.Get(baseURL + dlRel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,12 +223,12 @@ func TestLargeJPEG_BoundedImagePreviewAndSignedDownload_NoDuplication(t *testing
 	}
 
 	// 3. Invalid / missing signatures rejected.
-	badResp, _ := http.Get(tsURL + dlRel[:strings.Index(dlRel, "sig=")] + "sig=wrong")
+	badResp, _ := inProcClient.Get(baseURL + dlRel[:strings.Index(dlRel, "sig=")] + "sig=wrong")
 	_ = badResp.Body.Close()
 	if badResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("invalid sig = %d, want 401", badResp.StatusCode)
 	}
-	noSigResp, _ := http.Get(tsURL + dlRel[:strings.Index(dlRel, "?")])
+	noSigResp, _ := inProcClient.Get(baseURL + dlRel[:strings.Index(dlRel, "?")])
 	_ = noSigResp.Body.Close()
 	if noSigResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("missing sig = %d, want 401", noSigResp.StatusCode)
@@ -250,7 +262,7 @@ func TestLargeJPEG_BoundedImagePreviewAndSignedDownload_NoDuplication(t *testing
 	}
 
 	// 6. Preview-only token cannot issue a download link for RoleOriginal!
-	sPrev := connectMCP(t, tsURL, prevOnlyTok)
+	sPrev := connectInProc(prevOnlyTok)
 	prevErrRes, err := sPrev.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "records_prepare_evidence_download",
 		Arguments: map[string]any{"record_id": rec.ID, "attachment_id": origAtt.ID},
@@ -263,7 +275,7 @@ func TestLargeJPEG_BoundedImagePreviewAndSignedDownload_NoDuplication(t *testing
 	if _, err := svc.SetProcessingMode(ctx, human, rec.ID, domain.ModeHumanOnly); err != nil {
 		t.Fatal(err)
 	}
-	hoResp, _ := http.Get(tsURL + dlRel)
+	hoResp, _ := inProcClient.Get(baseURL + dlRel)
 	_ = hoResp.Body.Close()
 	if hoResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("human_only download = %d, want 403", hoResp.StatusCode)
@@ -274,7 +286,7 @@ func TestLargeJPEG_BoundedImagePreviewAndSignedDownload_NoDuplication(t *testing
 		t.Fatal(err)
 	}
 	now = now.Add(10 * time.Minute)
-	expResp, _ := http.Get(tsURL + dlRel)
+	expResp, _ := inProcClient.Get(baseURL + dlRel)
 	_ = expResp.Body.Close()
 	if expResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expired download = %d, want 401", expResp.StatusCode)
@@ -299,11 +311,26 @@ func TestLargeJPEG_BoundedImagePreviewAndSignedDownload_NoDuplication(t *testing
 			}
 		}
 	}
-	revResp, _ := http.Get(tsURL + dlRel)
+	revResp, _ := inProcClient.Get(baseURL + dlRel)
 	_ = revResp.Body.Close()
 	if revResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("revoked token download = %d, want 401", revResp.StatusCode)
 	}
+}
+
+type inProcRoundTripper struct {
+	handler http.Handler
+	token   string
+}
+
+func (rt *inProcRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	if rt.token != "" {
+		clone.Header.Set("Authorization", "Bearer "+rt.token)
+	}
+	rec := httptest.NewRecorder()
+	rt.handler.ServeHTTP(rec, clone)
+	return rec.Result(), nil
 }
 
 func TestMCPImagePreview_RejectsDecompressionBomb(t *testing.T) {

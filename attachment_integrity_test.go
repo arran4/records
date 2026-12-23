@@ -188,8 +188,6 @@ func TestAttachmentPreflightCleanupAndErrorClassification(t *testing.T) {
 		t.Fatal(err)
 	}
 	apiSrv := api.NewServer(svc, api.ServerConfig{MaxUploadBytes: 1024})
-	ts := httptest.NewServer(apiSrv)
-	defer ts.Close()
 
 	upload := func(data []byte) (int, map[string]any) {
 		t.Helper()
@@ -201,17 +199,14 @@ func TestAttachmentPreflightCleanupAndErrorClassification(t *testing.T) {
 		}
 		_, _ = fw.Write(data)
 		_ = mw.Close()
-		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/cases", &buf)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/cases", &buf)
 		req.Header.Set("Content-Type", mw.FormDataContentType())
 		req.Header.Set("Authorization", "Bearer "+tokRaw)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
+		rec := httptest.NewRecorder()
+		apiSrv.ServeHTTP(rec, req)
 		var out map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&out)
-		return resp.StatusCode, out
+		_ = json.NewDecoder(rec.Body).Decode(&out)
+		return rec.Code, out
 	}
 
 	if _, err := svc.AttachFile(ctx, owner, records.AttachFileInput{
