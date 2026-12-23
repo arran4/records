@@ -129,6 +129,11 @@ type Case struct {
 	SplitEnabled           int64
 	CreatedAt              string
 	UpdatedAt              string
+	DismissedAt            sql.NullString
+	DismissedByAccountID   sql.NullString
+	DismissedByKind        sql.NullString
+	DismissReason          string
+	PreDismissStateJson    sql.NullString
 }
 
 type CaseEvent struct {

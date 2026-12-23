@@ -1,0 +1,61 @@
+{{define "content"}}
+<div class="heading">
+  <div>
+    <h1>Trash</h1>
+    <p>Dismissed inbox items stay here with all attachments, revisions, and ledger entries intact until restored.</p>
+  </div>
+  <div class="row wrap">
+    <a href="/trash" data-fragment class="btn">Refresh</a>
+    <a href="/inbox" data-fragment class="btn">← Back to Inbox</a>
+  </div>
+</div>
+
+{{if .Trash.Notice}}
+<div class="callout" role="status" style="margin-bottom:12px">{{.Trash.Notice}}</div>
+{{end}}
+{{if .Trash.Error}}
+<div class="callout danger" role="alert" style="margin-bottom:12px">{{.Trash.Error}}</div>
+{{end}}
+
+<div class="card">
+  {{if .Trash.Rows}}
+  <div class="table">
+    <table>
+      <thead>
+        <tr>
+          <th>Record</th>
+          <th>Scope</th>
+          <th>Dismissed</th>
+          <th>Reason</th>
+          <th class="num">Total</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Trash.Rows}}
+        <tr>
+          <td>
+            <a href="{{.URL}}" data-fragment><strong>{{.Title}}</strong></a>
+            <small>{{.Subtitle}}</small>
+          </td>
+          <td>{{.ScopeDisplayName}}</td>
+          <td><small>{{.DismissedAt}}</small></td>
+          <td>{{if .DismissReason}}{{.DismissReason}}{{else}}<span class="muted">—</span>{{end}}</td>
+          <td class="num">{{.AmountDisplay}}</td>
+          <td>
+            <form method="post" action="/records/{{.ID}}/restore" data-fragment style="margin:0">
+              <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+              <input type="hidden" name="return_to" value="/trash">
+              <button type="submit" class="btn primary">Restore</button>
+            </form>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty">Trash is empty. Dismissed inbox items appear here and can be restored at any time.</div>
+  {{end}}
+</div>
+{{end}}

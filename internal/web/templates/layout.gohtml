@@ -16,6 +16,7 @@
         <a href="/records" data-fragment data-nav-key="records" class="nav-link{{if eq .ActiveNav "records"}} active{{end}}">All Records</a>
         <a href="/inventory" data-fragment data-nav-key="inventory" class="nav-link{{if eq .ActiveNav "inventory"}} active{{end}}">All Inventory</a>
         <a href="/uncategorized" data-fragment data-nav-key="uncategorized" class="nav-link{{if eq .ActiveNav "uncategorized"}} active{{end}}">Uncategorized</a>
+        <a href="/trash" data-fragment data-nav-key="trash" class="nav-link{{if eq .ActiveNav "trash"}} active{{end}}">Trash{{if gt .TrashCount 0}} <span class="count">{{.TrashCount}}</span>{{end}}</a>
         <a href="/notifications" data-fragment data-nav-key="notifications" class="nav-link{{if eq .ActiveNav "notifications"}} active{{end}}">Notifications{{if gt .UnreadNotifications 0}} <span class="count">{{.UnreadNotifications}}</span>{{end}}</a>
       </nav>
       {{if .Groups}}
@@ -41,6 +42,7 @@
         <a href="/inbox" data-fragment data-nav-key="inbox" class="nav-link{{if eq .ActiveNav "inbox"}} active{{end}}">Inbox</a>
         <a href="/records" data-fragment data-nav-key="records" class="nav-link{{if eq .ActiveNav "records"}} active{{end}}">Records</a>
         <a href="/uncategorized" data-fragment data-nav-key="uncategorized" class="nav-link{{if eq .ActiveNav "uncategorized"}} active{{end}}">Uncategorized</a>
+        <a href="/trash" data-fragment data-nav-key="trash" class="nav-link{{if eq .ActiveNav "trash"}} active{{end}}">Trash</a>
         <a href="/records/new" data-fragment class="nav-link">+ Capture</a>
         <a href="/connections" data-fragment class="nav-link">AI</a>
       </nav>

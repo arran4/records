@@ -48,4 +48,52 @@ func registerWorkflowTools(srv *mcp.Server, svc *records.Records) {
 		}
 		return nil, &DeferTaskOutput{Deferred: true, TaskID: in.TaskID}, nil
 	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_dismiss_record",
+		Description: "Move a record out of active inbox queues into recoverable Trash (requires human or explicit cases:dismiss permission). Never deletes attachments, revisions, or ledger entries. Idempotent.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+		RecordID       string `json:"record_id" jsonschema:"Record UUID to dismiss to Trash"`
+		Reason         string `json:"reason,omitempty" jsonschema:"Optional dismissal reason"`
+		BaseRevisionID string `json:"base_revision_id,omitempty" jsonschema:"Optional revision ID for audit context"`
+	}) (*mcp.CallToolResult, *domainCaseWrapper, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		rec, err := svc.DismissRecord(ctx, actor, in.RecordID, records.DismissRecordInput{
+			Reason:         in.Reason,
+			BaseRevisionID: in.BaseRevisionID,
+		})
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		return nil, &domainCaseWrapper{RecordID: rec.ID, IsDismissed: rec.IsDismissed, DismissedAt: rec.DismissedAt}, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "records_restore_record",
+		Description: "Restore a dismissed record from Trash back to the active workspace (requires human or explicit cases:dismiss permission). Safe and idempotent; never releases human_only records to AI.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+		RecordID       string `json:"record_id" jsonschema:"Record UUID to restore from Trash"`
+		BaseRevisionID string `json:"base_revision_id,omitempty" jsonschema:"Optional revision ID for audit context"`
+	}) (*mcp.CallToolResult, *domainCaseWrapper, error) {
+		actor, err := requireActor(ctx)
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		rec, err := svc.RestoreRecord(ctx, actor, in.RecordID, records.RestoreRecordInput{
+			BaseRevisionID: in.BaseRevisionID,
+		})
+		if err != nil {
+			return nil, nil, formatErr(err)
+		}
+		return nil, &domainCaseWrapper{RecordID: rec.ID, IsDismissed: rec.IsDismissed, DismissedAt: rec.DismissedAt}, nil
+	})
+}
+
+type domainCaseWrapper struct {
+	RecordID    string `json:"record_id"`
+	IsDismissed bool   `json:"is_dismissed"`
+	DismissedAt string `json:"dismissed_at,omitempty"`
 }

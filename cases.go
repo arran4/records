@@ -698,6 +698,8 @@ type ListCasesFilter struct {
 	SortDir          string // desc (default) | asc
 	Cursor           string
 	Limit            int
+	DismissedOnly    bool
+	IncludeDismissed bool
 }
 
 func normalizeExactLabels(in []string) []string {
@@ -829,6 +831,12 @@ func (s *Records) ListCases(ctx context.Context, actor *domain.Actor, f ListCase
 
 	where := []string{scopeWhere}
 	args := append([]any{}, scopeArgs...)
+
+	if f.DismissedOnly {
+		where = append(where, `c.dismissed_at IS NOT NULL`)
+	} else if !f.IncludeDismissed {
+		where = append(where, `c.dismissed_at IS NULL`)
+	}
 
 	switch f.Queue {
 	case "", "all":
@@ -1231,6 +1239,11 @@ func (s *Records) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain
 		return nil, domain.NotFoundError("case not found")
 	}
 	_ = json.Unmarshal([]byte(row.DiscrepancySummaryJson), &c.Discrepancies)
+	if ds, dsErr := q.GetCaseDismissState(ctx, caseID); dsErr == nil && ds.DismissedAt.Valid && ds.DismissedAt.String != "" {
+		c.IsDismissed = true
+		c.DismissedAt = ds.DismissedAt.String
+		c.DismissReason = ds.DismissReason
+	}
 
 	if row.InHumanTriage == 1 {
 		c.QueueMemberships = append(c.QueueMemberships, "human_triage")
