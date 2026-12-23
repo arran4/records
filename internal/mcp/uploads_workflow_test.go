@@ -236,7 +236,7 @@ func TestPresignedEvidenceUploadsPreAndPostCreation(t *testing.T) {
 		t.Fatalf("evidence_status=%v, want retained", capOut["evidence_status"])
 	}
 	caseID := capOut["cases"].([]any)[0].(map[string]any)["id"].(string)
-	if capOut["record_url"] != publicURL+"/?case="+caseID {
+	if capOut["record_url"] != publicURL+"/records/"+caseID {
 		t.Fatalf("unexpected record_url: %v", capOut["record_url"])
 	}
 	persisted, err := svc.GetCase(ctx, human, caseID)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -138,6 +139,26 @@ func (s *Records) AppVersion() string { return s.cfg.AppVersion }
 
 // PublicURL returns the configured public base URL with any trailing slash removed.
 func (s *Records) PublicURL() string { return s.cfg.PublicURL }
+
+// RecordURL returns the canonical human-facing record URL under PublicURL
+// (preserving any configured base path), or "" when PublicURL or recordID is empty.
+func (s *Records) RecordURL(recordID string) string {
+	base := s.cfg.PublicURL
+	rid := strings.TrimSpace(recordID)
+	if base == "" || rid == "" {
+		return ""
+	}
+	return base + "/records/" + url.PathEscape(rid)
+}
+
+// AttachURL returns the canonical human-facing attach URL for an existing record.
+func (s *Records) AttachURL(recordID string) string {
+	rec := s.RecordURL(recordID)
+	if rec == "" {
+		return ""
+	}
+	return rec + "?attach=1"
+}
 
 // AuthorizeCaseAttach verifies that actor holds cases:capture and can access caseID.
 func (s *Records) AuthorizeCaseAttach(ctx context.Context, actor *domain.Actor, caseID string) error {

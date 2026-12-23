@@ -157,7 +157,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/cases/{case_id}/archive", s.withAuth(s.handleArchive))
 
 	s.mux.HandleFunc("GET /api/v1/tasks/ai", s.withAuth(s.handleListAITasks))
+	s.mux.HandleFunc("POST /api/v1/tasks/ai/next", s.withAuth(s.handlePrepareNextAITask))
 	s.mux.HandleFunc("POST /api/v1/tasks/ai/{task_id}/claim", s.withAuth(s.handleClaimAITask))
+	s.mux.HandleFunc("POST /api/v1/tasks/ai/{task_id}/defer", s.withAuth(s.handleDeferAITask))
 
 	s.mux.HandleFunc("GET /api/v1/assets", s.withAuth(s.handleListAssets))
 	s.mux.HandleFunc("POST /api/v1/assets", s.withAuth(s.handleCreateAsset))
