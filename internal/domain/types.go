@@ -615,6 +615,7 @@ type Case struct {
 	HasAIProposal            bool                 `json:"has_ai_proposal"`
 	AIStatus                 string               `json:"ai_status"`
 	QueueMemberships         []string             `json:"queue_memberships"`
+	SystemLabels             []string             `json:"system_labels,omitempty"`
 	AIReleased               bool                 `json:"ai_released"`
 	CaptureNote              string               `json:"capture_note,omitempty"`
 	CaptureProvenance        *Provenance          `json:"capture_provenance,omitempty"`

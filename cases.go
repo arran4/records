@@ -1437,6 +1437,7 @@ func (s *Records) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain
 		}
 	}
 	c.LifecycleStage = computeLifecycleStage(&c)
+	c.SystemLabels = DeriveSystemLabels(&c)
 
 	if evRows, evErr := q.ListCaseEvents(ctx, caseID); evErr == nil {
 		for _, er := range evRows {
@@ -1467,6 +1468,45 @@ func factsPopulated(f domain.RecordFacts) bool {
 		strings.TrimSpace(f.RecordDate) != "" ||
 		f.TotalMinor != nil ||
 		len(f.Lines) > 0
+}
+
+// DeriveSystemLabels returns canonical system labels derived directly from
+// record lifecycle and queue state — never an independent state machine (#123).
+func DeriveSystemLabels(c *domain.Case) []string {
+	if c == nil {
+		return nil
+	}
+	var out []string
+	hasQueue := func(q string) bool {
+		for _, m := range c.QueueMemberships {
+			if m == q {
+				return true
+			}
+		}
+		return false
+	}
+	if hasQueue("ai_processing") {
+		out = append(out, "sys:ai-evaluation")
+	}
+	if hasQueue("human_review") {
+		out = append(out, "sys:human-review")
+	}
+	if hasQueue("needs_information") || c.OpenInfoRequestCount > 0 {
+		out = append(out, "sys:needs-info")
+	}
+	if c.ApprovalState == domain.StateApproved || c.ApprovalState == domain.StateApprovedWithDiscrepancy {
+		out = append(out, "sys:approved")
+	}
+	if c.ApprovalState == domain.StateArchived {
+		out = append(out, "sys:archived")
+	}
+	if c.IsDismissed {
+		out = append(out, "sys:trashed")
+	}
+	if c.ProcessingMode == domain.ModeHumanOnly {
+		out = append(out, "sys:human-only")
+	}
+	return out
 }
 
 func computeLifecycleStage(c *domain.Case) string {

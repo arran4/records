@@ -310,41 +310,69 @@
             </select>
           </label>
           <label class="field">Payment method<input name="payment_method" value="{{$d.PaymentMethod}}" placeholder="Card, EFT, Cash..."></label>
-          <label class="field">Labels (comma-separated)<input name="labels" value="{{$d.LabelsInput}}"></label>
+          <div class="field" style="grid-column:1 / -1">
+            <span style="display:block;font-weight:550;font-size:12px;color:var(--muted)">Labels (set) &amp; System state</span>
+            <input type="hidden" name="labels" value="{{$d.LabelsInput}}">
+            <div class="row wrap" style="justify-content:flex-start;gap:6px;margin-top:6px">
+              {{range $d.UserLabels}}
+              <span class="tag" style="display:inline-flex;align-items:center;gap:4px">
+                <a href="/records?filter=%23{{.}}" data-fragment style="color:inherit;text-decoration:none">#{{.}}</a>
+                <button type="submit" name="submit_action" value="remove_label:{{.}}" class="plain" style="padding:0 3px;line-height:1" aria-label="Remove label {{.}}" title="Remove label">×</button>
+              </span>
+              {{else}}
+              <small class="muted">No user labels yet.</small>
+              {{end}}
+            </div>
+            <div class="row wrap" style="justify-content:flex-start;gap:6px;margin-top:6px">
+              <input class="small-input" style="min-width:160px" name="new_label" placeholder="Add label (e.g. fuel, car-expense)" aria-label="New label">
+              <button type="submit" name="submit_action" value="add_label">+ Add label</button>
+            </div>
+            {{if $d.SystemLabels}}
+            <div class="row wrap" style="justify-content:flex-start;gap:6px;margin-top:6px;align-items:center">
+              <small class="muted">System labels (reflect canonical state):</small>
+              {{range $d.SystemLabels}}
+              <span class="tag {{.TagClass}}" title="System label {{.Key}} — updated via workflow actions">sys: {{.Label}}</span>
+              {{end}}
+            </div>
+            {{end}}
+          </div>
         </div>
         <datalist id="vendorList">{{range $d.Vendors}}<option value="{{.}}">{{end}}</datalist>
-        <div class="pad" style="border-top:1px solid var(--line)">
-          <details{{if $d.Attributes}} open{{end}}>
-            <summary>Record metadata &amp; service identifiers ({{len $d.Attributes}})</summary>
-            <div class="stack" style="margin-top:8px">
-              <small class="muted">Keep customer supply/billing addresses and utility IDs here — never in the merchant branch field.</small>
-              {{range $d.Attributes}}
-              <div class="row wrap" style="gap:6px;align-items:center">
-                <input class="small-input" style="min-width:160px" name="attr_key" value="{{.Key}}" list="attrKeyList" aria-label="Metadata key">
-                <input class="small-input" style="flex:1;min-width:180px" name="attr_value" value="{{.Value}}" aria-label="Metadata value">
-                <input type="hidden" name="attr_orig_value" value="{{.OrigValue}}">
-                <input type="hidden" name="attr_is_typed" value="{{if .IsTyped}}true{{else}}false{{end}}">
-                <input type="hidden" name="attr_prov" value="{{.Provenance}}">
-                {{if .IsTyped}}<span class="tag" title="Typed JSON value preserved unless edited">typed</span>{{end}}
-                {{if .Confidence}}<small class="muted">{{.Confidence}}</small>{{end}}
-                <button type="submit" name="submit_action" value="remove_attr:{{.Key}}" title="Remove metadata">×</button>
-              </div>
-              {{end}}
-              <div class="row wrap" style="gap:6px">
-                <input class="small-input" style="min-width:160px" name="new_attr_key" list="attrKeyList" placeholder="e.g. utility.nmi">
-                <input class="small-input" style="flex:1;min-width:180px" name="new_attr_value" placeholder="Value (e.g. NMI or supply address)">
-                <button type="submit" name="submit_action" value="add_attr">+ Add metadata</button>
-              </div>
-              <datalist id="attrKeyList">
-                <option value="utility.nmi">
-                <option value="utility.account_reference">
-                <option value="service.address">
-                <option value="billing.address">
-                <option value="shipping.address">
-                <option value="customer.name">
-              </datalist>
-            </div>
-          </details>
+        <div class="pad stack" style="border-top:1px solid var(--line);gap:8px">
+          <div class="row wrap" style="align-items:center">
+            <h3 style="margin:0">Metadata &amp; service identifiers ({{len $d.Attributes}})</h3>
+            <small class="muted">Key/value facts — never store full payment credentials or put customer supply addresses in merchant branch.</small>
+          </div>
+          {{range $d.Attributes}}
+          <div class="row wrap" style="gap:6px;align-items:center">
+            <input class="small-input" style="min-width:160px" name="attr_key" value="{{.Key}}" list="attrKeyList" aria-label="Metadata key">
+            <input class="small-input" style="flex:1;min-width:180px" name="attr_value" value="{{.Value}}" aria-label="Metadata value">
+            <input type="hidden" name="attr_orig_value" value="{{.OrigValue}}">
+            <input type="hidden" name="attr_is_typed" value="{{if .IsTyped}}true{{else}}false{{end}}">
+            <input type="hidden" name="attr_prov" value="{{.Provenance}}">
+            {{if .IsTyped}}<span class="tag" title="Typed JSON value preserved unless edited">typed</span>{{end}}
+            {{if .Confidence}}<small class="muted">{{.Confidence}}</small>{{end}}
+            <button type="submit" name="submit_action" value="remove_attr:{{.Key}}" title="Remove metadata">×</button>
+          </div>
+          {{else}}
+          <small class="muted">No metadata attributes yet (e.g. <code>utility.nmi</code>, <code>card.last4</code>, <code>vehicle.odometer</code>, <code>fuel.litres</code>).</small>
+          {{end}}
+          <div class="row wrap" style="gap:6px">
+            <input class="small-input" style="min-width:160px" name="new_attr_key" list="attrKeyList" placeholder="e.g. utility.nmi">
+            <input class="small-input" style="flex:1;min-width:180px" name="new_attr_value" placeholder="Value (e.g. NMI, last 4 digits, odometer, litres)">
+            <button type="submit" name="submit_action" value="add_attr">+ Add metadata</button>
+          </div>
+          <datalist id="attrKeyList">
+            <option value="utility.nmi">
+            <option value="utility.account_reference">
+            <option value="service.address">
+            <option value="billing.address">
+            <option value="shipping.address">
+            <option value="customer.name">
+            <option value="card.last4">
+            <option value="vehicle.odometer">
+            <option value="fuel.litres">
+          </datalist>
         </div>
       </div>
 
