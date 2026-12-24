@@ -206,10 +206,12 @@ type AttachmentView struct {
 
 // PartyOptionView represents a selectable payer or split participant.
 type PartyOptionView struct {
-	Key   string
-	Kind  string
-	ID    string
-	Label string
+	Key        string
+	Kind       string
+	ID         string
+	Label      string
+	Status     string // active | provisional
+	IsOverflow bool
 }
 
 // SplitGroupOption represents an accessible group available as split shorthand.
