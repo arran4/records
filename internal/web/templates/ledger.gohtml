@@ -1,12 +1,20 @@
 {{define "content"}}
 {{$l := .Ledger}}
-<div class="bread"><a href="/groups/{{$l.GroupID}}" data-fragment>← Back to {{$l.GroupDisplayName}}</a> / Balances &amp; payments</div>
 <div class="heading">
   <div>
-    <h1>{{$l.GroupDisplayName}} — Ledger</h1>
-    <p>Authoritative approved split balances, distinct from merchant payments and repayments.</p>
+    <h1>{{$l.GroupDisplayName}}</h1>
+    <p>Currency: {{$l.DefaultCurrency}} · {{$l.MemberCount}} member(s) · Authoritative approved split balances.</p>
+  </div>
+  <div class="row wrap">
+    <a href="/records/new?group={{$l.GroupID}}" data-fragment class="btn primary">+ Capture here</a>
   </div>
 </div>
+
+<nav class="tabs" aria-label="Group sections">
+  {{range $l.SubTabs}}
+  <a href="{{.URL}}" data-fragment class="tab-link{{if .Active}} active{{end}}">{{.Label}}</a>
+  {{end}}
+</nav>
 
 {{if $l.Notice}}<div class="callout" role="status" style="margin-bottom:12px">{{$l.Notice}}</div>{{end}}
 {{if $l.Error}}<div class="callout danger" role="alert" style="margin-bottom:12px">{{$l.Error}}</div>{{end}}

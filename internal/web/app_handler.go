@@ -144,6 +144,9 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("POST /inventory", h.handleInventoryPost)
 
 	h.mux.HandleFunc("GET /groups/{id}", h.handleGroupGet)
+	h.mux.HandleFunc("GET /groups/{id}/records", h.handleGroupRecordsGet)
+	h.mux.HandleFunc("GET /groups/{id}/inventory", h.handleGroupInventoryGet)
+	h.mux.HandleFunc("GET /groups/{id}/rules", h.handleGroupRulesGet)
 	h.mux.HandleFunc("POST /groups/{id}/members", h.handleGroupAddMemberPost)
 	h.mux.HandleFunc("GET /groups/{id}/ledger", h.handleLedgerGet)
 	h.mux.HandleFunc("POST /groups/{id}/repayments", h.handleRepaymentPost)
