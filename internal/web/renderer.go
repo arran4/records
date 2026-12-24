@@ -184,6 +184,7 @@ type AttachmentView struct {
 	HasTransform           bool
 	MimeType               string
 	SizeBytes              int64
+	SizeDisplay            string
 	SHA256                 string
 	ContentURL             string
 	PreviewURL             string
@@ -527,6 +528,8 @@ type LedgerView struct {
 	GroupID           string
 	GroupDisplayName  string
 	DefaultCurrency   string
+	MemberCount       int
+	SubTabs           []TabItem
 	Note              string
 	Balances          []BalanceRowView
 	PairwiseSummaries []PairwiseRowView

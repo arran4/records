@@ -81,7 +81,7 @@
               <small style="display:block">{{.MimeType}}{{if and .IsOriginal (not .IsPreferred)}} · Older version{{end}}{{if .HasTransform}} · Derived{{end}}</small>
             </td>
             <td><span class="tag">{{.Role}}{{if and .IsOriginal .IsPreferred}} ★{{end}}</span></td>
-            <td class="num">{{.SizeBytes}} B</td>
+            <td class="num" title="{{.SizeBytes}} bytes">{{.SizeDisplay}}</td>
             <td>
               <div class="row wrap" style="gap:6px;align-items:center">
                 <a href="{{.PreviewURL}}" data-fragment class="btn">Preview</a>
@@ -129,7 +129,7 @@
     <div class="preview">
       <div class="pdf-card">
         <strong>PDF document: {{$d.ActiveAttachment.Name}}</strong>
-        <small class="muted">{{$d.ActiveAttachment.MimeType}} · {{$d.ActiveAttachment.SizeBytes}} B — not loaded automatically to avoid unsolicited browser downloads.</small>
+        <small class="muted">{{$d.ActiveAttachment.MimeType}} · <span title="{{$d.ActiveAttachment.SizeBytes}} bytes">{{$d.ActiveAttachment.SizeDisplay}}</span> — not loaded automatically to avoid unsolicited browser downloads.</small>
         <div class="row wrap" style="gap:8px;margin-top:4px">
           <a href="{{$d.ActiveAttachment.ContentURL}}" target="_blank" rel="noopener" class="btn primary">Open PDF</a>
           <a href="{{$d.ActiveAttachment.ContentURL}}?download=1" class="btn">Download original</a>
