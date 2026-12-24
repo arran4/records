@@ -469,6 +469,41 @@ func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Reques
 
 	action := strings.TrimSpace(r.FormValue("submit_action"))
 	switch {
+	case action == "add_label":
+		lbl := strings.TrimSpace(r.FormValue("new_label"))
+		if lbl == "" {
+			setWebErrorCategory(w, "validation_error")
+			h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "Label name is required.", "", http.StatusBadRequest)
+			return
+		}
+		if strings.HasPrefix(strings.ToLower(lbl), "sys:") {
+			setWebErrorCategory(w, "validation_error")
+			h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "Labels starting with sys: are reserved for canonical workflow state.", "", http.StatusBadRequest)
+			return
+		}
+		exists := false
+		for _, curLbl := range facts.Labels {
+			if strings.EqualFold(strings.TrimSpace(curLbl), lbl) {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			facts.Labels = append(facts.Labels, lbl)
+		}
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "Added label #"+lbl+" (save draft to persist).", "", "", http.StatusOK)
+		return
+	case strings.HasPrefix(action, "remove_label:"):
+		rm := strings.TrimSpace(strings.TrimPrefix(action, "remove_label:"))
+		var kept []string
+		for _, curLbl := range facts.Labels {
+			if !strings.EqualFold(strings.TrimSpace(curLbl), rm) {
+				kept = append(kept, curLbl)
+			}
+		}
+		facts.Labels = kept
+		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "Removed label #"+rm+" (save draft to persist).", "", "", http.StatusOK)
+		return
 	case action == "add_attr":
 		if facts.Attributes == nil {
 			facts.Attributes = map[string]domain.AttributeValue{}

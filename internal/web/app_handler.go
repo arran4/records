@@ -690,12 +690,47 @@ func toRecordRows(items []domain.Case) []RecordRowView {
 			LifecycleLabel:   lifecycleLabel(c.LifecycleStage),
 			OpenInfoRequests: c.OpenInfoRequestCount,
 			QueueTags:        c.QueueMemberships,
+			Labels:           c.Facts.Labels,
+			SystemLabels:     toSystemLabelViews(c.SystemLabels),
 			AttachmentCount:  len(c.Attachments),
 			SplitEnabled:     c.Facts.SplitEnabled,
 			CopyAIPrompt:     buildCopyAIPrompt(&c),
 		})
 	}
 	return rows
+}
+
+func toSystemLabelViews(keys []string) []SystemLabelView {
+	if len(keys) == 0 {
+		return nil
+	}
+	out := make([]SystemLabelView, 0, len(keys))
+	for _, k := range keys {
+		v := SystemLabelView{Key: k, Label: k, TagClass: ""}
+		switch k {
+		case "sys:ai-evaluation":
+			v.Label = "AI evaluation"
+			v.TagClass = "ai_processing"
+		case "sys:human-review":
+			v.Label = "Human review"
+			v.TagClass = "pending_review"
+		case "sys:needs-info":
+			v.Label = "Needs info"
+			v.TagClass = "needs_information"
+		case "sys:approved":
+			v.Label = "Approved"
+			v.TagClass = "approved"
+		case "sys:archived":
+			v.Label = "Archived"
+		case "sys:trashed":
+			v.Label = "Trashed"
+			v.TagClass = "needs_information"
+		case "sys:human-only":
+			v.Label = "Human only"
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 func shortDate(ts string) string {

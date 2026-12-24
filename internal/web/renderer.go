@@ -37,6 +37,13 @@ type TabItem struct {
 	Active bool
 }
 
+// SystemLabelView renders a canonical workflow-state system label separately from user labels (#123).
+type SystemLabelView struct {
+	Key      string
+	Label    string
+	TagClass string
+}
+
 // RecordRowView is a pre-formatted table row for inbox/records/uncategorized lists.
 type RecordRowView struct {
 	ID               string
@@ -56,6 +63,8 @@ type RecordRowView struct {
 	LifecycleLabel   string
 	OpenInfoRequests int
 	QueueTags        []string
+	Labels           []string
+	SystemLabels     []SystemLabelView
 	AttachmentCount  int
 	SplitEnabled     bool
 	CopyAIPrompt     string
@@ -385,6 +394,8 @@ type RecordDetailView struct {
 	PaymentStatus              string
 	PaymentMethod              string
 	LabelsInput                string
+	UserLabels                 []string
+	SystemLabels               []SystemLabelView
 	Itemisation                string
 	Attributes                 []AttributeRowView
 	SplitEnabled               bool

@@ -59,6 +59,11 @@ func ValidateAndNormalizeFacts(facts *domain.RecordFacts, scope domain.Scope) do
 
 	facts.Title = strings.TrimSpace(facts.Title)
 	facts.Labels = cleanStrings(facts.Labels)
+	for _, lbl := range facts.Labels {
+		if strings.HasPrefix(strings.ToLower(lbl), "sys:") {
+			report.BlockingErrors = append(report.BlockingErrors, fmt.Sprintf("label %q uses reserved system prefix sys:", lbl))
+		}
+	}
 
 	switch facts.Itemisation {
 	case "", "complete", "partial", "summary_only", "unreadable":
