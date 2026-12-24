@@ -951,3 +951,91 @@ func TestUnifiedParticipantPickerAndReversibleSplitModes(t *testing.T) {
 		t.Fatalf("expected dormant line fee policy & allocations preserved in hidden inputs in overall mode")
 	}
 }
+
+func TestMultiFileCaptureGroupingAndSingleInboxCTASSR(t *testing.T) {
+	ctx := context.Background()
+	svc, ts := newSSRTestServer(t)
+
+	ownerAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		DisplayName: "Owner",
+		Email:       "group-capture@example.test",
+		Password:    "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := &domain.Actor{Kind: domain.ActorHuman, AccountID: ownerAcc.ID, DisplayName: ownerAcc.DisplayName, Email: ownerAcc.Email, IsAdmin: true}
+
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectHTTPClient(jar)
+	loginSSR(t, hc, ts.URL, "group-capture@example.test", "password123")
+
+	// /inbox has a single primary "+ Capture receipt" CTA (no duplicate header "+ Capture").
+	csrf, inboxHTML := getCSRF(t, hc, ts.URL+"/inbox")
+	headerPart := strings.Split(strings.Split(inboxHTML, `<header class="top">`)[1], `</header>`)[0]
+	if strings.Contains(headerPart, `>+ Capture<`) {
+		t.Fatalf("expected duplicate header '+ Capture' suppressed on /inbox")
+	}
+	if !strings.Contains(inboxHTML, "+ Capture receipt") {
+		t.Fatalf("expected primary '+ Capture receipt' CTA on /inbox")
+	}
+
+	postMultipart := func(groupsJSON string) (*http.Response, string) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("csrf_token", csrf)
+		_ = mw.WriteField("scope", "uncategorized:")
+		_ = mw.WriteField("processing_mode", "normal")
+		_ = mw.WriteField("file_groups_json", groupsJSON)
+		for _, spec := range []struct{ name, body string }{
+			{"p1.txt", "receipt-one-page-one"},
+			{"p2.txt", "receipt-two-single"},
+			{"p3.txt", "receipt-one-page-two"},
+		} {
+			fw, err := mw.CreateFormFile("files", spec.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = fw.Write([]byte(spec.body))
+		}
+		_ = mw.Close()
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/records/new", &buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		resp, err := hc.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp, string(b)
+	}
+
+	// Invalid grouping creates 0 records and returns 400.
+	badResp, badBody := postMultipart(`[[0,0],[1]]`)
+	if badResp.StatusCode != http.StatusBadRequest || !strings.Contains(badBody, "Duplicate file index") {
+		t.Fatalf("expected 400 for duplicate file index, got %d", badResp.StatusCode)
+	}
+
+	// 3 files grouped into 2 cards: [[0,2],[1]].
+	okResp, _ := postMultipart(`[[0,2],[1]]`)
+	if okResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("expected 303 redirect after grouped capture, got %d", okResp.StatusCode)
+	}
+	res, err := svc.ListCases(ctx, owner, records.ListCasesFilter{View: "all", Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Items) != 2 {
+		t.Fatalf("expected exactly 2 records from [[0,2],[1]], got %d", len(res.Items))
+	}
+	attCounts := map[int]bool{}
+	for _, item := range res.Items {
+		attCounts[len(item.Attachments)] = true
+	}
+	if !attCounts[2] || !attCounts[1] {
+		t.Fatalf("expected one 2-file record and one 1-file record, got counts %v", attCounts)
+	}
+}
