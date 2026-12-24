@@ -92,6 +92,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/auth/bootstrap", s.handleBootstrap)
 	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/v1/auth/logout", s.withAuth(s.handleLogout))
+	s.mux.HandleFunc("GET /api/v1/auth/preferences", s.withAuth(s.handleGetPreferences))
+	s.mux.HandleFunc("PUT /api/v1/auth/preferences", s.withAuth(s.handleUpdatePreferences))
 	s.mux.HandleFunc("GET /api/v1/auth/users", s.withAuth(s.handleListUsers))
 	s.mux.HandleFunc("POST /api/v1/auth/users", s.withAuth(s.handleCreateUser))
 	s.mux.HandleFunc("GET /api/v1/tokens", s.withAuth(s.handleListTokens))

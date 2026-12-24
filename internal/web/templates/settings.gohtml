@@ -4,6 +4,33 @@
 {{if $s.Notice}}<div class="callout" role="status" style="margin-bottom:12px">{{$s.Notice}}</div>{{end}}
 {{if $s.Error}}<div class="callout danger" role="alert" style="margin-bottom:12px">{{$s.Error}}</div>{{end}}
 
+<form method="post" action="/settings/preferences" class="card pad stack" style="margin-bottom:14px">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <h3>Personal display timezone</h3>
+  <div class="fields">
+    <label class="field">IANA timezone (blank = UTC)
+      <input name="timezone" list="iana-timezones" value="{{$s.Timezone}}" placeholder="e.g. Australia/Melbourne">
+      <datalist id="iana-timezones">
+        <option value="UTC"></option>
+        <option value="Australia/Melbourne"></option>
+        <option value="Australia/Sydney"></option>
+        <option value="Australia/Brisbane"></option>
+        <option value="Australia/Perth"></option>
+        <option value="Pacific/Auckland"></option>
+        <option value="Europe/London"></option>
+        <option value="Europe/Berlin"></option>
+        <option value="America/New_York"></option>
+        <option value="America/Chicago"></option>
+        <option value="America/Los_Angeles"></option>
+        <option value="Asia/Tokyo"></option>
+        <option value="Asia/Singapore"></option>
+      </datalist>
+    </label>
+  </div>
+  <small class="muted">Formats audit, capture, and timeline timestamps for your view only. Stored instants remain UTC, and merchant receipt dates (YYYY-MM-DD) never shift.</small>
+  <div><button type="submit" class="primary">Save preferences</button></div>
+</form>
+
 <form method="post" action="/settings/groups" class="card pad stack" style="margin-bottom:14px">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <h3>Create group (leave name empty for viewer-relative "With ...")</h3>

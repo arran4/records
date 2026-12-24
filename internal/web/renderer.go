@@ -700,6 +700,7 @@ type AccountRowView struct {
 
 // SettingsView drives /settings.
 type SettingsView struct {
+	Timezone     string
 	ParentGroups []GroupNavRow
 	Contacts     []ContactRowView
 	IsAdmin      bool

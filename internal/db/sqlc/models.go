@@ -17,6 +17,7 @@ type Account struct {
 	SelfContactID      string
 	CreatedAt          string
 	DefaultGuideSeeded int64
+	Timezone           string
 }
 
 type AgentToken struct {
