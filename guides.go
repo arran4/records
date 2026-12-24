@@ -206,6 +206,100 @@ func DiffGuideText(oldText, newText string) string {
 	return strings.Join(out, "\n")
 }
 
+// consolidateScopeNotes deterministically derives the single living working
+// document view for a scope from its visible notes. Used identically by
+// GetScopeGuide, ProposeGuideEdit, and AcceptGuideProposal so preview diffs
+// and accepted revisions always match byte-for-byte (#124).
+func consolidateScopeNotes(notes []domain.ContextNote) (primary *domain.ContextNote, body string, hasUntitled bool, legacyCount int) {
+	if len(notes) == 0 {
+		return nil, "", false, 0
+	}
+	for i := range notes {
+		if strings.TrimSpace(notes[i].Title) == "" {
+			return &notes[i], notes[i].Body, true, len(notes) - 1
+		}
+	}
+	primary = &notes[0]
+	var bodyParts []string
+	for _, ln := range notes {
+		if strings.TrimSpace(ln.Body) == "" {
+			continue
+		}
+		if strings.TrimSpace(ln.Title) != "" {
+			bodyParts = append(bodyParts, "## "+strings.TrimSpace(ln.Title)+"\n"+strings.TrimSpace(ln.Body))
+		} else {
+			bodyParts = append(bodyParts, strings.TrimSpace(ln.Body))
+		}
+	}
+	return primary, strings.Join(bodyParts, "\n\n"), false, len(notes)
+}
+
+func (s *Records) listScopeNotesTx(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, ck, tid string) ([]domain.ContextNote, error) {
+	rows, err := q.ListVisibleNotes(ctx, sqlc.ListVisibleNotesParams{
+		OwnerAccountID: actor.AccountID,
+		AccountID:      nullStr(actor.AccountID),
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.ContextNote
+	for _, r := range rows {
+		n := noteFromRow(r.ID, r.ScopeKind, r.ContextKind, r.TargetID, r.OwnerAccountID, r.GroupID, r.Title, r.Body, r.CurrentVersion, r.CreatedAt, r.UpdatedAt)
+		if !s.noteVisibleToActor(ctx, q, actor, n) {
+			continue
+		}
+		if n.ContextKind != ck || n.TargetID != tid {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+// ensureDefaultInboxGuideTx seeds the editable default v1 inbox processing guide
+// at most once per account so both first human view and an earlier AI proposal
+// observe the exact same v1 baseline (#124).
+func ensureDefaultInboxGuideTx(ctx context.Context, q *sqlc.Queries, ownerAccountID, authorActorID, authorName, now string) (*domain.ContextNote, error) {
+	seeded, err := q.GetAccountDefaultGuideSeeded(ctx, ownerAccountID)
+	if err != nil || seeded != 0 {
+		return nil, err
+	}
+	nid := id.New()
+	if err := q.InsertContextNote(ctx, sqlc.InsertContextNoteParams{
+		ID:               nid,
+		ScopeKind:        "account",
+		ContextKind:      "queue",
+		TargetID:         "",
+		OwnerAccountID:   ownerAccountID,
+		GroupID:          sql.NullString{},
+		Title:            "",
+		Body:             defaultInboxGuideBody,
+		CurrentVersion:   1,
+		UpdatedByActorID: authorActorID,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}); err != nil {
+		return nil, fmt.Errorf("seed default inbox guide: %w", err)
+	}
+	if err := q.InsertContextNoteVersion(ctx, sqlc.InsertContextNoteVersionParams{
+		ID:            id.New(),
+		NoteID:        nid,
+		Version:       1,
+		Title:         "",
+		Body:          defaultInboxGuideBody,
+		AuthorActorID: authorActorID,
+		AuthorName:    authorName,
+		CreatedAt:     now,
+	}); err != nil {
+		return nil, fmt.Errorf("seed default inbox guide version: %w", err)
+	}
+	if err := q.MarkAccountDefaultGuideSeeded(ctx, ownerAccountID); err != nil {
+		return nil, fmt.Errorf("mark default inbox guide seeded: %w", err)
+	}
+	n := noteFromRow(nid, "account", "queue", "", ownerAccountID, sql.NullString{}, "", defaultInboxGuideBody, 1, now, now)
+	return &n, nil
+}
+
 // GetScopeGuide returns the single living untitled working document for a scope.
 // Legacy titled notes in the scope are consolidated non-destructively in view.
 // For the inbox (`queue`) scope, a useful editable starter guide is seeded once per account.
@@ -231,25 +325,26 @@ func (s *Records) GetScopeGuide(ctx context.Context, actor *domain.Actor, contex
 		return nil, domain.NotFoundError("vendor not found")
 	}
 
-	notes, err := s.ListNotesFiltered(ctx, actor, ListNotesFilter{
-		ContextKind: ck,
-		TargetID:    tid,
-	})
+	notes, err := s.listScopeNotesTx(ctx, s.q, actor, ck, tid)
 	if err != nil {
 		return nil, err
 	}
 
-	// Seed the editable default inbox guide ONCE per account when no inbox guide exists yet.
-	if ck == "queue" && len(notes) == 0 && actor.Kind == domain.ActorHuman {
-		if seeded, sErr := s.q.GetAccountDefaultGuideSeeded(ctx, actor.AccountID); sErr == nil && seeded == 0 {
-			saved, saveErr := s.SaveScopeGuide(ctx, actor, SaveGuideInput{
-				ContextKind: "queue",
-				Body:        defaultInboxGuideBody,
-			})
-			if saveErr == nil {
-				_ = s.q.MarkAccountDefaultGuideSeeded(ctx, actor.AccountID)
-				return saved, nil
+	// Seed the editable default inbox guide ONCE per account when no inbox guide exists yet
+	// (including when an AI consumer reads the inbox guide before the first human visit).
+	if ck == "queue" && len(notes) == 0 && actor.CanAccessUncategorized() {
+		var seededNote *domain.ContextNote
+		txErr := s.withTx(ctx, func(q *sqlc.Queries) error {
+			cur, lErr := s.listScopeNotesTx(ctx, q, actor, "queue", "")
+			if lErr != nil || len(cur) > 0 {
+				return lErr
 			}
+			var sErr error
+			seededNote, sErr = ensureDefaultInboxGuideTx(ctx, q, actor.AccountID, actor.AccountID, actor.DisplayName, nowUTC())
+			return sErr
+		})
+		if txErr == nil && seededNote != nil {
+			notes = []domain.ContextNote{*seededNote}
 		}
 	}
 
@@ -261,51 +356,12 @@ func (s *Records) GetScopeGuide(ctx context.Context, actor *domain.Actor, contex
 		return doc, nil
 	}
 
-	// If a canonical untitled guide already exists, use it exclusively (do not re-concatenate legacy titled notes).
-	var primary *domain.ContextNote
-	var untitledIdx = -1
-	for i := range notes {
-		if strings.TrimSpace(notes[i].Title) == "" {
-			untitledIdx = i
-			break
-		}
-	}
-	if untitledIdx >= 0 {
-		primary = &notes[untitledIdx]
-		doc.NoteID = primary.ID
-		doc.CurrentVersion = primary.CurrentVersion
-		doc.UpdatedAt = primary.UpdatedAt
-		doc.LegacyCount = len(notes) - 1
-		doc.Body = primary.Body
-	} else {
-		// Consolidate legacy titled notes non-destructively in view until the user saves the unified guide.
-		primary = &notes[0]
-		legacy := notes[1:]
-		doc.NoteID = primary.ID
-		doc.CurrentVersion = primary.CurrentVersion
-		doc.UpdatedAt = primary.UpdatedAt
-		doc.LegacyCount = len(legacy)
-
-		var bodyParts []string
-		if strings.TrimSpace(primary.Body) != "" {
-			if strings.TrimSpace(primary.Title) != "" {
-				bodyParts = append(bodyParts, "## "+strings.TrimSpace(primary.Title)+"\n"+strings.TrimSpace(primary.Body))
-			} else {
-				bodyParts = append(bodyParts, strings.TrimSpace(primary.Body))
-			}
-		}
-		for _, ln := range legacy {
-			if strings.TrimSpace(ln.Body) == "" {
-				continue
-			}
-			if strings.TrimSpace(ln.Title) != "" {
-				bodyParts = append(bodyParts, "## "+strings.TrimSpace(ln.Title)+"\n"+strings.TrimSpace(ln.Body))
-			} else {
-				bodyParts = append(bodyParts, strings.TrimSpace(ln.Body))
-			}
-		}
-		doc.Body = strings.Join(bodyParts, "\n\n")
-	}
+	primary, body, _, legacyCount := consolidateScopeNotes(notes)
+	doc.NoteID = primary.ID
+	doc.CurrentVersion = primary.CurrentVersion
+	doc.UpdatedAt = primary.UpdatedAt
+	doc.LegacyCount = legacyCount
+	doc.Body = body
 
 	if full, fErr := s.GetNote(ctx, actor, primary.ID); fErr == nil && full != nil {
 		doc.Versions = full.Versions
@@ -525,20 +581,32 @@ func (s *Records) ProposeGuideEdit(ctx context.Context, actor *domain.Actor, not
 			}
 			ownerID = v.OwnerAccountID
 		}
-		// Reuse existing note for this scope if one exists; otherwise insert a v0 untitled anchor.
-		existing, err := s.ListNotesFiltered(ctx, actor, ListNotesFilter{ContextKind: ck, TargetID: tid})
+		// Reuse existing note for this scope if one exists; otherwise seed default inbox guide (if queue) or insert a v0 untitled anchor.
+		existing, err := s.listScopeNotesTx(ctx, s.q, actor, ck, tid)
 		if err != nil {
 			return nil, err
 		}
-		if len(existing) > 0 {
-			chosen := existing[0].ID
-			for _, n := range existing {
-				if strings.TrimSpace(n.Title) == "" {
-					chosen = n.ID
-					break
+		if len(existing) == 0 && ck == "queue" && actor.CanAccessUncategorized() {
+			var seededNote *domain.ContextNote
+			txErr := s.withTx(ctx, func(q *sqlc.Queries) error {
+				cur, lErr := s.listScopeNotesTx(ctx, q, actor, "queue", "")
+				if lErr != nil || len(cur) > 0 {
+					return lErr
 				}
+				var sErr error
+				seededNote, sErr = ensureDefaultInboxGuideTx(ctx, q, ownerID, actor.AccountID, actor.DisplayName, nowUTC())
+				return sErr
+			})
+			if txErr != nil {
+				return nil, txErr
 			}
-			note, err = s.GetNote(ctx, actor, chosen)
+			if seededNote != nil {
+				existing = []domain.ContextNote{*seededNote}
+			}
+		}
+		if len(existing) > 0 {
+			primary, _, _, _ := consolidateScopeNotes(existing)
+			note, err = s.GetNote(ctx, actor, primary.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -573,6 +641,19 @@ func (s *Records) ProposeGuideEdit(ctx context.Context, actor *domain.Actor, not
 			return nil, err
 		}
 	}
+	scopeNotes, err := s.listScopeNotesTx(ctx, s.q, actor, note.ContextKind, note.TargetID)
+	if err != nil {
+		return nil, err
+	}
+	baseBody := note.Body
+	if len(scopeNotes) > 0 {
+		primary, consolidatedBody, _, _ := consolidateScopeNotes(scopeNotes)
+		if primary != nil {
+			note.ID = primary.ID
+			note.CurrentVersion = primary.CurrentVersion
+			baseBody = consolidatedBody
+		}
+	}
 	baseVer := in.BaseVersion
 	if baseVer <= 0 && note.CurrentVersion > 0 {
 		baseVer = note.CurrentVersion
@@ -598,7 +679,7 @@ func (s *Records) ProposeGuideEdit(ctx context.Context, actor *domain.Actor, not
 	}); err != nil {
 		return nil, err
 	}
-	resBody := applyGuideProposalBody(note.Body, kind, strings.TrimSpace(in.ProposedBody))
+	resBody := applyGuideProposalBody(baseBody, kind, strings.TrimSpace(in.ProposedBody))
 	return &GuideProposal{
 		ID:            pid,
 		NoteID:        note.ID,
@@ -606,7 +687,7 @@ func (s *Records) ProposeGuideEdit(ctx context.Context, actor *domain.Actor, not
 		ProposalKind:  kind,
 		ProposedBody:  strings.TrimSpace(in.ProposedBody),
 		ResultBody:    resBody,
-		Diff:          DiffGuideText(note.Body, resBody),
+		Diff:          DiffGuideText(baseBody, resBody),
 		Rationale:     strings.TrimSpace(in.Rationale),
 		AuthorActorID: actor.AccountID,
 		AuthorKind:    actor.Kind,
@@ -617,53 +698,125 @@ func (s *Records) ProposeGuideEdit(ctx context.Context, actor *domain.Actor, not
 }
 
 // AcceptGuideProposal applies a pending guide proposal as a new immutable version
-// if and only if its base_version still matches the guide's current version.
+// atomically inside a single transaction if and only if its base_version still
+// matches the guide's current version. When consolidating multiple legacy titled
+// notes, a new untitled guide is created so all originals and histories stay intact (#124).
 func (s *Records) AcceptGuideProposal(ctx context.Context, actor *domain.Actor, proposalID string) (*GuideDocument, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
-	pr, err := s.q.GetGuideProposalByID(ctx, proposalID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, domain.NotFoundError("guide proposal not found")
-	}
-	if err != nil {
-		return nil, err
-	}
-	if pr.Status != "pending" {
-		return nil, domain.ConflictError("proposal_already_reviewed", fmt.Sprintf("proposal is already %s", pr.Status), nil)
-	}
-	note, err := s.GetNote(ctx, actor, pr.NoteID)
-	if err != nil {
-		return nil, err
-	}
-	if pr.BaseVersion != note.CurrentVersion {
-		return nil, domain.ConflictError("guide_version_conflict", fmt.Sprintf("proposal base_version %d is stale (current is %d); reject and re-propose against the latest guide", pr.BaseVersion, note.CurrentVersion), map[string]any{
-			"current_version": note.CurrentVersion,
+	var targetCK, targetTID string
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		pr, err := q.GetGuideProposalByID(ctx, proposalID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.NotFoundError("guide proposal not found")
+		}
+		if err != nil {
+			return err
+		}
+		if pr.Status != "pending" {
+			return domain.ConflictError("proposal_already_reviewed", fmt.Sprintf("proposal is already %s", pr.Status), nil)
+		}
+		nr, err := q.GetContextNoteByID(ctx, pr.NoteID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.NotFoundError("note not found")
+		}
+		if err != nil {
+			return err
+		}
+		note := noteFromRow(nr.ID, nr.ScopeKind, nr.ContextKind, nr.TargetID, nr.OwnerAccountID, nr.GroupID, nr.Title, nr.Body, nr.CurrentVersion, nr.CreatedAt, nr.UpdatedAt)
+		if note.GroupID != nil && *note.GroupID != "" {
+			if err := requireGroupAccess(ctx, q, actor, *note.GroupID); err != nil {
+				return err
+			}
+		} else if note.OwnerAccountID != actor.AccountID {
+			return domain.NotFoundError("note not found")
+		}
+		if note.ContextKind == "record" && note.TargetID != "" {
+			if _, _, err := requireCaseVisible(ctx, q, actor, note.TargetID); err != nil {
+				return err
+			}
+		}
+		if note.ContextKind == "vendor" && note.TargetID != "" && !s.vendorVisibleToActor(ctx, q, actor, note.TargetID) {
+			return domain.NotFoundError("note not found")
+		}
+
+		scopeNotes, err := s.listScopeNotesTx(ctx, q, actor, note.ContextKind, note.TargetID)
+		if err != nil {
+			return err
+		}
+		primary, consolidatedBody, hasUntitled, _ := consolidateScopeNotes(scopeNotes)
+		if primary == nil {
+			primary = &note
+			consolidatedBody = note.Body
+		}
+		if pr.BaseVersion != primary.CurrentVersion {
+			return domain.ConflictError("guide_version_conflict", fmt.Sprintf("proposal base_version %d is stale (current is %d); reject and re-propose against the latest guide", pr.BaseVersion, primary.CurrentVersion), map[string]any{
+				"current_version": primary.CurrentVersion,
+			})
+		}
+
+		newBody := applyGuideProposalBody(consolidatedBody, pr.ProposalKind, pr.ProposedBody)
+		var saved *domain.ContextNote
+		if !hasUntitled && len(scopeNotes) > 1 {
+			// Preserve all legacy titled notes and histories intact by creating a new untitled guide.
+			saved, err = s.upsertNoteTx(ctx, q, actor, UpsertNoteInput{
+				ID:            "",
+				GroupID:       note.GroupID,
+				ContextKind:   note.ContextKind,
+				TargetID:      note.TargetID,
+				Title:         "",
+				Body:          newBody,
+				AllowUntitled: true,
+			})
+			if err != nil {
+				return err
+			}
+			if err := q.ReassignGuideProposalsNoteID(ctx, sqlc.ReassignGuideProposalsNoteIDParams{
+				NoteID:   saved.ID,
+				NoteID_2: pr.NoteID,
+			}); err != nil {
+				return err
+			}
+		} else {
+			expected := pr.BaseVersion
+			saved, err = s.upsertNoteTx(ctx, q, actor, UpsertNoteInput{
+				ID:              primary.ID,
+				GroupID:         note.GroupID,
+				ContextKind:     note.ContextKind,
+				TargetID:        note.TargetID,
+				Title:           "",
+				Body:            newBody,
+				ExpectedVersion: &expected,
+				AllowUntitled:   true,
+			})
+			if err != nil {
+				return err
+			}
+		}
+		rows, err := q.UpdateGuideProposalStatus(ctx, sqlc.UpdateGuideProposalStatusParams{
+			Status:            "accepted",
+			ReviewedByActorID: nullStr(actor.AccountID),
+			ReviewedAt:        nullStr(nowUTC()),
+			ID:                pr.ID,
 		})
-	}
-	newBody := applyGuideProposalBody(note.Body, pr.ProposalKind, pr.ProposedBody)
-	expected := pr.BaseVersion
-	if _, err := s.UpsertNote(ctx, actor, UpsertNoteInput{
-		ID:              note.ID,
-		GroupID:         note.GroupID,
-		ContextKind:     note.ContextKind,
-		TargetID:        note.TargetID,
-		Title:           "",
-		Body:            newBody,
-		ExpectedVersion: &expected,
-		AllowUntitled:   true,
-	}); err != nil {
+		if err != nil {
+			return err
+		}
+		if rows != 1 {
+			return domain.ConflictError("proposal_already_reviewed", "proposal was already reviewed concurrently", nil)
+		}
+		if saved.ContextKind == "queue" {
+			_ = q.MarkAccountDefaultGuideSeeded(ctx, actor.AccountID)
+		}
+		targetCK = saved.ContextKind
+		targetTID = saved.TargetID
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	if err := s.q.UpdateGuideProposalStatus(ctx, sqlc.UpdateGuideProposalStatusParams{
-		Status:            "accepted",
-		ReviewedByActorID: nullStr(actor.AccountID),
-		ReviewedAt:        nullStr(nowUTC()),
-		ID:                pr.ID,
-	}); err != nil {
-		return nil, err
-	}
-	return s.GetScopeGuide(ctx, actor, note.ContextKind, note.TargetID)
+	return s.GetScopeGuide(ctx, actor, targetCK, targetTID)
 }
 
 // RejectGuideProposal marks a pending guide proposal as rejected without altering the guide.
@@ -684,10 +837,17 @@ func (s *Records) RejectGuideProposal(ctx context.Context, actor *domain.Actor, 
 	if pr.Status != "pending" {
 		return domain.ConflictError("proposal_already_reviewed", fmt.Sprintf("proposal is already %s", pr.Status), nil)
 	}
-	return s.q.UpdateGuideProposalStatus(ctx, sqlc.UpdateGuideProposalStatusParams{
+	rows, err := s.q.UpdateGuideProposalStatus(ctx, sqlc.UpdateGuideProposalStatusParams{
 		Status:            "rejected",
 		ReviewedByActorID: nullStr(actor.AccountID),
 		ReviewedAt:        nullStr(nowUTC()),
 		ID:                pr.ID,
 	})
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return domain.ConflictError("proposal_already_reviewed", "proposal was already reviewed concurrently", nil)
+	}
+	return nil
 }

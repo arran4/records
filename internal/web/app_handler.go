@@ -863,10 +863,6 @@ func (h *appHandler) handleInbox(w http.ResponseWriter, r *http.Request) {
 		nq.Set("cursor", *res.NextCursor)
 		nextURL = "/inbox?" + nq.Encode()
 	}
-	var ctxNotes []ContextualNoteView
-	if notes, nErr := h.svc.ResolveContextualNotes(r.Context(), actor, string(domain.ScopeUncategorized), "", "", "", true); nErr == nil {
-		ctxNotes = toContextualNoteViews(notes)
-	}
 	inboxReturn := "/inbox?queue=" + url.QueryEscape(queue)
 	guideView := h.buildGuideEditorView(
 		r, actor, sess, "queue", "",
@@ -874,6 +870,21 @@ func (h *appHandler) handleInbox(w http.ResponseWriter, r *http.Request) {
 		"Living Markdown instructions returned to assistants when triaging your inbox. Separate from built-in protocol instructions.",
 		inboxReturn,
 	)
+	var ctxNotes []ContextualNoteView
+	if notes, nErr := h.svc.ResolveContextualNotes(r.Context(), actor, string(domain.ScopeUncategorized), "", "", "", true); nErr == nil {
+		activeGuideID := ""
+		if guideView != nil {
+			activeGuideID = guideView.NoteID
+		}
+		filtered := make([]domain.ContextNote, 0, len(notes))
+		for _, n := range notes {
+			if (activeGuideID != "" && n.ID == activeGuideID) || (n.ContextKind == "queue" && strings.TrimSpace(n.Title) == "") {
+				continue
+			}
+			filtered = append(filtered, n)
+		}
+		ctxNotes = toContextualNoteViews(filtered)
+	}
 	status := http.StatusOK
 	if filterError != "" {
 		status = http.StatusBadRequest

@@ -551,6 +551,22 @@ func (q *Queries) MarkAccountDefaultGuideSeeded(ctx context.Context, id string) 
 	return err
 }
 
+const reassignGuideProposalsNoteID = `-- name: ReassignGuideProposalsNoteID :exec
+UPDATE guide_proposals
+SET note_id = ?
+WHERE note_id = ?
+`
+
+type ReassignGuideProposalsNoteIDParams struct {
+	NoteID   string
+	NoteID_2 string
+}
+
+func (q *Queries) ReassignGuideProposalsNoteID(ctx context.Context, arg ReassignGuideProposalsNoteIDParams) error {
+	_, err := q.db.ExecContext(ctx, reassignGuideProposalsNoteID, arg.NoteID, arg.NoteID_2)
+	return err
+}
+
 const updateContextNote = `-- name: UpdateContextNote :exec
 UPDATE context_notes
 SET title = ?, body = ?, updated_by_actor_id = ?, updated_at = ?
@@ -610,7 +626,7 @@ func (q *Queries) UpdateContextNoteVersioned(ctx context.Context, arg UpdateCont
 	return result.RowsAffected()
 }
 
-const updateGuideProposalStatus = `-- name: UpdateGuideProposalStatus :exec
+const updateGuideProposalStatus = `-- name: UpdateGuideProposalStatus :execrows
 UPDATE guide_proposals
 SET status = ?, reviewed_by_actor_id = ?, reviewed_at = ?
 WHERE id = ? AND status = 'pending'
@@ -623,14 +639,17 @@ type UpdateGuideProposalStatusParams struct {
 	ID                string
 }
 
-func (q *Queries) UpdateGuideProposalStatus(ctx context.Context, arg UpdateGuideProposalStatusParams) error {
-	_, err := q.db.ExecContext(ctx, updateGuideProposalStatus,
+func (q *Queries) UpdateGuideProposalStatus(ctx context.Context, arg UpdateGuideProposalStatusParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateGuideProposalStatus,
 		arg.Status,
 		arg.ReviewedByActorID,
 		arg.ReviewedAt,
 		arg.ID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateStandingRule = `-- name: UpdateStandingRule :exec

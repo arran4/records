@@ -96,7 +96,12 @@ FROM guide_proposals
 WHERE note_id = ?
 ORDER BY created_at DESC;
 
--- name: UpdateGuideProposalStatus :exec
+-- name: UpdateGuideProposalStatus :execrows
 UPDATE guide_proposals
 SET status = ?, reviewed_by_actor_id = ?, reviewed_at = ?
 WHERE id = ? AND status = 'pending';
+
+-- name: ReassignGuideProposalsNoteID :exec
+UPDATE guide_proposals
+SET note_id = ?
+WHERE note_id = ?;

@@ -254,8 +254,8 @@ func TestProcessingGuides_LegacyConsolidationAndPreservation(t *testing.T) {
 	if !strings.Contains(doc.Body, "Extract NMI") || !strings.Contains(doc.Body, "Normalise Aldi") {
 		t.Fatalf("expected consolidated legacy view, got %q", doc.Body)
 	}
-	if doc.LegacyCount != 1 {
-		t.Fatalf("expected LegacyCount=1, got %d", doc.LegacyCount)
+	if doc.LegacyCount != 2 {
+		t.Fatalf("expected LegacyCount=2, got %d", doc.LegacyCount)
 	}
 
 	// Saving the unified guide creates a new untitled guide while preserving BOTH legacy notes untouched.
@@ -277,6 +277,150 @@ func TestProcessingGuides_LegacyConsolidationAndPreservation(t *testing.T) {
 	got2, err := svc.GetNote(ctx, ownerActor, n2.ID)
 	if err != nil || got2.Title != "Groceries" || got2.Body != "Normalise Aldi abbreviations." {
 		t.Fatalf("legacy note 2 was modified: %+v err=%v", got2, err)
+	}
+}
+
+func TestProcessingGuides_MultiLegacyProposalPreviewSupersededContextAndEarlyAISeed(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	owner, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		Email:       "guide-followup@example.test",
+		DisplayName: "Owner",
+		Password:    "secret1234",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerActor := humanActor(owner)
+	agentActor := &domain.Actor{
+		AccountID:   owner.ID,
+		DisplayName: "Guide Agent",
+		Kind:        domain.ActorAgent,
+		Scopes: map[string]bool{
+			domain.ScopeContextRead:    true,
+			domain.ScopeProposalsWrite: true,
+		},
+		AllowUncategorized: true,
+	}
+
+	// 1. AI proposal on inbox (queue) BEFORE first human visit seeds default v1 inbox guide once.
+	earlyProp, err := svc.ProposeGuideEdit(ctx, agentActor, "", records.ProposeGuideEditInput{
+		ContextKind:  "queue",
+		ProposalKind: "append",
+		ProposedBody: "- Label pharmacy receipts #health.",
+		Rationale:    "User requested before opening /inbox",
+	})
+	if err != nil {
+		t.Fatalf("early AI ProposeGuideEdit(queue): %v", err)
+	}
+	if earlyProp.BaseVersion != 1 || !strings.Contains(earlyProp.ResultBody, "Inbox Processing Guide") || !strings.Contains(earlyProp.ResultBody, "#health") {
+		t.Fatalf("expected early AI proposal against seeded v1 default inbox guide, got base=%d result=%q", earlyProp.BaseVersion, earlyProp.ResultBody)
+	}
+	inboxDoc, err := svc.GetScopeGuide(ctx, ownerActor, "queue", "")
+	if err != nil || inboxDoc.CurrentVersion != 1 || len(inboxDoc.Proposals) != 1 {
+		t.Fatalf("expected human load to see v1 guide + 1 pending proposal, got %+v err=%v", inboxDoc, err)
+	}
+	if inboxDoc.Proposals[0].ResultBody != earlyProp.ResultBody {
+		t.Fatalf("preview mismatch between AI propose and human view")
+	}
+
+	// 2. Multiple legacy titled notes in a group: preview == GetScopeGuide == accepted body,
+	//    legacy notes preserved intact, and superseded legacy notes excluded from ResolveContextualNotes.
+	gName := "Legacy Multi"
+	grp, err := svc.CreateGroup(ctx, ownerActor, records.CreateGroupInput{Name: &gName, DefaultCurrency: "AUD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n1, err := svc.UpsertNote(ctx, ownerActor, records.UpsertNoteInput{
+		GroupID: &grp.ID, ContextKind: "group", TargetID: grp.ID,
+		Title: "Utilities", Body: "Extract utility.nmi.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2, err := svc.UpsertNote(ctx, ownerActor, records.UpsertNoteInput{
+		GroupID: &grp.ID, ContextKind: "group", TargetID: grp.ID,
+		Title: "Meals", Body: "Split delivery equally.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grpAgent := &domain.Actor{
+		AccountID: owner.ID, DisplayName: "Grp Bot", Kind: domain.ActorAgent,
+		Scopes:          map[string]bool{domain.ScopeContextRead: true, domain.ScopeProposalsWrite: true},
+		AllowedGroupIDs: map[string]bool{grp.ID: true}, HasGroupFilter: true,
+	}
+	multiProp, err := svc.ProposeGuideEdit(ctx, grpAgent, "", records.ProposeGuideEditInput{
+		ContextKind:  "group",
+		TargetID:     grp.ID,
+		ProposalKind: "append",
+		ProposedBody: "- Add #household label.",
+		Rationale:    "Consolidate group rules",
+	})
+	if err != nil {
+		t.Fatalf("ProposeGuideEdit(multi legacy group): %v", err)
+	}
+	viewBefore, err := svc.GetScopeGuide(ctx, ownerActor, "group", grp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(viewBefore.Proposals) != 1 || viewBefore.Proposals[0].ResultBody != multiProp.ResultBody || viewBefore.Proposals[0].Diff != multiProp.Diff {
+		t.Fatalf("GetScopeGuide preview differs from ProposeGuideEdit preview")
+	}
+	accepted, err := svc.AcceptGuideProposal(ctx, ownerActor, multiProp.ID)
+	if err != nil {
+		t.Fatalf("AcceptGuideProposal(multi legacy): %v", err)
+	}
+	if strings.TrimSpace(accepted.Body) != strings.TrimSpace(multiProp.ResultBody) {
+		t.Fatalf("accepted body != preview body:\nPREVIEW:\n%q\nACCEPTED:\n%q", multiProp.ResultBody, accepted.Body)
+	}
+	if !strings.Contains(accepted.Body, "Extract utility.nmi.") || !strings.Contains(accepted.Body, "Split delivery equally.") || !strings.Contains(accepted.Body, "Add #household label.") {
+		t.Fatalf("accepted consolidated body lost legacy content: %q", accepted.Body)
+	}
+	// Repeat accept is rejected transactionally without creating a duplicate revision.
+	if _, err := svc.AcceptGuideProposal(ctx, ownerActor, multiProp.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected conflict on duplicate accept, got %v", err)
+	}
+	afterDup, _ := svc.GetScopeGuide(ctx, ownerActor, "group", grp.ID)
+	if afterDup.CurrentVersion != accepted.CurrentVersion {
+		t.Fatalf("duplicate accept created an extra revision: v%d vs v%d", afterDup.CurrentVersion, accepted.CurrentVersion)
+	}
+	// Legacy notes remain intact in storage with original titles/bodies/histories.
+	if got1, _ := svc.GetNote(ctx, ownerActor, n1.ID); got1 == nil || got1.Title != "Utilities" || got1.Body != "Extract utility.nmi." {
+		t.Fatalf("legacy note 1 altered: %+v", got1)
+	}
+	if got2, _ := svc.GetNote(ctx, ownerActor, n2.ID); got2 == nil || got2.Title != "Meals" || got2.Body != "Split delivery equally." {
+		t.Fatalf("legacy note 2 altered: %+v", got2)
+	}
+	// Superseded legacy titled notes must NOT appear in ResolveContextualNotes for agents.
+	resolved, err := svc.ResolveContextualNotes(ctx, grpAgent, string(domain.ScopeGroup), grp.ID, "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rn := range resolved {
+		if rn.ID == n1.ID || rn.ID == n2.ID {
+			t.Fatalf("superseded legacy note %s (%q) still returned in ResolveContextualNotes", rn.ID, rn.Title)
+		}
+	}
+	foundCanonical := false
+	for _, rn := range resolved {
+		if rn.ID == accepted.NoteID {
+			foundCanonical = true
+		}
+	}
+	if !foundCanonical {
+		t.Fatalf("expected canonical untitled guide %s in ResolveContextualNotes, got %+v", accepted.NoteID, resolved)
+	}
+	// GetContext() with empty filters also excludes superseded legacy titled notes.
+	ctxPayload, err := svc.GetContext(ctx, grpAgent, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cn := range ctxPayload.Notes {
+		if cn.ID == n1.ID || cn.ID == n2.ID {
+			t.Fatalf("superseded legacy note %s (%q) still returned in GetContext()", cn.ID, cn.Title)
+		}
 	}
 }
 
@@ -349,10 +493,13 @@ func TestProcessingGuides_SSRRoutesAndTemplates(t *testing.T) {
 		return m[1], rec.Body.String()
 	}
 
-	// All four scopes render the unified guide_editor component.
+	// All four scopes render the unified guide_editor component without duplicating the active guide in legacy notes.
 	csrf, inboxHTML := grabCSRF("/inbox")
 	if !strings.Contains(inboxHTML, `data-guide-scope="queue"`) || !strings.Contains(inboxHTML, "Inbox Processing Guide") {
 		t.Fatalf("expected seeded queue guide_editor on /inbox")
+	}
+	if strings.Contains(inboxHTML, "Legacy context notes") {
+		t.Fatalf("expected active queue guide not duplicated under Legacy context notes on /inbox")
 	}
 	if !strings.Contains(get("/records/"+recID), `data-guide-scope="record"`) {
 		t.Fatalf("expected record guide_editor on /records/%s", recID)

@@ -242,8 +242,15 @@ func (h *appHandler) handleGroupGet(w http.ResponseWriter, r *http.Request) {
 			"/groups/"+url.PathEscape(gid)+"?tab=rules",
 		)
 		if ctxPayload, err := h.svc.GetContext(r.Context(), actor, gid, ""); err == nil && ctxPayload != nil {
+			activeGuideID := ""
+			if gv.Guide != nil {
+				activeGuideID = gv.Guide.NoteID
+			}
 			for _, n := range ctxPayload.Notes {
 				if n.GroupID != nil && *n.GroupID == gid {
+					if (activeGuideID != "" && n.ID == activeGuideID) || (n.ContextKind == "group" && strings.TrimSpace(n.Title) == "") {
+						continue
+					}
 					gv.Notes = append(gv.Notes, NoteRuleView{ID: n.ID, Title: n.Title, Body: n.Body})
 				}
 			}
@@ -608,8 +615,15 @@ func (h *appHandler) handleRulesGet(w http.ResponseWriter, r *http.Request) {
 			"/rules",
 		)
 	}
+	activeGuideID := ""
+	if rv.Guide != nil {
+		activeGuideID = rv.Guide.NoteID
+	}
 	for _, n := range ctxPayload.Notes {
 		if (gid == "" && n.ScopeKind == "account") || (gid != "" && n.GroupID != nil && *n.GroupID == gid) {
+			if (activeGuideID != "" && n.ID == activeGuideID) || (strings.TrimSpace(n.Title) == "" && ((gid == "" && n.ContextKind == "queue") || (gid != "" && n.ContextKind == "group"))) {
+				continue
+			}
 			rv.Notes = append(rv.Notes, NoteRuleView{ID: n.ID, Title: n.Title, Body: n.Body})
 		}
 	}
