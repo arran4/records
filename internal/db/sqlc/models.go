@@ -478,6 +478,7 @@ type Vendor struct {
 	CreatedAt      string
 	UpdatedAt      string
 	Status         string
+	DeletedAt      sql.NullString
 }
 
 type VendorLocation struct {
@@ -491,6 +492,7 @@ type VendorLocation struct {
 	CreatedAt   string
 	UpdatedAt   string
 	Status      string
+	DeletedAt   sql.NullString
 }
 
 type VendorLocationSource struct {

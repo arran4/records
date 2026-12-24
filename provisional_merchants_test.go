@@ -225,6 +225,84 @@ func TestProvisionalMerchantsAndLocations_LifecycleGuardsAndSupplyAddress(t *tes
 	}
 	uv, _ = svc.ListVendors(ctx, ownerActor, "Power Utility", "")
 	if len(uv) != 0 {
-		t.Fatalf("expected Power Utility Co deleted, got %+v", uv)
+		t.Fatalf("expected tombstoned Power Utility Co hidden from ListVendors, got %+v", uv)
+	}
+	// Restoring r3 revives the tombstoned provisional merchant with intact references.
+	restoredR3, err := svc.RestoreRecord(ctx, ownerActor, r3List[0].ID, records.RestoreRecordInput{})
+	if err != nil {
+		t.Fatalf("restore r3 after tombstone delete: %v", err)
+	}
+	if restoredR3.Facts.VendorID != utilVID {
+		t.Fatalf("expected restored r3 VendorID=%s, got %q", utilVID, restoredR3.Facts.VendorID)
+	}
+	uv, _ = svc.ListVendors(ctx, ownerActor, "Power Utility", "")
+	if len(uv) != 1 || uv[0].ID != utilVID || uv[0].Status != "provisional" || uv[0].CanDelete || len(uv[0].SourceCaseIDs) != 1 || uv[0].SourceCaseIDs[0] != r3List[0].ID {
+		t.Fatalf("expected revived provisional Power Utility Co with source %s & CanDelete=false, got %+v", r3List[0].ID, uv)
+	}
+
+	// 5. Merchant + branch tombstone/restore preserves both VendorID and VendorLocationID.
+	r4List, err := svc.CaptureCases(ctx, ownerActor, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeNormal,
+		Facts: &domain.RecordFacts{
+			DocumentKind:  domain.KindReceipt,
+			Title:         "Branch coffee",
+			RecordDate:    "2026-12-23",
+			Itemisation:   "summary_only",
+			PaymentStatus: "paid",
+			Currency:      "AUD",
+			TotalMinor:    int64Ptr(650),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p4, err := svc.SubmitProposal(ctx, agentActor, r4List[0].ID, records.SubmitProposalInput{
+		BaseRevisionID:        r4List[0].RevisionID,
+		CreateMissingMerchant: true,
+		Facts: domain.RecordFacts{
+			DocumentKind:       domain.KindReceipt,
+			Title:              "Branch coffee",
+			VendorName:         "Roast House",
+			VendorLocationName: "Fitzroy",
+			RecordDate:         "2026-12-23",
+			Itemisation:        "summary_only",
+			PaymentStatus:      "paid",
+			Currency:           "AUD",
+			TotalMinor:         int64Ptr(650),
+		},
+	})
+	if err != nil {
+		t.Fatalf("submit r4 proposal: %v", err)
+	}
+	rhVID, rhLID := p4.Facts.VendorID, p4.Facts.VendorLocationID
+	if rhVID == "" || rhLID == "" {
+		t.Fatalf("expected provisional merchant & branch IDs, got vendor=%q loc=%q", rhVID, rhLID)
+	}
+	if _, err := svc.DismissRecord(ctx, ownerActor, r4List[0].ID, records.DismissRecordInput{Reason: "oops"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteProvisionalVendorLocation(ctx, ownerActor, rhVID, rhLID); err != nil {
+		t.Fatalf("tombstone delete provisional branch: %v", err)
+	}
+	if err := svc.DeleteProvisionalVendor(ctx, ownerActor, rhVID); err != nil {
+		t.Fatalf("tombstone delete provisional merchant: %v", err)
+	}
+	if rv, _ := svc.ListVendors(ctx, ownerActor, "Roast House", ""); len(rv) != 0 {
+		t.Fatalf("expected tombstoned Roast House hidden from ListVendors, got %+v", rv)
+	}
+	restoredR4, err := svc.RestoreRecord(ctx, ownerActor, r4List[0].ID, records.RestoreRecordInput{})
+	if err != nil {
+		t.Fatalf("restore r4 after merchant+branch tombstone: %v", err)
+	}
+	if restoredR4.Facts.VendorID != rhVID || restoredR4.Facts.VendorLocationID != rhLID {
+		t.Fatalf("expected intact VendorID=%s & VendorLocationID=%s, got %q/%q", rhVID, rhLID, restoredR4.Facts.VendorID, restoredR4.Facts.VendorLocationID)
+	}
+	rv, _ := svc.ListVendors(ctx, ownerActor, "Roast House", "")
+	if len(rv) != 1 || rv[0].ID != rhVID || rv[0].Status != "provisional" || rv[0].CanDelete {
+		t.Fatalf("expected revived provisional Roast House, got %+v", rv)
+	}
+	if len(rv[0].Locations) != 1 || rv[0].Locations[0].ID != rhLID || rv[0].Locations[0].Status != "provisional" || rv[0].Locations[0].CanDelete {
+		t.Fatalf("expected revived provisional Fitzroy branch, got %+v", rv[0].Locations)
 	}
 }

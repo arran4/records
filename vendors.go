@@ -478,6 +478,12 @@ func (s *Records) PromoteProvisionalVendor(ctx context.Context, actor *domain.Ac
 	if err := s.requireVendorVisible(ctx, s.q, actor, vendorID); err != nil {
 		return nil, err
 	}
+	v, err := s.q.GetVendorByID(ctx, vendorID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && v.Status == "deleted") {
+		return nil, domain.NotFoundError("vendor not found")
+	} else if err != nil {
+		return nil, err
+	}
 	if err := s.q.PromoteVendor(ctx, sqlc.PromoteVendorParams{
 		UpdatedAt: nowUTC(),
 		ID:        vendorID,
@@ -504,10 +510,11 @@ func (s *Records) PromoteProvisionalVendorLocation(ctx context.Context, actor *d
 	if err := s.requireVendorVisible(ctx, s.q, actor, vendorID); err != nil {
 		return nil, err
 	}
-	if _, err := s.q.GetVendorLocationByID(ctx, sqlc.GetVendorLocationByIDParams{
+	loc, err := s.q.GetVendorLocationByID(ctx, sqlc.GetVendorLocationByIDParams{
 		ID:       locationID,
 		VendorID: vendorID,
-	}); errors.Is(err, sql.ErrNoRows) {
+	})
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && loc.Status == "deleted") {
 		return nil, domain.NotFoundError("vendor location not found")
 	} else if err != nil {
 		return nil, err
@@ -531,7 +538,9 @@ func (s *Records) PromoteProvisionalVendorLocation(ctx context.Context, actor *d
 }
 
 // DeleteProvisionalVendor safely removes an unaccepted provisional merchant only
-// when it has zero active (non-trashed) source records and zero approved case references (#126).
+// when it has zero active (non-trashed) source records and zero approved case references.
+// When referenced only by dismissed (trashed) records, it leaves a recoverable
+// tombstone so restoring from Trash preserves referential integrity (#126).
 func (s *Records) DeleteProvisionalVendor(ctx context.Context, actor *domain.Actor, vendorID string) error {
 	if err := requireHuman(actor); err != nil {
 		return err
@@ -564,6 +573,25 @@ func (s *Records) DeleteProvisionalVendor(ctx context.Context, actor *domain.Act
 		if approvedCount > 0 {
 			return domain.ConflictError("vendor_historically_referenced", "merchant is referenced by approved record history and cannot be deleted", nil)
 		}
+		allCount, err := q.CountAllSourcesForVendor(ctx, vendorID)
+		if err != nil {
+			return err
+		}
+		if allCount > 0 {
+			now := nowUTC()
+			updated, err := q.SoftDeleteProvisionalVendorByID(ctx, sqlc.SoftDeleteProvisionalVendorByIDParams{
+				DeletedAt: nullStr(now),
+				UpdatedAt: now,
+				ID:        vendorID,
+			})
+			if err != nil {
+				return err
+			}
+			if updated == 0 {
+				return domain.ConflictError("vendor_not_provisional", "merchant could not be deleted", nil)
+			}
+			return nil
+		}
 		deleted, err := q.DeleteProvisionalVendorByID(ctx, vendorID)
 		if err != nil {
 			return err
@@ -576,7 +604,9 @@ func (s *Records) DeleteProvisionalVendor(ctx context.Context, actor *domain.Act
 }
 
 // DeleteProvisionalVendorLocation safely removes an unaccepted provisional branch
-// only when it has zero active source records and zero approved case references (#126).
+// only when it has zero active source records and zero approved case references.
+// When referenced only by dismissed (trashed) records, it leaves a recoverable
+// tombstone so restoring from Trash preserves referential integrity (#126).
 func (s *Records) DeleteProvisionalVendorLocation(ctx context.Context, actor *domain.Actor, vendorID, locationID string) error {
 	if err := requireHuman(actor); err != nil {
 		return err
@@ -611,6 +641,26 @@ func (s *Records) DeleteProvisionalVendorLocation(ctx context.Context, actor *do
 		}
 		if approvedCount > 0 {
 			return domain.ConflictError("vendor_location_historically_referenced", "branch is referenced by approved record history and cannot be deleted", nil)
+		}
+		allCount, err := q.CountAllSourcesForVendorLocation(ctx, locationID)
+		if err != nil {
+			return err
+		}
+		if allCount > 0 {
+			now := nowUTC()
+			updated, err := q.SoftDeleteProvisionalVendorLocationByID(ctx, sqlc.SoftDeleteProvisionalVendorLocationByIDParams{
+				DeletedAt: nullStr(now),
+				UpdatedAt: now,
+				ID:        locationID,
+				VendorID:  vendorID,
+			})
+			if err != nil {
+				return err
+			}
+			if updated == 0 {
+				return domain.ConflictError("vendor_location_not_provisional", "branch could not be deleted", nil)
+			}
+			return nil
 		}
 		deleted, err := q.DeleteProvisionalVendorLocationByID(ctx, sqlc.DeleteProvisionalVendorLocationByIDParams{
 			ID:       locationID,

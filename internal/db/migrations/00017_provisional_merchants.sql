@@ -1,6 +1,8 @@
 -- +goose Up
-ALTER TABLE vendors ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'provisional'));
-ALTER TABLE vendor_locations ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'provisional'));
+ALTER TABLE vendors ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'provisional', 'deleted'));
+ALTER TABLE vendors ADD COLUMN deleted_at TEXT;
+ALTER TABLE vendor_locations ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'provisional', 'deleted'));
+ALTER TABLE vendor_locations ADD COLUMN deleted_at TEXT;
 
 CREATE TABLE vendor_sources (
     vendor_id TEXT NOT NULL REFERENCES vendors(id) ON DELETE CASCADE,
