@@ -129,13 +129,25 @@ func TestFilingIndependentSplitsAndProposedContacts(t *testing.T) {
 	if !foundProposedLabel {
 		t.Fatalf("expected proposed contact label before approval, got %+v", priv.Facts.Allocations)
 	}
-	// Contacts must NOT be created prior to human approval.
+	// Proposed contact Pat appears in Contacts as provisional tied to priv.ID prior to approval (#125).
 	contactsBefore, err := svc.ListContacts(ctx, you)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(contactsBefore) != baseContactCount {
-		t.Fatalf("expected %d contacts before approval, got %d", baseContactCount, len(contactsBefore))
+	if len(contactsBefore) != baseContactCount+1 {
+		t.Fatalf("expected %d contacts before approval (including provisional Pat), got %d", baseContactCount+1, len(contactsBefore))
+	}
+	var patBeforeID string
+	for _, ct := range contactsBefore {
+		if ct.DisplayName == "Pat" {
+			patBeforeID = ct.ID
+			if ct.Status != "provisional" || len(ct.SourceCaseIDs) != 1 || ct.SourceCaseIDs[0] != priv.ID {
+				t.Fatalf("expected provisional Pat linked to %s, got %+v", priv.ID, ct)
+			}
+		}
+	}
+	if patBeforeID == "" {
+		t.Fatalf("expected provisional Pat before approval, got %+v", contactsBefore)
 	}
 
 	// Approve private split (skip_ai=true since no AI proposal).
@@ -154,7 +166,7 @@ func TestFilingIndependentSplitsAndProposedContacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(contactsAfter) != baseContactCount+1 {
-		t.Fatalf("expected %d contacts after approval (matched Jordan + created Pat), got %d", baseContactCount+1, len(contactsAfter))
+		t.Fatalf("expected %d contacts after approval (matched Jordan + promoted Pat), got %d", baseContactCount+1, len(contactsAfter))
 	}
 	var patID string
 	for _, ct := range contactsAfter {
@@ -163,6 +175,9 @@ func TestFilingIndependentSplitsAndProposedContacts(t *testing.T) {
 				t.Fatalf("existing contact was mutated: %+v", ct)
 			}
 		} else if ct.DisplayName == "Pat" {
+			if ct.ID != patBeforeID || ct.Status != "active" {
+				t.Fatalf("expected Pat promoted in place (id=%s, status=active), got %+v", patBeforeID, ct)
+			}
 			patID = ct.ID
 		}
 	}

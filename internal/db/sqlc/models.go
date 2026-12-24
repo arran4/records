@@ -197,6 +197,14 @@ type Contact struct {
 	Notes           string
 	CreatedAt       string
 	UpdatedAt       string
+	Status          string
+	Phone           string
+}
+
+type ContactSource struct {
+	ContactID string
+	CaseID    string
+	CreatedAt string
 }
 
 type ContextNote struct {

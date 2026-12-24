@@ -45,8 +45,10 @@ func (s *Records) GetGroupLedger(ctx context.Context, actor *domain.Actor, group
 		}
 		acc := map[curParty]*domain.PartyBalance{}
 		partyRefs := map[string]domain.PartyRef{}
+		contactToAcct := loadContactToAccountMapTx(ctx, q)
 
 		getBucket := func(currency string, ref domain.PartyRef) *domain.PartyBalance {
+			ref = canonicalizePartyRef(ref, contactToAcct)
 			pk := partyKey(ref)
 			if _, ok := partyRefs[pk]; !ok {
 				partyRefs[pk] = ref
@@ -339,4 +341,29 @@ func (s *Records) RecordRepayment(ctx context.Context, actor *domain.Actor, grou
 		return nil
 	})
 	return rep, err
+}
+
+func loadContactToAccountMapTx(ctx context.Context, q *sqlc.Queries) map[string]string {
+	m := map[string]string{}
+	rows, err := q.ListAllLinkedContacts(ctx)
+	if err != nil {
+		return m
+	}
+	for _, r := range rows {
+		if r.LinkedAccountID.Valid && r.LinkedAccountID.String != "" {
+			m[r.ID] = r.LinkedAccountID.String
+		}
+	}
+	return m
+}
+
+// canonicalizePartyRef collapses a contact linked to an account into its canonical
+// member identity so a linked self-contact and account are never double-counted (#125).
+func canonicalizePartyRef(ref domain.PartyRef, contactToAccount map[string]string) domain.PartyRef {
+	if ref.Kind == domain.PartyContact {
+		if acctID := contactToAccount[ref.ID]; acctID != "" {
+			return domain.PartyRef{Kind: domain.PartyMember, ID: acctID, Label: ref.Label}
+		}
+	}
+	return ref
 }

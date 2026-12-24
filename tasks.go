@@ -664,7 +664,7 @@ func (s *Records) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 
 	var updated *domain.Case
 	err := s.withTx(ctx, func(q *sqlc.Queries) error {
-		_, scope, err := requireCaseVisible(ctx, q, actor, caseID)
+		ownerAccountID, scope, err := requireCaseVisible(ctx, q, actor, caseID)
 		if err != nil {
 			return err
 		}
@@ -754,6 +754,11 @@ func (s *Records) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 		}
 
 		now := nowUTC()
+		if len(facts.ProposedContacts) > 0 || len(state.Facts.ProposedContacts) > 0 {
+			if err := s.syncProvisionalContactsTx(ctx, q, ownerAccountID, caseID, &facts, now); err != nil {
+				return err
+			}
+		}
 		newRevID, err := s.insertRevisionTx(
 			ctx, q, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "ai_proposal", actor,
 			facts, in.SuggestedScope, in.RawExtraction, strings.TrimSpace(in.Model), in.SourceAttachmentIDs, in.Questions, validation, now,

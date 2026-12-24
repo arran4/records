@@ -168,6 +168,8 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 		partyOpts = append(partyOpts, PartyOptionView{Key: k, Kind: string(kind), ID: pid, Label: label})
 	}
 	addParty(domain.PartyMember, actor.AccountID, actor.DisplayName+" (You)")
+	seenMemberAcct := map[string]bool{actor.AccountID: true}
+	memberLabels := map[string]string{actor.AccountID: actor.DisplayName + " (You)"}
 	partyLabels := map[string]string{
 		string(domain.PartyMember) + ":" + actor.AccountID: actor.DisplayName + " (You)",
 	}
@@ -187,6 +189,10 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 				if m.AccountID == actor.AccountID {
 					lbl = m.DisplayName + " (You)"
 				}
+				if m.PartyKind == domain.PartyMember {
+					seenMemberAcct[m.PartyID] = true
+					memberLabels[m.PartyID] = lbl
+				}
 				addParty(m.PartyKind, m.PartyID, lbl)
 				partyLabels[string(m.PartyKind)+":"+m.PartyID] = lbl
 			}
@@ -194,8 +200,17 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			partyLabels[string(domain.PartyGroup)+":"+g.ID] = g.DisplayName + " (Group)"
 		}
 		for _, ct := range ctxPayload.Contacts {
-			addParty(domain.PartyContact, ct.ID, ct.DisplayName+" (Contact)")
-			partyLabels[string(domain.PartyContact)+":"+ct.ID] = ct.DisplayName + " (Contact)"
+			// Deduplicate linked account/contact identities (#125) while keeping label lookup for stored refs.
+			if ct.LinkedAccountID != "" && seenMemberAcct[ct.LinkedAccountID] {
+				partyLabels[string(domain.PartyContact)+":"+ct.ID] = memberLabels[ct.LinkedAccountID]
+				continue
+			}
+			suffix := " (Contact)"
+			if ct.Status == "provisional" {
+				suffix = " (Provisional contact)"
+			}
+			addParty(domain.PartyContact, ct.ID, ct.DisplayName+suffix)
+			partyLabels[string(domain.PartyContact)+":"+ct.ID] = ct.DisplayName + suffix
 		}
 		for _, v := range ctxPayload.Vendors {
 			vendors = append(vendors, v.CanonicalName)
@@ -203,11 +218,15 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 	}
 	var unresolvedProposed []string
 	for _, pc := range facts.ProposedContacts {
-		if pc.ResolvedContactID == "" && pc.TempID != "" && pc.DisplayName != "" {
+		if pc.TempID != "" && pc.DisplayName != "" {
 			lbl := pc.DisplayName + " (Proposed contact)"
-			addParty(domain.PartyContact, pc.TempID, lbl)
 			partyLabels[string(domain.PartyContact)+":"+pc.TempID] = lbl
-			unresolvedProposed = append(unresolvedProposed, pc.DisplayName)
+			if pc.ResolvedContactID == "" {
+				addParty(domain.PartyContact, pc.TempID, lbl)
+			}
+			if c.ApprovalState != domain.StateApproved && c.ApprovalState != domain.StateApprovedWithDiscrepancy {
+				unresolvedProposed = append(unresolvedProposed, pc.DisplayName)
+			}
 		}
 	}
 	addParty(domain.PartyUnknown, "", "Unknown")

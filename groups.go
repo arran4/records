@@ -16,6 +16,7 @@ import (
 type CreateContactInput struct {
 	DisplayName     string `json:"display_name"`
 	Email           string `json:"email,omitempty"`
+	Phone           string `json:"phone,omitempty"`
 	Notes           string `json:"notes,omitempty"`
 	LinkedAccountID string `json:"linked_account_id,omitempty"`
 }
@@ -28,15 +29,30 @@ func (s *Records) ListContacts(ctx context.Context, actor *domain.Actor) ([]doma
 	if err != nil {
 		return nil, err
 	}
+	sourcesByContact := map[string][]string{}
+	if srcRows, sErr := s.q.ListActiveContactSourcesByOwner(ctx, actor.AccountID); sErr == nil {
+		for _, sr := range srcRows {
+			sourcesByContact[sr.ContactID] = append(sourcesByContact[sr.ContactID], sr.CaseID)
+		}
+	}
 	out := make([]domain.Contact, 0, len(rows))
 	for _, r := range rows {
+		st := r.Status
+		if st == "" {
+			st = "active"
+		}
+		srcs := sourcesByContact[r.ID]
 		out = append(out, domain.Contact{
 			ID:              r.ID,
 			OwnerAccountID:  r.OwnerAccountID,
 			LinkedAccountID: r.LinkedAccountID,
 			DisplayName:     r.DisplayName,
 			Email:           r.Email,
+			Phone:           r.Phone,
 			Notes:           r.Notes,
+			Status:          st,
+			SourceCaseIDs:   srcs,
+			CanDelete:       st == "provisional" && len(srcs) == 0,
 			CreatedAt:       r.CreatedAt,
 			UpdatedAt:       r.UpdatedAt,
 		})
@@ -50,6 +66,7 @@ func (s *Records) CreateContact(ctx context.Context, actor *domain.Actor, in Cre
 	}
 	in.DisplayName = strings.TrimSpace(in.DisplayName)
 	in.Email = strings.TrimSpace(strings.ToLower(in.Email))
+	in.Phone = strings.TrimSpace(in.Phone)
 	in.Notes = strings.TrimSpace(in.Notes)
 	if in.DisplayName == "" {
 		return nil, domain.ValidationError("invalid_contact", "display_name is required", nil)
@@ -72,7 +89,9 @@ func (s *Records) CreateContact(ctx context.Context, actor *domain.Actor, in Cre
 		LinkedAccountID: nullStr(in.LinkedAccountID),
 		DisplayName:     in.DisplayName,
 		Email:           in.Email,
+		Phone:           in.Phone,
 		Notes:           in.Notes,
+		Status:          "active",
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}); err != nil {
@@ -84,9 +103,170 @@ func (s *Records) CreateContact(ctx context.Context, actor *domain.Actor, in Cre
 		LinkedAccountID: in.LinkedAccountID,
 		DisplayName:     in.DisplayName,
 		Email:           in.Email,
+		Phone:           in.Phone,
 		Notes:           in.Notes,
+		Status:          "active",
 		CreatedAt:       now,
 		UpdatedAt:       now,
+	}, nil
+}
+
+// LinkContactToAccount explicitly links (or unlinks when accountID is empty)
+// an owner's contact to an existing real account. Never silently matches by
+// name/email and never sends invitations (#125).
+func (s *Records) LinkContactToAccount(ctx context.Context, actor *domain.Actor, contactID, accountID string) (*domain.Contact, error) {
+	if err := requireHuman(actor); err != nil {
+		return nil, err
+	}
+	contactID = strings.TrimSpace(contactID)
+	accountID = strings.TrimSpace(accountID)
+	if contactID == "" {
+		return nil, domain.NotFoundError("contact not found")
+	}
+	if _, err := s.q.GetContactByIDAndOwnerFull(ctx, sqlc.GetContactByIDAndOwnerFullParams{
+		ID:             contactID,
+		OwnerAccountID: actor.AccountID,
+	}); errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.NotFoundError("contact not found")
+	} else if err != nil {
+		return nil, err
+	}
+	if accountID != "" {
+		exists, err := s.q.CountAccountByID(ctx, accountID)
+		if err != nil {
+			return nil, err
+		}
+		if exists == 0 {
+			return nil, domain.ValidationError("invalid_linked_account", "linked_account_id does not exist", nil)
+		}
+	}
+	now := nowUTC()
+	if err := s.q.UpdateContactLink(ctx, sqlc.UpdateContactLinkParams{
+		LinkedAccountID: nullStr(accountID),
+		UpdatedAt:       now,
+		ID:              contactID,
+		OwnerAccountID:  actor.AccountID,
+	}); err != nil {
+		return nil, err
+	}
+	return s.getContactByID(ctx, actor, contactID)
+}
+
+// PromoteProvisionalContact promotes a provisional contact to an active contact
+// in place on the same ID so all existing record references stay valid. Never
+// sends invitations (#125).
+func (s *Records) PromoteProvisionalContact(ctx context.Context, actor *domain.Actor, contactID string) (*domain.Contact, error) {
+	if err := requireHuman(actor); err != nil {
+		return nil, err
+	}
+	contactID = strings.TrimSpace(contactID)
+	if _, err := s.q.GetContactByIDAndOwnerFull(ctx, sqlc.GetContactByIDAndOwnerFullParams{
+		ID:             contactID,
+		OwnerAccountID: actor.AccountID,
+	}); errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.NotFoundError("contact not found")
+	} else if err != nil {
+		return nil, err
+	}
+	if err := s.q.PromoteContact(ctx, sqlc.PromoteContactParams{
+		UpdatedAt:      nowUTC(),
+		ID:             contactID,
+		OwnerAccountID: actor.AccountID,
+	}); err != nil {
+		return nil, err
+	}
+	return s.getContactByID(ctx, actor, contactID)
+}
+
+// DeleteProvisionalContact safely removes an unaccepted provisional contact only
+// when it has zero active (non-trashed) source records and zero approved case
+// references. No automatic destructive purge is performed (#125).
+func (s *Records) DeleteProvisionalContact(ctx context.Context, actor *domain.Actor, contactID string) error {
+	if err := requireHuman(actor); err != nil {
+		return err
+	}
+	contactID = strings.TrimSpace(contactID)
+	return s.withTx(ctx, func(q *sqlc.Queries) error {
+		row, err := q.GetContactByIDAndOwnerFull(ctx, sqlc.GetContactByIDAndOwnerFullParams{
+			ID:             contactID,
+			OwnerAccountID: actor.AccountID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.NotFoundError("contact not found")
+		}
+		if err != nil {
+			return err
+		}
+		if row.Status != "provisional" {
+			return domain.ConflictError("contact_not_provisional", "only unaccepted provisional contacts can be deleted", nil)
+		}
+		activeCount, err := q.CountActiveSourcesForContact(ctx, contactID)
+		if err != nil {
+			return err
+		}
+		if activeCount > 0 {
+			return domain.ConflictError("contact_still_referenced", fmt.Sprintf("contact is still referenced by %d active inbox record(s)", activeCount), nil)
+		}
+		approvedCount, err := q.CountApprovedCasesReferencingContact(ctx, sqlc.CountApprovedCasesReferencingContactParams{
+			OwnerAccountID: actor.AccountID,
+			Column2:        nullStr(contactID),
+		})
+		if err != nil {
+			return err
+		}
+		if approvedCount > 0 {
+			return domain.ConflictError("contact_historically_referenced", "contact is referenced by approved record history and cannot be deleted", nil)
+		}
+		deleted, err := q.DeleteProvisionalContactByID(ctx, sqlc.DeleteProvisionalContactByIDParams{
+			ID:             contactID,
+			OwnerAccountID: actor.AccountID,
+		})
+		if err != nil {
+			return err
+		}
+		if deleted == 0 {
+			return domain.ConflictError("contact_not_provisional", "contact could not be deleted", nil)
+		}
+		return nil
+	})
+}
+
+func (s *Records) getContactByID(ctx context.Context, actor *domain.Actor, contactID string) (*domain.Contact, error) {
+	r, err := s.q.GetContactByIDAndOwnerFull(ctx, sqlc.GetContactByIDAndOwnerFullParams{
+		ID:             contactID,
+		OwnerAccountID: actor.AccountID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.NotFoundError("contact not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var srcs []string
+	if srcRows, sErr := s.q.ListActiveContactSourcesByOwner(ctx, actor.AccountID); sErr == nil {
+		for _, sr := range srcRows {
+			if sr.ContactID == r.ID {
+				srcs = append(srcs, sr.CaseID)
+			}
+		}
+	}
+	st := r.Status
+	if st == "" {
+		st = "active"
+	}
+	return &domain.Contact{
+		ID:              r.ID,
+		OwnerAccountID:  r.OwnerAccountID,
+		LinkedAccountID: r.LinkedAccountID,
+		DisplayName:     r.DisplayName,
+		Email:           r.Email,
+		Phone:           r.Phone,
+		Notes:           r.Notes,
+		Status:          st,
+		SourceCaseIDs:   srcs,
+		CanDelete:       st == "provisional" && len(srcs) == 0,
+		CreatedAt:       r.CreatedAt,
+		UpdatedAt:       r.UpdatedAt,
 	}, nil
 }
 

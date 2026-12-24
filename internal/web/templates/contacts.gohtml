@@ -8,14 +8,55 @@
   <div class="fields">
     <label class="field">Name<input name="display_name" required placeholder="Alex"></label>
     <label class="field">Email (optional)<input name="email" type="email" placeholder="alex@example.com"></label>
+    <label class="field">Phone (optional)<input name="phone" type="tel" placeholder="+61 ..."></label>
     <label class="field full">Notes<input name="notes"></label>
   </div>
+  <small class="muted">Creating a contact never sends an invitation or email automatically.</small>
   <div><button type="submit" class="primary">Create contact</button></div>
 </form>
 <div class="card">
   {{if .Contacts.Contacts}}
   {{range .Contacts.Contacts}}
-  <div class="rule"><h3>{{.DisplayName}}</h3><small>{{if .Email}}{{.Email}}{{end}}{{if .Notes}} · {{.Notes}}{{end}}{{if .Linked}} · Linked local account{{end}}</small></div>
+  <div class="rule stack" style="gap:6px">
+    <div class="row wrap" style="justify-content:space-between;align-items:center;gap:8px">
+      <div class="row wrap" style="gap:6px;align-items:center">
+        <h3 style="margin:0">{{.DisplayName}}</h3>
+        {{if eq .Status "provisional"}}<span class="tag warn">Provisional</span>{{else}}<span class="tag">Active</span>{{end}}
+        {{if .Linked}}<span class="tag">Linked account</span>{{end}}
+      </div>
+      <div class="row wrap" style="gap:6px">
+        {{if eq .Status "provisional"}}
+        <form method="post" action="/contacts/{{.ID}}/promote" style="margin:0">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <button type="submit" class="primary">Promote to contact</button>
+        </form>
+        {{end}}
+        {{if .Linked}}
+        <form method="post" action="/contacts/{{.ID}}/link" style="margin:0">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="linked_account_id" value="">
+          <button type="submit" class="btn-secondary">Unlink account</button>
+        </form>
+        {{else if $.Actor}}
+        <form method="post" action="/contacts/{{.ID}}/link" style="margin:0">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="linked_account_id" value="{{$.Actor.AccountID}}">
+          <button type="submit" class="btn-secondary">Link to me</button>
+        </form>
+        {{end}}
+        {{if .CanDelete}}
+        <form method="post" action="/contacts/{{.ID}}/delete" style="margin:0">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <button type="submit" class="btn-secondary">Delete unreferenced</button>
+        </form>
+        {{end}}
+      </div>
+    </div>
+    <small>{{if .Email}}{{.Email}}{{end}}{{if .Phone}}{{if .Email}} · {{end}}{{.Phone}}{{end}}{{if .Notes}}{{if or .Email .Phone}} · {{end}}{{.Notes}}{{end}}</small>
+    {{if .SourceCaseIDs}}
+    <small class="muted">Referenced by {{len .SourceCaseIDs}} active record(s): {{range $i, $cid := .SourceCaseIDs}}{{if gt $i 0}}, {{end}}<a href="/records/{{$cid}}" data-fragment>{{$cid}}</a>{{end}}</small>
+    {{end}}
+  </div>
   {{end}}
   {{else}}<div class="empty">No contacts yet.</div>{{end}}
 </div>

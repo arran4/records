@@ -553,11 +553,16 @@ type LedgerView struct {
 
 // ContactRowView displays a contact row.
 type ContactRowView struct {
-	ID          string
-	DisplayName string
-	Email       string
-	Notes       string
-	Linked      bool
+	ID              string
+	DisplayName     string
+	Email           string
+	Phone           string
+	Notes           string
+	Status          string // active | provisional
+	Linked          bool
+	LinkedAccountID string
+	SourceCaseIDs   []string
+	CanDelete       bool
 }
 
 // ContactsView drives /contacts.
