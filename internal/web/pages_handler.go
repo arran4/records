@@ -572,10 +572,17 @@ func (h *appHandler) handleMerchantsGet(w http.ResponseWriter, r *http.Request) 
 	}
 	rows := make([]MerchantRowView, 0, len(vendors))
 	for _, v := range vendors {
+		st := v.Status
+		if st == "" {
+			st = "active"
+		}
 		rows = append(rows, MerchantRowView{
 			ID:            v.ID,
 			CanonicalName: v.CanonicalName,
 			Aliases:       strings.Join(v.Aliases, ", "),
+			Status:        st,
+			SourceCaseIDs: v.SourceCaseIDs,
+			CanDelete:     v.CanDelete,
 			LocationCount: len(v.Locations),
 			URL:           "/merchants/" + url.PathEscape(v.ID),
 		})
@@ -641,19 +648,34 @@ func (h *appHandler) handleMerchantDetailGet(w http.ResponseWriter, r *http.Requ
 	}
 	locs := make([]MerchantLocationView, 0, len(found.Locations))
 	for _, l := range found.Locations {
+		lst := l.Status
+		if lst == "" {
+			lst = "active"
+		}
 		locs = append(locs, MerchantLocationView{
-			DisplayName: l.DisplayName,
-			Address:     l.Address,
-			Locality:    l.Locality,
-			Country:     l.Country,
-			StoreNumber: l.StoreNumber,
+			ID:            l.ID,
+			DisplayName:   l.DisplayName,
+			Address:       l.Address,
+			Locality:      l.Locality,
+			Country:       l.Country,
+			StoreNumber:   l.StoreNumber,
+			Status:        lst,
+			SourceCaseIDs: l.SourceCaseIDs,
+			CanDelete:     l.CanDelete,
 		})
+	}
+	vst := found.Status
+	if vst == "" {
+		vst = "active"
 	}
 	data := h.basePageData(r, actor, sess, found.CanonicalName, "merchants", 0)
 	data.MerchantDetail = &MerchantDetailView{
 		ID:            found.ID,
 		CanonicalName: found.CanonicalName,
 		Aliases:       strings.Join(found.Aliases, ", "),
+		Status:        vst,
+		SourceCaseIDs: found.SourceCaseIDs,
+		CanDelete:     found.CanDelete,
 		Locations:     locs,
 		Notice:        strings.TrimSpace(r.URL.Query().Get("notice")),
 		Error:         strings.TrimSpace(r.URL.Query().Get("error")),
@@ -682,6 +704,80 @@ func (h *appHandler) handleMerchantLocationPost(w http.ResponseWriter, r *http.R
 		return
 	}
 	http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?notice="+url.QueryEscape("Location added"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleMerchantPromotePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	vid := r.PathValue("id")
+	if _, err := h.svc.PromoteProvisionalVendor(r.Context(), actor, vid); err != nil {
+		http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?notice="+url.QueryEscape("Merchant promoted"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleMerchantDeletePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	vid := r.PathValue("id")
+	if err := h.svc.DeleteProvisionalVendor(r.Context(), actor, vid); err != nil {
+		http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/merchants?notice="+url.QueryEscape("Provisional merchant deleted"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleMerchantLocationPromotePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	vid := r.PathValue("id")
+	lid := r.PathValue("loc_id")
+	if _, err := h.svc.PromoteProvisionalVendorLocation(r.Context(), actor, vid, lid); err != nil {
+		http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?notice="+url.QueryEscape("Branch promoted"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleMerchantLocationDeletePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	vid := r.PathValue("id")
+	lid := r.PathValue("loc_id")
+	if err := h.svc.DeleteProvisionalVendorLocation(r.Context(), actor, vid, lid); err != nil {
+		http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?notice="+url.QueryEscape("Provisional branch deleted"), http.StatusSeeOther)
 }
 
 // --- Rules & Notes ---

@@ -214,15 +214,18 @@ type Group struct {
 }
 
 type VendorLocation struct {
-	ID          string `json:"id"`
-	VendorID    string `json:"vendor_id"`
-	DisplayName string `json:"display_name"`
-	Address     string `json:"address,omitempty"`
-	Locality    string `json:"locality,omitempty"`
-	Country     string `json:"country,omitempty"`
-	StoreNumber string `json:"store_number,omitempty"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
+	ID            string   `json:"id"`
+	VendorID      string   `json:"vendor_id"`
+	DisplayName   string   `json:"display_name"`
+	Address       string   `json:"address,omitempty"`
+	Locality      string   `json:"locality,omitempty"`
+	Country       string   `json:"country,omitempty"`
+	StoreNumber   string   `json:"store_number,omitempty"`
+	Status        string   `json:"status,omitempty"` // active | provisional
+	SourceCaseIDs []string `json:"source_case_ids,omitempty"`
+	CanDelete     bool     `json:"can_delete,omitempty"`
+	CreatedAt     string   `json:"created_at"`
+	UpdatedAt     string   `json:"updated_at"`
 }
 
 type Vendor struct {
@@ -231,6 +234,9 @@ type Vendor struct {
 	GroupID        *string          `json:"group_id,omitempty"`
 	CanonicalName  string           `json:"canonical_name"`
 	Aliases        []string         `json:"aliases"`
+	Status         string           `json:"status,omitempty"` // active | provisional
+	SourceCaseIDs  []string         `json:"source_case_ids,omitempty"`
+	CanDelete      bool             `json:"can_delete,omitempty"`
 	Locations      []VendorLocation `json:"locations,omitempty"`
 	CreatedAt      string           `json:"created_at"`
 	UpdatedAt      string           `json:"updated_at"`

@@ -61,6 +61,11 @@ func (s *Records) SaveDraft(ctx context.Context, actor *domain.Actor, caseID str
 				return err
 			}
 		}
+		if facts.VendorID != "" || state.Facts.VendorID != "" || facts.VendorLocationID != "" || state.Facts.VendorLocationID != "" {
+			if err := s.syncProvisionalMerchantSourcesTx(ctx, q, caseID, &facts, now); err != nil {
+				return err
+			}
+		}
 		newRevID, err := s.insertRevisionTx(ctx, q, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "human_edit", actor, facts, nil, nil, "", nil, nil, validation, now)
 		if err != nil {
 			return err
@@ -606,6 +611,9 @@ func (s *Records) ApproveRevision(ctx context.Context, actor *domain.Actor, case
 		now := nowUTC()
 		resolvedContactIDs, err := s.resolveProposedContactsTx(ctx, q, ownerAccountID, &facts, now)
 		if err != nil {
+			return err
+		}
+		if err := s.promoteProvisionalMerchantTx(ctx, q, &facts, now); err != nil {
 			return err
 		}
 		validation := ValidateAndNormalizeFacts(&facts, scope)
