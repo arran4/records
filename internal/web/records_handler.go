@@ -589,6 +589,35 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 		}
 		ctxNotes = toContextualNoteViews(filtered)
 	}
+	var guideBodyForPrompt string
+	if recordGuide != nil && strings.TrimSpace(recordGuide.Body) != "" {
+		guideBodyForPrompt = recordGuide.Body
+	} else if qg, qErr := h.svc.GetScopeGuide(r.Context(), actor, "queue", ""); qErr == nil && qg != nil {
+		guideBodyForPrompt = qg.Body
+	}
+	var customPromptTpls []records.PromptTemplate
+	if tpls, tErr := h.svc.ListPromptTemplates(r.Context(), actor); tErr == nil {
+		customPromptTpls = tpls
+	}
+	var primaryPrompt *PromptActionView
+	var secondaryPrompts []PromptActionView
+	for _, pa := range records.BuildContextualPromptActions(c, guideBodyForPrompt, customPromptTpls) {
+		pv := PromptActionView{
+			ID:          pa.ID,
+			Label:       pa.Label,
+			Description: pa.Description,
+			Text:        pa.Text,
+			Primary:     pa.Primary,
+			IsCustom:    pa.IsCustom,
+			RenderError: pa.RenderError,
+		}
+		if pa.Primary && primaryPrompt == nil {
+			cp := pv
+			primaryPrompt = &cp
+		} else {
+			secondaryPrompts = append(secondaryPrompts, pv)
+		}
+	}
 	var shas []string
 	for _, a := range c.Attachments {
 		shas = append(shas, a.SHA256)
@@ -738,6 +767,8 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			ContextualNotes:            ctxNotes,
 			Guide:                      recordGuide,
 			CopyAIPrompt:               buildCopyAIPrompt(c),
+			PrimaryPromptAction:        primaryPrompt,
+			SecondaryPromptActions:     secondaryPrompts,
 		},
 	}
 	h.render(w, r, status, "record_detail", data)

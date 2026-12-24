@@ -85,3 +85,37 @@ func (s *Server) handleRejectGuideProposal(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "rejected"})
 }
+
+func (s *Server) handleListPromptTemplates(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	items, err := s.svc.ListPromptTemplates(r.Context(), actor)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	if items == nil {
+		items = []records.PromptTemplate{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleUpsertPromptTemplate(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var in records.UpsertPromptTemplateInput
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&in); err != nil {
+		writeServiceError(w, domain.ValidationError("invalid_json", "invalid request body", nil))
+		return
+	}
+	tpl, err := s.svc.UpsertPromptTemplate(r.Context(), actor, in)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, tpl)
+}
+
+func (s *Server) handleDeletePromptTemplate(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	if err := s.svc.DeletePromptTemplate(r.Context(), actor, r.PathValue("id")); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+}

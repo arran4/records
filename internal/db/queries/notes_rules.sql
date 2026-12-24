@@ -105,3 +105,27 @@ WHERE id = ? AND status = 'pending';
 UPDATE guide_proposals
 SET note_id = ?
 WHERE note_id = ?;
+
+-- name: ListPromptTemplatesByOwner :many
+SELECT id, owner_account_id, name, description, body_template, created_at, updated_at
+FROM prompt_templates
+WHERE owner_account_id = ?
+ORDER BY name ASC, created_at ASC;
+
+-- name: GetPromptTemplateByIDAndOwner :one
+SELECT id, owner_account_id, name, description, body_template, created_at, updated_at
+FROM prompt_templates
+WHERE id = ? AND owner_account_id = ?;
+
+-- name: InsertPromptTemplate :exec
+INSERT INTO prompt_templates (id, owner_account_id, name, description, body_template, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?);
+
+-- name: UpdatePromptTemplate :exec
+UPDATE prompt_templates
+SET name = ?, description = ?, body_template = ?, updated_at = ?
+WHERE id = ? AND owner_account_id = ?;
+
+-- name: DeletePromptTemplateByID :execrows
+DELETE FROM prompt_templates
+WHERE id = ? AND owner_account_id = ?;
