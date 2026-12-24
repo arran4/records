@@ -557,9 +557,26 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 		scopeVal = "group:" + c.Scope.GroupID
 	}
 
+	recordGuide := h.buildGuideEditorView(
+		r, actor, sess, "record", c.ID,
+		"Record processing guide",
+		"Living guidance specific to this record (overrides group, queue, and account guides). Separate from timeline comments.",
+		"/records/"+url.PathEscape(c.ID),
+	)
 	var ctxNotes []ContextualNoteView
 	if notes, nErr := h.svc.ResolveContextualNotes(r.Context(), actor, string(c.Scope.Kind), c.Scope.GroupID, facts.VendorID, c.ID, true); nErr == nil {
-		ctxNotes = toContextualNoteViews(notes)
+		activeGuideID := ""
+		if recordGuide != nil {
+			activeGuideID = recordGuide.NoteID
+		}
+		filtered := make([]domain.ContextNote, 0, len(notes))
+		for _, n := range notes {
+			if (activeGuideID != "" && n.ID == activeGuideID) || (n.ContextKind == "record" && n.TargetID == c.ID && strings.TrimSpace(n.Title) == "") {
+				continue
+			}
+			filtered = append(filtered, n)
+		}
+		ctxNotes = toContextualNoteViews(filtered)
 	}
 	var shas []string
 	for _, a := range c.Attachments {
@@ -708,6 +725,7 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			Revisions:                  revViews,
 			Actions:                    actions,
 			ContextualNotes:            ctxNotes,
+			Guide:                      recordGuide,
 			CopyAIPrompt:               buildCopyAIPrompt(c),
 		},
 	}

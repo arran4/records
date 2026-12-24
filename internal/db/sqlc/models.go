@@ -9,13 +9,14 @@ import (
 )
 
 type Account struct {
-	ID            string
-	Email         string
-	DisplayName   string
-	PasswordHash  string
-	IsAdmin       int64
-	SelfContactID string
-	CreatedAt     string
+	ID                 string
+	Email              string
+	DisplayName        string
+	PasswordHash       string
+	IsAdmin            int64
+	SelfContactID      string
+	CreatedAt          string
+	DefaultGuideSeeded int64
 }
 
 type AgentToken struct {
@@ -293,6 +294,22 @@ type GroupMember struct {
 	DisplayName string
 	Role        string
 	CreatedAt   string
+}
+
+type GuideProposal struct {
+	ID                string
+	NoteID            string
+	BaseVersion       int64
+	ProposalKind      string
+	ProposedBody      string
+	Rationale         string
+	AuthorActorID     string
+	AuthorKind        string
+	AuthorName        string
+	Status            string
+	ReviewedByActorID sql.NullString
+	ReviewedAt        sql.NullString
+	CreatedAt         string
 }
 
 type IdempotencyKey struct {

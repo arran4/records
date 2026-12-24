@@ -13,6 +13,7 @@ func TestRendererWithMapFSAndRealTemplates(t *testing.T) {
 	mapFS := fstest.MapFS{
 		"layout.gohtml":          &fstest.MapFile{Data: []byte(`<!doctype html><html><head><title>{{.Title}}</title></head><body><main id="app-main">{{template "content" .}}</main></body></html>`)},
 		"fragment.gohtml":        &fstest.MapFile{Data: []byte(`<div id="app-main" data-page-title="{{.Title}}" data-active-nav="{{.ActiveNav}}">{{template "content" .}}</div>`)},
+		"guide_editor.gohtml":    &fstest.MapFile{Data: []byte(`{{define "guide_editor"}}{{end}}`)},
 		"auth.gohtml":            &fstest.MapFile{Data: []byte(`<form action="{{.Auth.ActionURL}}">{{.Auth.Error}}</form>`)},
 		"inbox.gohtml":           &fstest.MapFile{Data: []byte(`{{define "content"}}<h1>{{.Title}}</h1>{{range .Inbox.Rows}}<p>{{.Title}}</p>{{end}}{{end}}`)},
 		"trash.gohtml":           &fstest.MapFile{Data: []byte(`{{define "content"}}<p>trash</p>{{end}}`)},

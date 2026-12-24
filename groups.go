@@ -559,6 +559,9 @@ func (s *Records) GetContext(ctx context.Context, actor *domain.Actor, groupID, 
 		notes, err = s.ResolveContextualNotes(ctx, actor, scopeKind, groupID, vendorID, caseID, caseID != "")
 	} else {
 		notes, err = s.ListNotes(ctx, actor, "")
+		if err == nil {
+			notes = filterSupersededNotes(notes)
+		}
 	}
 	if err != nil {
 		return nil, err

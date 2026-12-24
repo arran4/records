@@ -10,6 +10,17 @@ import (
 	"database/sql"
 )
 
+const getAccountDefaultGuideSeeded = `-- name: GetAccountDefaultGuideSeeded :one
+SELECT default_guide_seeded FROM accounts WHERE id = ?
+`
+
+func (q *Queries) GetAccountDefaultGuideSeeded(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getAccountDefaultGuideSeeded, id)
+	var default_guide_seeded int64
+	err := row.Scan(&default_guide_seeded)
+	return default_guide_seeded, err
+}
+
 const getContextNoteByID = `-- name: GetContextNoteByID :one
 SELECT id, scope_kind, context_kind, target_id, owner_account_id, group_id, title, body, current_version, created_at, updated_at
 FROM context_notes
@@ -72,6 +83,80 @@ func (q *Queries) GetContextNoteScope(ctx context.Context, id string) (GetContex
 		&i.ContextKind,
 		&i.TargetID,
 		&i.CurrentVersion,
+	)
+	return i, err
+}
+
+const getContextNoteVersionByNumber = `-- name: GetContextNoteVersionByNumber :one
+SELECT id, note_id, version, title, body, author_actor_id, author_name, created_at
+FROM context_note_versions
+WHERE note_id = ? AND version = ?
+`
+
+type GetContextNoteVersionByNumberParams struct {
+	NoteID  string
+	Version int64
+}
+
+func (q *Queries) GetContextNoteVersionByNumber(ctx context.Context, arg GetContextNoteVersionByNumberParams) (ContextNoteVersion, error) {
+	row := q.db.QueryRowContext(ctx, getContextNoteVersionByNumber, arg.NoteID, arg.Version)
+	var i ContextNoteVersion
+	err := row.Scan(
+		&i.ID,
+		&i.NoteID,
+		&i.Version,
+		&i.Title,
+		&i.Body,
+		&i.AuthorActorID,
+		&i.AuthorName,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getGuideProposalByID = `-- name: GetGuideProposalByID :one
+SELECT id, note_id, base_version, proposal_kind, proposed_body, rationale,
+       author_actor_id, author_kind, author_name, status,
+       COALESCE(reviewed_by_actor_id, '') AS reviewed_by_actor_id,
+       COALESCE(reviewed_at, '') AS reviewed_at,
+       created_at
+FROM guide_proposals
+WHERE id = ?
+`
+
+type GetGuideProposalByIDRow struct {
+	ID                string
+	NoteID            string
+	BaseVersion       int64
+	ProposalKind      string
+	ProposedBody      string
+	Rationale         string
+	AuthorActorID     string
+	AuthorKind        string
+	AuthorName        string
+	Status            string
+	ReviewedByActorID string
+	ReviewedAt        string
+	CreatedAt         string
+}
+
+func (q *Queries) GetGuideProposalByID(ctx context.Context, id string) (GetGuideProposalByIDRow, error) {
+	row := q.db.QueryRowContext(ctx, getGuideProposalByID, id)
+	var i GetGuideProposalByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.NoteID,
+		&i.BaseVersion,
+		&i.ProposalKind,
+		&i.ProposedBody,
+		&i.Rationale,
+		&i.AuthorActorID,
+		&i.AuthorKind,
+		&i.AuthorName,
+		&i.Status,
+		&i.ReviewedByActorID,
+		&i.ReviewedAt,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -160,6 +245,42 @@ func (q *Queries) InsertContextNoteVersion(ctx context.Context, arg InsertContex
 	return err
 }
 
+const insertGuideProposal = `-- name: InsertGuideProposal :exec
+INSERT INTO guide_proposals (
+    id, note_id, base_version, proposal_kind, proposed_body, rationale,
+    author_actor_id, author_kind, author_name, status, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+`
+
+type InsertGuideProposalParams struct {
+	ID            string
+	NoteID        string
+	BaseVersion   int64
+	ProposalKind  string
+	ProposedBody  string
+	Rationale     string
+	AuthorActorID string
+	AuthorKind    string
+	AuthorName    string
+	CreatedAt     string
+}
+
+func (q *Queries) InsertGuideProposal(ctx context.Context, arg InsertGuideProposalParams) error {
+	_, err := q.db.ExecContext(ctx, insertGuideProposal,
+		arg.ID,
+		arg.NoteID,
+		arg.BaseVersion,
+		arg.ProposalKind,
+		arg.ProposedBody,
+		arg.Rationale,
+		arg.AuthorActorID,
+		arg.AuthorKind,
+		arg.AuthorName,
+		arg.CreatedAt,
+	)
+	return err
+}
+
 const insertStandingRule = `-- name: InsertStandingRule :exec
 INSERT INTO standing_rules (id, scope_kind, owner_account_id, group_id, title, body, enabled, updated_by_actor_id, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -218,6 +339,70 @@ func (q *Queries) ListContextNoteVersions(ctx context.Context, noteID string) ([
 			&i.Body,
 			&i.AuthorActorID,
 			&i.AuthorName,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGuideProposalsByNote = `-- name: ListGuideProposalsByNote :many
+SELECT id, note_id, base_version, proposal_kind, proposed_body, rationale,
+       author_actor_id, author_kind, author_name, status,
+       COALESCE(reviewed_by_actor_id, '') AS reviewed_by_actor_id,
+       COALESCE(reviewed_at, '') AS reviewed_at,
+       created_at
+FROM guide_proposals
+WHERE note_id = ?
+ORDER BY created_at DESC
+`
+
+type ListGuideProposalsByNoteRow struct {
+	ID                string
+	NoteID            string
+	BaseVersion       int64
+	ProposalKind      string
+	ProposedBody      string
+	Rationale         string
+	AuthorActorID     string
+	AuthorKind        string
+	AuthorName        string
+	Status            string
+	ReviewedByActorID string
+	ReviewedAt        string
+	CreatedAt         string
+}
+
+func (q *Queries) ListGuideProposalsByNote(ctx context.Context, noteID string) ([]ListGuideProposalsByNoteRow, error) {
+	rows, err := q.db.QueryContext(ctx, listGuideProposalsByNote, noteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListGuideProposalsByNoteRow{}
+	for rows.Next() {
+		var i ListGuideProposalsByNoteRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.NoteID,
+			&i.BaseVersion,
+			&i.ProposalKind,
+			&i.ProposedBody,
+			&i.Rationale,
+			&i.AuthorActorID,
+			&i.AuthorKind,
+			&i.AuthorName,
+			&i.Status,
+			&i.ReviewedByActorID,
+			&i.ReviewedAt,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -357,6 +542,31 @@ func (q *Queries) ListVisibleRules(ctx context.Context, arg ListVisibleRulesPara
 	return items, nil
 }
 
+const markAccountDefaultGuideSeeded = `-- name: MarkAccountDefaultGuideSeeded :exec
+UPDATE accounts SET default_guide_seeded = 1 WHERE id = ?
+`
+
+func (q *Queries) MarkAccountDefaultGuideSeeded(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, markAccountDefaultGuideSeeded, id)
+	return err
+}
+
+const reassignGuideProposalsNoteID = `-- name: ReassignGuideProposalsNoteID :exec
+UPDATE guide_proposals
+SET note_id = ?
+WHERE note_id = ?
+`
+
+type ReassignGuideProposalsNoteIDParams struct {
+	NoteID   string
+	NoteID_2 string
+}
+
+func (q *Queries) ReassignGuideProposalsNoteID(ctx context.Context, arg ReassignGuideProposalsNoteIDParams) error {
+	_, err := q.db.ExecContext(ctx, reassignGuideProposalsNoteID, arg.NoteID, arg.NoteID_2)
+	return err
+}
+
 const updateContextNote = `-- name: UpdateContextNote :exec
 UPDATE context_notes
 SET title = ?, body = ?, updated_by_actor_id = ?, updated_at = ?
@@ -409,6 +619,32 @@ func (q *Queries) UpdateContextNoteVersioned(ctx context.Context, arg UpdateCont
 		arg.UpdatedAt,
 		arg.ID,
 		arg.CurrentVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateGuideProposalStatus = `-- name: UpdateGuideProposalStatus :execrows
+UPDATE guide_proposals
+SET status = ?, reviewed_by_actor_id = ?, reviewed_at = ?
+WHERE id = ? AND status = 'pending'
+`
+
+type UpdateGuideProposalStatusParams struct {
+	Status            string
+	ReviewedByActorID sql.NullString
+	ReviewedAt        sql.NullString
+	ID                string
+}
+
+func (q *Queries) UpdateGuideProposalStatus(ctx context.Context, arg UpdateGuideProposalStatusParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateGuideProposalStatus,
+		arg.Status,
+		arg.ReviewedByActorID,
+		arg.ReviewedAt,
+		arg.ID,
 	)
 	if err != nil {
 		return 0, err

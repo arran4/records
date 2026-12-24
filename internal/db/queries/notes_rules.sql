@@ -59,3 +59,49 @@ WHERE id = ?;
 -- name: InsertStandingRule :exec
 INSERT INTO standing_rules (id, scope_kind, owner_account_id, group_id, title, body, enabled, updated_by_actor_id, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: GetAccountDefaultGuideSeeded :one
+SELECT default_guide_seeded FROM accounts WHERE id = ?;
+
+-- name: MarkAccountDefaultGuideSeeded :exec
+UPDATE accounts SET default_guide_seeded = 1 WHERE id = ?;
+
+-- name: GetContextNoteVersionByNumber :one
+SELECT id, note_id, version, title, body, author_actor_id, author_name, created_at
+FROM context_note_versions
+WHERE note_id = ? AND version = ?;
+
+-- name: InsertGuideProposal :exec
+INSERT INTO guide_proposals (
+    id, note_id, base_version, proposal_kind, proposed_body, rationale,
+    author_actor_id, author_kind, author_name, status, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?);
+
+-- name: GetGuideProposalByID :one
+SELECT id, note_id, base_version, proposal_kind, proposed_body, rationale,
+       author_actor_id, author_kind, author_name, status,
+       COALESCE(reviewed_by_actor_id, '') AS reviewed_by_actor_id,
+       COALESCE(reviewed_at, '') AS reviewed_at,
+       created_at
+FROM guide_proposals
+WHERE id = ?;
+
+-- name: ListGuideProposalsByNote :many
+SELECT id, note_id, base_version, proposal_kind, proposed_body, rationale,
+       author_actor_id, author_kind, author_name, status,
+       COALESCE(reviewed_by_actor_id, '') AS reviewed_by_actor_id,
+       COALESCE(reviewed_at, '') AS reviewed_at,
+       created_at
+FROM guide_proposals
+WHERE note_id = ?
+ORDER BY created_at DESC;
+
+-- name: UpdateGuideProposalStatus :execrows
+UPDATE guide_proposals
+SET status = ?, reviewed_by_actor_id = ?, reviewed_at = ?
+WHERE id = ? AND status = 'pending';
+
+-- name: ReassignGuideProposalsNoteID :exec
+UPDATE guide_proposals
+SET note_id = ?
+WHERE note_id = ?;
