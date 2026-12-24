@@ -428,12 +428,13 @@ func (h *appHandler) handleContactsGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows := make([]ContactRowView, 0, len(contacts))
+	var activeRows []ContactRowView
 	for _, ct := range contacts {
 		st := ct.Status
 		if st == "" {
 			st = "active"
 		}
-		rows = append(rows, ContactRowView{
+		row := ContactRowView{
 			ID:              ct.ID,
 			DisplayName:     ct.DisplayName,
 			Email:           ct.Email,
@@ -444,13 +445,18 @@ func (h *appHandler) handleContactsGet(w http.ResponseWriter, r *http.Request) {
 			LinkedAccountID: ct.LinkedAccountID,
 			SourceCaseIDs:   ct.SourceCaseIDs,
 			CanDelete:       ct.CanDelete,
-		})
+		}
+		rows = append(rows, row)
+		if st == "active" {
+			activeRows = append(activeRows, row)
+		}
 	}
 	data := h.basePageData(r, actor, sess, "Contacts", "contacts", 0)
 	data.Contacts = &ContactsView{
-		Contacts: rows,
-		Notice:   strings.TrimSpace(r.URL.Query().Get("notice")),
-		Error:    strings.TrimSpace(r.URL.Query().Get("error")),
+		Contacts:       rows,
+		ActiveContacts: activeRows,
+		Notice:         strings.TrimSpace(r.URL.Query().Get("notice")),
+		Error:          strings.TrimSpace(r.URL.Query().Get("error")),
 	}
 	h.render(w, r, http.StatusOK, "contacts", data)
 }
@@ -475,6 +481,24 @@ func (h *appHandler) handleContactsPost(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	http.Redirect(w, r, "/contacts?notice="+url.QueryEscape("Contact created"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleContactMatchPost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	targetID := strings.TrimSpace(r.FormValue("target_contact_id"))
+	if _, err := h.svc.MatchProvisionalContact(r.Context(), actor, r.PathValue("id"), targetID); err != nil {
+		http.Redirect(w, r, "/contacts?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/contacts?notice="+url.QueryEscape("Provisional contact matched to existing contact"), http.StatusSeeOther)
 }
 
 func (h *appHandler) handleContactPromotePost(w http.ResponseWriter, r *http.Request) {

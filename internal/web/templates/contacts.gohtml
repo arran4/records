@@ -30,6 +30,16 @@
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
           <button type="submit" class="primary">Promote to contact</button>
         </form>
+        {{if $.Contacts.ActiveContacts}}
+        <form method="post" action="/contacts/{{.ID}}/match" class="row" style="margin:0;gap:4px;align-items:center">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <select name="target_contact_id" required aria-label="Existing contact to match">
+            <option value="">Match existing...</option>
+            {{range $.Contacts.ActiveContacts}}<option value="{{.ID}}">{{.DisplayName}}{{if .Email}} ({{.Email}}){{end}}</option>{{end}}
+          </select>
+          <button type="submit" class="btn-secondary">Match</button>
+        </form>
+        {{end}}
         {{end}}
         {{if .Linked}}
         <form method="post" action="/contacts/{{.ID}}/link" style="margin:0">

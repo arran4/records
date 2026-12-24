@@ -68,7 +68,7 @@ func TestProvisionalContacts_MultiSourcePromotionTrashAndDeleteGuards(t *testing
 			Currency:     "AUD",
 			TotalMinor:   int64Ptr(1000),
 			ProposedContacts: []domain.ProposedContact{
-				{TempID: "tmp-sam-2", DisplayName: "Sam Provisional"},
+				{TempID: "tmp-sam-2", DisplayName: "Sam Provisional", Phone: "+61400000001"},
 			},
 		},
 	})
@@ -195,7 +195,7 @@ func TestProvisionalContacts_MultiSourcePromotionTrashAndDeleteGuards(t *testing
 			t.Fatalf("expected Temp Ghost CanDelete=false after restoring source from Trash")
 		}
 	}
-	// Dismiss again and manually delete unreferenced provisional contact.
+	// Dismiss again and manually delete provisional contact -> tombstoned (hidden from ListContacts).
 	if _, err := svc.DismissRecord(ctx, ownerActor, c3.ID, records.DismissRecordInput{Reason: "cleanup"}); err != nil {
 		t.Fatal(err)
 	}
@@ -205,8 +205,204 @@ func TestProvisionalContacts_MultiSourcePromotionTrashAndDeleteGuards(t *testing
 	cts, _ = svc.ListContacts(ctx, ownerActor)
 	for _, ct := range cts {
 		if ct.ID == ghostID {
-			t.Fatalf("expected Temp Ghost deleted")
+			t.Fatalf("expected tombstoned Temp Ghost hidden from ListContacts")
 		}
+	}
+	// Restoring c3 from Trash revives the tombstoned provisional contact with intact references.
+	if _, err := svc.RestoreRecord(ctx, ownerActor, c3.ID, records.RestoreRecordInput{}); err != nil {
+		t.Fatalf("restore c3 after tombstone delete: %v", err)
+	}
+	cts, _ = svc.ListContacts(ctx, ownerActor)
+	var revived *domain.Contact
+	for i := range cts {
+		if cts[i].ID == ghostID {
+			revived = &cts[i]
+			break
+		}
+	}
+	if revived == nil {
+		t.Fatalf("expected tombstoned Temp Ghost %s revived after restoring c3 from Trash", ghostID)
+	}
+	if revived.Status != "provisional" || revived.CanDelete || len(revived.SourceCaseIDs) != 1 || revived.SourceCaseIDs[0] != c3.ID {
+		t.Fatalf("unexpected revived provisional contact: %+v", revived)
+	}
+}
+
+func TestProvisionalContacts_NoSilentConflationAndExplicitMatch(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	owner, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		Email:       "nomatch-owner@example.test",
+		DisplayName: "Owner",
+		Password:    "secret1234",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerActor := humanActor(owner)
+	baseContacts, err := svc.ListContacts(ctx, ownerActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing, err := svc.CreateContact(ctx, ownerActor, records.CreateContactInput{
+		DisplayName: "Jordan",
+		Email:       "jordan@example.test",
+		Phone:       "+61411111111",
+		Notes:       "canonical-notes",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1. Same display name, no email/phone -> must NOT silently match existing active Jordan.
+	sameNameRes, err := svc.CaptureCases(ctx, ownerActor, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeNormal,
+		Facts: &domain.RecordFacts{
+			DocumentKind:  domain.KindReceipt,
+			Title:         "Same name lunch",
+			VendorName:    "Lunch Cafe",
+			RecordDate:    "2026-12-20",
+			Itemisation:   "summary_only",
+			PaymentStatus: "paid",
+			Currency:      "AUD",
+			TotalMinor:    int64Ptr(1200),
+			ProposedContacts: []domain.ProposedContact{
+				{TempID: "tmp-j1", DisplayName: "Jordan"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2. Unverified matching email, different name -> must NOT silently match existing active Jordan.
+	sameEmailRes, err := svc.CaptureCases(ctx, ownerActor, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeNormal,
+		Facts: &domain.RecordFacts{
+			DocumentKind:  domain.KindReceipt,
+			Title:         "Email match coffee",
+			VendorName:    "Cafe",
+			RecordDate:    "2026-12-20",
+			Itemisation:   "summary_only",
+			PaymentStatus: "paid",
+			Currency:      "AUD",
+			TotalMinor:    int64Ptr(2000),
+			SplitEnabled:  true,
+			Funding:       []domain.Contribution{{Payer: domain.PartyRef{Kind: domain.PartyMember, ID: owner.ID}, AmountMinor: int64Ptr(2000)}},
+			Allocations: []domain.Allocation{
+				{Participant: domain.PartyRef{Kind: domain.PartyMember, ID: owner.ID}, Method: "shares", Value: "1"},
+				{Participant: domain.PartyRef{Kind: domain.PartyContact, ID: "tmp-j2"}, Method: "shares", Value: "1"},
+			},
+			ProposedContacts: []domain.ProposedContact{
+				{TempID: "tmp-j2", DisplayName: "Jordan Work", Email: "JORDAN@EXAMPLE.TEST", Notes: "do-not-overwrite"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 3. Two provisional contacts with same name but different phones -> must NOT silently conflate.
+	if _, err := svc.CaptureCases(ctx, ownerActor, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeNormal,
+		Facts: &domain.RecordFacts{
+			DocumentKind: domain.KindReceipt,
+			Title:        "Phone A",
+			Currency:     "AUD",
+			TotalMinor:   int64Ptr(500),
+			ProposedContacts: []domain.ProposedContact{
+				{TempID: "tmp-pa", DisplayName: "Alex", Phone: "+61400000001"},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CaptureCases(ctx, ownerActor, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeNormal,
+		Facts: &domain.RecordFacts{
+			DocumentKind: domain.KindReceipt,
+			Title:        "Phone B",
+			Currency:     "AUD",
+			TotalMinor:   int64Ptr(600),
+			ProposedContacts: []domain.ProposedContact{
+				{TempID: "tmp-pb", DisplayName: "Alex", Phone: "+61400000002"},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cts, err := svc.ListContacts(ctx, ownerActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cts) != len(baseContacts)+5 {
+		t.Fatalf("expected %d distinct contacts (base + 1 active Jordan + 4 provisional), got %d: %+v", len(baseContacts)+5, len(cts), cts)
+	}
+	var j2ProvID string
+	for _, ct := range cts {
+		if ct.DisplayName == "Jordan Work" {
+			j2ProvID = ct.ID
+		}
+	}
+	if j2ProvID == "" {
+		t.Fatal("expected provisional Jordan Work")
+	}
+
+	// SSR /contacts shows explicit Match control for provisional contacts.
+	webH := web.NewAppHandler(svc, web.Config{})
+	sessTok, _, _, err := svc.Login(ctx, "nomatch-owner@example.test", "secret1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/contacts", nil)
+	req.AddCookie(&http.Cookie{Name: "records_session", Value: sessTok})
+	rw := httptest.NewRecorder()
+	webH.ServeHTTP(rw, req)
+	if rw.Code != http.StatusOK || !strings.Contains(rw.Body.String(), "/contacts/"+j2ProvID+"/match") {
+		t.Fatalf("expected Match form on SSR /contacts for provisional contact %s, code=%d", j2ProvID, rw.Code)
+	}
+
+	// Explicit match resolves Jordan Work into canonical active Jordan without mutating target.
+	matched, err := svc.MatchProvisionalContact(ctx, ownerActor, j2ProvID, existing.ID)
+	if err != nil {
+		t.Fatalf("MatchProvisionalContact: %v", err)
+	}
+	if matched.ID != existing.ID || matched.DisplayName != "Jordan" || matched.Notes != "canonical-notes" {
+		t.Fatalf("target contact mutated or wrong ID returned: %+v", matched)
+	}
+	// Approving the matched record rewrites allocations to canonical existing.ID.
+	approved, err := svc.ApproveRevision(ctx, ownerActor, sameEmailRes[0].ID, records.ApproveInput{
+		BaseRevisionID: sameEmailRes[0].RevisionID,
+		SkipAI:         true,
+	})
+	if err != nil {
+		t.Fatalf("approve matched record: %v", err)
+	}
+	foundCanonical := false
+	for _, a := range approved.Facts.Allocations {
+		if a.Participant.Kind == domain.PartyContact {
+			if a.Participant.ID != existing.ID || a.Participant.Label != "Jordan" {
+				t.Fatalf("expected canonical Jordan reference after approval, got %+v", a.Participant)
+			}
+			foundCanonical = true
+		}
+	}
+	if !foundCanonical {
+		t.Fatalf("expected canonical Jordan allocation after approval, got %+v", approved.Facts.Allocations)
+	}
+	// Approving the same-name record without explicit match keeps it as a distinct active contact.
+	approvedSameName, err := svc.ApproveRevision(ctx, ownerActor, sameNameRes[0].ID, records.ApproveInput{
+		BaseRevisionID: sameNameRes[0].RevisionID,
+		SkipAI:         true,
+	})
+	if err != nil {
+		t.Fatalf("approve same-name record: %v", err)
+	}
+	if len(approvedSameName.Facts.ProposedContacts) != 1 || approvedSameName.Facts.ProposedContacts[0].ResolvedContactID == existing.ID {
+		t.Fatalf("same-name unlinked contact must not silently resolve to existing Jordan: %+v", approvedSameName.Facts.ProposedContacts)
 	}
 }
 

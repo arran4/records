@@ -24,6 +24,19 @@ func (q *Queries) CountActiveSourcesForContact(ctx context.Context, contactID st
 	return count, err
 }
 
+const countAllSourcesForContact = `-- name: CountAllSourcesForContact :one
+SELECT COUNT(*)
+FROM contact_sources
+WHERE contact_id = ?
+`
+
+func (q *Queries) CountAllSourcesForContact(ctx context.Context, contactID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countAllSourcesForContact, contactID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countApprovedCasesReferencingContact = `-- name: CountApprovedCasesReferencingContact :one
 SELECT COUNT(*)
 FROM cases c
@@ -52,6 +65,16 @@ WHERE case_id = ?
 
 func (q *Queries) DeleteContactSourcesForCase(ctx context.Context, caseID string) error {
 	_, err := q.db.ExecContext(ctx, deleteContactSourcesForCase, caseID)
+	return err
+}
+
+const deleteContactSourcesForContact = `-- name: DeleteContactSourcesForContact :exec
+DELETE FROM contact_sources
+WHERE contact_id = ?
+`
+
+func (q *Queries) DeleteContactSourcesForContact(ctx context.Context, contactID string) error {
+	_, err := q.db.ExecContext(ctx, deleteContactSourcesForContact, contactID)
 	return err
 }
 
@@ -97,7 +120,7 @@ func (q *Queries) GetContactByIDAndOwner(ctx context.Context, arg GetContactByID
 }
 
 const getContactByIDAndOwnerFull = `-- name: GetContactByIDAndOwnerFull :one
-SELECT id, owner_account_id, COALESCE(linked_account_id, '') AS linked_account_id, display_name, email, phone, notes, status, created_at, updated_at
+SELECT id, owner_account_id, COALESCE(linked_account_id, '') AS linked_account_id, display_name, email, phone, notes, status, COALESCE(merged_into_contact_id, '') AS merged_into_contact_id, created_at, updated_at
 FROM contacts
 WHERE id = ? AND owner_account_id = ?
 `
@@ -108,16 +131,17 @@ type GetContactByIDAndOwnerFullParams struct {
 }
 
 type GetContactByIDAndOwnerFullRow struct {
-	ID              string
-	OwnerAccountID  string
-	LinkedAccountID string
-	DisplayName     string
-	Email           string
-	Phone           string
-	Notes           string
-	Status          string
-	CreatedAt       string
-	UpdatedAt       string
+	ID                  string
+	OwnerAccountID      string
+	LinkedAccountID     string
+	DisplayName         string
+	Email               string
+	Phone               string
+	Notes               string
+	Status              string
+	MergedIntoContactID string
+	CreatedAt           string
+	UpdatedAt           string
 }
 
 func (q *Queries) GetContactByIDAndOwnerFull(ctx context.Context, arg GetContactByIDAndOwnerFullParams) (GetContactByIDAndOwnerFullRow, error) {
@@ -132,6 +156,7 @@ func (q *Queries) GetContactByIDAndOwnerFull(ctx context.Context, arg GetContact
 		&i.Phone,
 		&i.Notes,
 		&i.Status,
+		&i.MergedIntoContactID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -147,6 +172,33 @@ func (q *Queries) GetContactDisplayName(ctx context.Context, id string) (string,
 	var display_name string
 	err := row.Scan(&display_name)
 	return display_name, err
+}
+
+const getContactResolutionByID = `-- name: GetContactResolutionByID :one
+SELECT id, display_name, status, COALESCE(merged_into_contact_id, '') AS merged_into_contact_id, COALESCE(linked_account_id, '') AS linked_account_id
+FROM contacts
+WHERE id = ?
+`
+
+type GetContactResolutionByIDRow struct {
+	ID                  string
+	DisplayName         string
+	Status              string
+	MergedIntoContactID string
+	LinkedAccountID     string
+}
+
+func (q *Queries) GetContactResolutionByID(ctx context.Context, id string) (GetContactResolutionByIDRow, error) {
+	row := q.db.QueryRowContext(ctx, getContactResolutionByID, id)
+	var i GetContactResolutionByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.DisplayName,
+		&i.Status,
+		&i.MergedIntoContactID,
+		&i.LinkedAccountID,
+	)
+	return i, err
 }
 
 const insertContact = `-- name: InsertContact :exec
@@ -257,7 +309,7 @@ func (q *Queries) ListAllLinkedContacts(ctx context.Context) ([]ListAllLinkedCon
 const listContactsByOwner = `-- name: ListContactsByOwner :many
 SELECT id, owner_account_id, COALESCE(linked_account_id, '') AS linked_account_id, display_name, email, phone, notes, status, created_at, updated_at
 FROM contacts
-WHERE owner_account_id = ?
+WHERE owner_account_id = ? AND status != 'deleted'
 ORDER BY display_name ASC, created_at ASC
 `
 
@@ -342,6 +394,85 @@ func (q *Queries) ListLinkedContactsByOwner(ctx context.Context, ownerAccountID 
 	return items, nil
 }
 
+const listMergedContacts = `-- name: ListMergedContacts :many
+SELECT id, merged_into_contact_id
+FROM contacts
+WHERE merged_into_contact_id IS NOT NULL AND merged_into_contact_id != ''
+`
+
+type ListMergedContactsRow struct {
+	ID                  string
+	MergedIntoContactID sql.NullString
+}
+
+func (q *Queries) ListMergedContacts(ctx context.Context) ([]ListMergedContactsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listMergedContacts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMergedContactsRow{}
+	for rows.Next() {
+		var i ListMergedContactsRow
+		if err := rows.Scan(&i.ID, &i.MergedIntoContactID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const mergeProvisionalContactInto = `-- name: MergeProvisionalContactInto :execrows
+UPDATE contacts
+SET status = 'deleted', deleted_at = ?, merged_into_contact_id = ?, updated_at = ?
+WHERE id = ? AND owner_account_id = ? AND status = 'provisional'
+`
+
+type MergeProvisionalContactIntoParams struct {
+	DeletedAt           sql.NullString
+	MergedIntoContactID sql.NullString
+	UpdatedAt           string
+	ID                  string
+	OwnerAccountID      string
+}
+
+func (q *Queries) MergeProvisionalContactInto(ctx context.Context, arg MergeProvisionalContactIntoParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, mergeProvisionalContactInto,
+		arg.DeletedAt,
+		arg.MergedIntoContactID,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.OwnerAccountID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const migrateContactSources = `-- name: MigrateContactSources :exec
+INSERT OR IGNORE INTO contact_sources (contact_id, case_id, created_at)
+SELECT ?1, cs.case_id, cs.created_at
+FROM contact_sources cs
+WHERE cs.contact_id = ?2
+`
+
+type MigrateContactSourcesParams struct {
+	TargetContactID string
+	SourceContactID string
+}
+
+func (q *Queries) MigrateContactSources(ctx context.Context, arg MigrateContactSourcesParams) error {
+	_, err := q.db.ExecContext(ctx, migrateContactSources, arg.TargetContactID, arg.SourceContactID)
+	return err
+}
+
 const promoteContact = `-- name: PromoteContact :exec
 UPDATE contacts
 SET status = 'active', updated_at = ?
@@ -357,6 +488,50 @@ type PromoteContactParams struct {
 func (q *Queries) PromoteContact(ctx context.Context, arg PromoteContactParams) error {
 	_, err := q.db.ExecContext(ctx, promoteContact, arg.UpdatedAt, arg.ID, arg.OwnerAccountID)
 	return err
+}
+
+const reviveProvisionalContactsForCase = `-- name: ReviveProvisionalContactsForCase :exec
+UPDATE contacts
+SET status = 'provisional', deleted_at = NULL, updated_at = ?
+WHERE status = 'deleted'
+  AND merged_into_contact_id IS NULL
+  AND id IN (SELECT contact_id FROM contact_sources WHERE case_id = ?)
+`
+
+type ReviveProvisionalContactsForCaseParams struct {
+	UpdatedAt string
+	CaseID    string
+}
+
+func (q *Queries) ReviveProvisionalContactsForCase(ctx context.Context, arg ReviveProvisionalContactsForCaseParams) error {
+	_, err := q.db.ExecContext(ctx, reviveProvisionalContactsForCase, arg.UpdatedAt, arg.CaseID)
+	return err
+}
+
+const softDeleteProvisionalContactByID = `-- name: SoftDeleteProvisionalContactByID :execrows
+UPDATE contacts
+SET status = 'deleted', deleted_at = ?, updated_at = ?
+WHERE id = ? AND owner_account_id = ? AND status = 'provisional'
+`
+
+type SoftDeleteProvisionalContactByIDParams struct {
+	DeletedAt      sql.NullString
+	UpdatedAt      string
+	ID             string
+	OwnerAccountID string
+}
+
+func (q *Queries) SoftDeleteProvisionalContactByID(ctx context.Context, arg SoftDeleteProvisionalContactByIDParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, softDeleteProvisionalContactByID,
+		arg.DeletedAt,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.OwnerAccountID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateContactLink = `-- name: UpdateContactLink :exec

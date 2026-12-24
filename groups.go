@@ -160,10 +160,11 @@ func (s *Records) PromoteProvisionalContact(ctx context.Context, actor *domain.A
 		return nil, err
 	}
 	contactID = strings.TrimSpace(contactID)
-	if _, err := s.q.GetContactByIDAndOwnerFull(ctx, sqlc.GetContactByIDAndOwnerFullParams{
+	row, err := s.q.GetContactByIDAndOwnerFull(ctx, sqlc.GetContactByIDAndOwnerFullParams{
 		ID:             contactID,
 		OwnerAccountID: actor.AccountID,
-	}); errors.Is(err, sql.ErrNoRows) {
+	})
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && row.Status == "deleted") {
 		return nil, domain.NotFoundError("contact not found")
 	} else if err != nil {
 		return nil, err
@@ -178,9 +179,82 @@ func (s *Records) PromoteProvisionalContact(ctx context.Context, actor *domain.A
 	return s.getContactByID(ctx, actor, contactID)
 }
 
+// MatchProvisionalContact explicitly resolves an unaccepted provisional contact
+// into an existing active contact owned by actor, preserving canonical references
+// via a merged tombstone and migrating source links without mutating the target (#125).
+func (s *Records) MatchProvisionalContact(ctx context.Context, actor *domain.Actor, provisionalID, targetContactID string) (*domain.Contact, error) {
+	if err := requireHuman(actor); err != nil {
+		return nil, err
+	}
+	provisionalID = strings.TrimSpace(provisionalID)
+	targetContactID = strings.TrimSpace(targetContactID)
+	if provisionalID == "" || targetContactID == "" {
+		return nil, domain.ValidationError("invalid_match", "provisional and target contact IDs are required", nil)
+	}
+	if provisionalID == targetContactID {
+		return nil, domain.ValidationError("invalid_match", "cannot match a contact to itself", nil)
+	}
+	var out *domain.Contact
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		prov, err := q.GetContactByIDAndOwnerFull(ctx, sqlc.GetContactByIDAndOwnerFullParams{
+			ID:             provisionalID,
+			OwnerAccountID: actor.AccountID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.NotFoundError("provisional contact not found")
+		}
+		if err != nil {
+			return err
+		}
+		if prov.Status != "provisional" {
+			return domain.ConflictError("contact_not_provisional", "only unaccepted provisional contacts can be matched into an existing contact", nil)
+		}
+		target, err := q.GetContactByIDAndOwnerFull(ctx, sqlc.GetContactByIDAndOwnerFullParams{
+			ID:             targetContactID,
+			OwnerAccountID: actor.AccountID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.NotFoundError("target contact not found")
+		}
+		if err != nil {
+			return err
+		}
+		if target.Status != "active" {
+			return domain.ConflictError("target_not_active", "target contact must be an active contact", nil)
+		}
+		now := nowUTC()
+		updated, err := q.MergeProvisionalContactInto(ctx, sqlc.MergeProvisionalContactIntoParams{
+			DeletedAt:           nullStr(now),
+			MergedIntoContactID: nullStr(targetContactID),
+			UpdatedAt:           now,
+			ID:                  provisionalID,
+			OwnerAccountID:      actor.AccountID,
+		})
+		if err != nil {
+			return err
+		}
+		if updated == 0 {
+			return domain.ConflictError("contact_not_provisional", "provisional contact could not be matched", nil)
+		}
+		if err := q.MigrateContactSources(ctx, sqlc.MigrateContactSourcesParams{
+			TargetContactID: targetContactID,
+			SourceContactID: provisionalID,
+		}); err != nil {
+			return err
+		}
+		if err := q.DeleteContactSourcesForContact(ctx, provisionalID); err != nil {
+			return err
+		}
+		out, err = s.getContactByIDTx(ctx, q, actor, targetContactID)
+		return err
+	})
+	return out, err
+}
+
 // DeleteProvisionalContact safely removes an unaccepted provisional contact only
 // when it has zero active (non-trashed) source records and zero approved case
-// references. No automatic destructive purge is performed (#125).
+// references. When referenced only by dismissed (trashed) records, it leaves a
+// recoverable tombstone so restoring from Trash preserves referential integrity (#125).
 func (s *Records) DeleteProvisionalContact(ctx context.Context, actor *domain.Actor, contactID string) error {
 	if err := requireHuman(actor); err != nil {
 		return err
@@ -217,6 +291,26 @@ func (s *Records) DeleteProvisionalContact(ctx context.Context, actor *domain.Ac
 		if approvedCount > 0 {
 			return domain.ConflictError("contact_historically_referenced", "contact is referenced by approved record history and cannot be deleted", nil)
 		}
+		allCount, err := q.CountAllSourcesForContact(ctx, contactID)
+		if err != nil {
+			return err
+		}
+		if allCount > 0 {
+			now := nowUTC()
+			updated, err := q.SoftDeleteProvisionalContactByID(ctx, sqlc.SoftDeleteProvisionalContactByIDParams{
+				DeletedAt:      nullStr(now),
+				UpdatedAt:      now,
+				ID:             contactID,
+				OwnerAccountID: actor.AccountID,
+			})
+			if err != nil {
+				return err
+			}
+			if updated == 0 {
+				return domain.ConflictError("contact_not_provisional", "contact could not be deleted", nil)
+			}
+			return nil
+		}
 		deleted, err := q.DeleteProvisionalContactByID(ctx, sqlc.DeleteProvisionalContactByIDParams{
 			ID:             contactID,
 			OwnerAccountID: actor.AccountID,
@@ -232,7 +326,11 @@ func (s *Records) DeleteProvisionalContact(ctx context.Context, actor *domain.Ac
 }
 
 func (s *Records) getContactByID(ctx context.Context, actor *domain.Actor, contactID string) (*domain.Contact, error) {
-	r, err := s.q.GetContactByIDAndOwnerFull(ctx, sqlc.GetContactByIDAndOwnerFullParams{
+	return s.getContactByIDTx(ctx, s.q, actor, contactID)
+}
+
+func (s *Records) getContactByIDTx(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, contactID string) (*domain.Contact, error) {
+	r, err := q.GetContactByIDAndOwnerFull(ctx, sqlc.GetContactByIDAndOwnerFullParams{
 		ID:             contactID,
 		OwnerAccountID: actor.AccountID,
 	})
@@ -243,7 +341,7 @@ func (s *Records) getContactByID(ctx context.Context, actor *domain.Actor, conta
 		return nil, err
 	}
 	var srcs []string
-	if srcRows, sErr := s.q.ListActiveContactSourcesByOwner(ctx, actor.AccountID); sErr == nil {
+	if srcRows, sErr := q.ListActiveContactSourcesByOwner(ctx, actor.AccountID); sErr == nil {
 		for _, sr := range srcRows {
 			if sr.ContactID == r.ID {
 				srcs = append(srcs, sr.CaseID)
@@ -776,6 +874,26 @@ func (s *Records) GetContext(ctx context.Context, actor *domain.Actor, groupID, 
 	}, nil
 }
 
+func resolveMergedContactTx(ctx context.Context, q *sqlc.Queries, contactID string) (sqlc.GetContactResolutionByIDRow, error) {
+	cur := strings.TrimSpace(contactID)
+	seen := map[string]bool{}
+	for i := 0; i < 8 && cur != ""; i++ {
+		if seen[cur] {
+			break
+		}
+		seen[cur] = true
+		row, err := q.GetContactResolutionByID(ctx, cur)
+		if err != nil {
+			return sqlc.GetContactResolutionByIDRow{}, err
+		}
+		if row.MergedIntoContactID == "" {
+			return row, nil
+		}
+		cur = row.MergedIntoContactID
+	}
+	return sqlc.GetContactResolutionByIDRow{}, sql.ErrNoRows
+}
+
 func (s *Records) resolvePartyLabel(ctx context.Context, q *sqlc.Queries, ref domain.PartyRef) domain.PartyRef {
 	if ref.Label != "" {
 		return ref
@@ -788,8 +906,12 @@ func (s *Records) resolvePartyLabel(ctx context.Context, q *sqlc.Queries, ref do
 			ref.Label = name
 		}
 	case domain.PartyContact:
-		if name, err := q.GetContactDisplayName(ctx, ref.ID); err == nil {
-			ref.Label = name
+		if row, err := resolveMergedContactTx(ctx, q, ref.ID); err == nil {
+			if row.Status == "deleted" && row.MergedIntoContactID == "" {
+				ref.Label = row.DisplayName + " (deleted)"
+			} else {
+				ref.Label = row.DisplayName
+			}
 		}
 	case domain.PartyGroup:
 		if name, err := q.GetGroupName(ctx, ref.ID); err == nil {

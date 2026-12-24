@@ -46,9 +46,10 @@ func (s *Records) GetGroupLedger(ctx context.Context, actor *domain.Actor, group
 		acc := map[curParty]*domain.PartyBalance{}
 		partyRefs := map[string]domain.PartyRef{}
 		contactToAcct := loadContactToAccountMapTx(ctx, q)
+		contactToMerged := loadContactToMergedMapTx(ctx, q)
 
 		getBucket := func(currency string, ref domain.PartyRef) *domain.PartyBalance {
-			ref = canonicalizePartyRef(ref, contactToAcct)
+			ref = canonicalizePartyRef(ref, contactToAcct, contactToMerged)
 			pk := partyKey(ref)
 			if _, ok := partyRefs[pk]; !ok {
 				partyRefs[pk] = ref
@@ -357,13 +358,42 @@ func loadContactToAccountMapTx(ctx context.Context, q *sqlc.Queries) map[string]
 	return m
 }
 
-// canonicalizePartyRef collapses a contact linked to an account into its canonical
-// member identity so a linked self-contact and account are never double-counted (#125).
-func canonicalizePartyRef(ref domain.PartyRef, contactToAccount map[string]string) domain.PartyRef {
-	if ref.Kind == domain.PartyContact {
-		if acctID := contactToAccount[ref.ID]; acctID != "" {
-			return domain.PartyRef{Kind: domain.PartyMember, ID: acctID, Label: ref.Label}
+func loadContactToMergedMapTx(ctx context.Context, q *sqlc.Queries) map[string]string {
+	m := map[string]string{}
+	rows, err := q.ListMergedContacts(ctx)
+	if err != nil {
+		return m
+	}
+	for _, r := range rows {
+		if r.MergedIntoContactID.Valid && r.MergedIntoContactID.String != "" {
+			m[r.ID] = r.MergedIntoContactID.String
 		}
+	}
+	return m
+}
+
+// canonicalizePartyRef resolves merged provisional contact tombstones to their
+// canonical contact and collapses a contact linked to an account into its
+// canonical member identity so identities are never double-counted (#125).
+func canonicalizePartyRef(ref domain.PartyRef, contactToAccount, contactToMerged map[string]string) domain.PartyRef {
+	if ref.Kind != domain.PartyContact {
+		return ref
+	}
+	curID := ref.ID
+	seen := map[string]bool{}
+	for i := 0; i < 8 && curID != ""; i++ {
+		next := contactToMerged[curID]
+		if next == "" || seen[next] {
+			break
+		}
+		seen[curID] = true
+		curID = next
+	}
+	if curID != ref.ID {
+		ref = domain.PartyRef{Kind: domain.PartyContact, ID: curID}
+	}
+	if acctID := contactToAccount[ref.ID]; acctID != "" {
+		return domain.PartyRef{Kind: domain.PartyMember, ID: acctID, Label: ref.Label}
 	}
 	return ref
 }

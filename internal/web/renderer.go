@@ -567,9 +567,10 @@ type ContactRowView struct {
 
 // ContactsView drives /contacts.
 type ContactsView struct {
-	Contacts []ContactRowView
-	Notice   string
-	Error    string
+	Contacts       []ContactRowView
+	ActiveContacts []ContactRowView
+	Notice         string
+	Error          string
 }
 
 // MerchantRowView displays a merchant summary row.

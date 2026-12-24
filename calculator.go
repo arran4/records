@@ -206,6 +206,7 @@ func (s *Records) GetAccountBalances(ctx context.Context, actor *domain.Actor) (
 			type curKey struct{ cur, party string }
 			buckets := map[curKey]*domain.PartyBalance{}
 			contactToAcct := loadContactToAccountMapTx(ctx, s.q)
+			contactToMerged := loadContactToMergedMapTx(ctx, s.q)
 			for _, c := range res.Items {
 				if !c.Facts.SplitEnabled || c.FinancialUnresolved {
 					continue
@@ -220,16 +221,16 @@ func (s *Records) GetAccountBalances(ctx context.Context, actor *domain.Actor) (
 				}
 				partyRefs := map[string]domain.PartyRef{}
 				for _, fn := range c.Facts.Funding {
-					ref := canonicalizePartyRef(fn.Payer, contactToAcct)
+					ref := canonicalizePartyRef(fn.Payer, contactToAcct, contactToMerged)
 					partyRefs[partyKey(ref)] = ref
 				}
 				for _, a := range c.Facts.Allocations {
-					ref := canonicalizePartyRef(a.Participant, contactToAcct)
+					ref := canonicalizePartyRef(a.Participant, contactToAcct, contactToMerged)
 					partyRefs[partyKey(ref)] = ref
 				}
 				for _, ln := range c.Facts.Lines {
 					for _, a := range ln.Allocations {
-						ref := canonicalizePartyRef(a.Participant, contactToAcct)
+						ref := canonicalizePartyRef(a.Participant, contactToAcct, contactToMerged)
 						partyRefs[partyKey(ref)] = ref
 					}
 				}
@@ -238,7 +239,7 @@ func (s *Records) GetAccountBalances(ctx context.Context, actor *domain.Actor) (
 					if len(parts) != 2 {
 						return pk
 					}
-					return partyKey(canonicalizePartyRef(domain.PartyRef{Kind: domain.PartyKind(parts[0]), ID: parts[1]}, contactToAcct))
+					return partyKey(canonicalizePartyRef(domain.PartyRef{Kind: domain.PartyKind(parts[0]), ID: parts[1]}, contactToAcct, contactToMerged))
 				}
 				for pk, amt := range calc.ContributionByParty {
 					cpk := canonKey(pk)

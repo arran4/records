@@ -151,6 +151,7 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("GET /contacts", h.handleContactsGet)
 	h.mux.HandleFunc("POST /contacts", h.handleContactsPost)
 	h.mux.HandleFunc("POST /contacts/{id}/promote", h.handleContactPromotePost)
+	h.mux.HandleFunc("POST /contacts/{id}/match", h.handleContactMatchPost)
 	h.mux.HandleFunc("POST /contacts/{id}/link", h.handleContactLinkPost)
 	h.mux.HandleFunc("POST /contacts/{id}/delete", h.handleContactDeletePost)
 

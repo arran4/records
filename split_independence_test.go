@@ -69,7 +69,8 @@ func TestFilingIndependentSplitsAndProposedContacts(t *testing.T) {
 	}
 
 	// 1. Private (uncategorized) whole-expense split with unequal weights (2:1) and proposed contacts.
-	// One proposed contact matches existing Jordan by email (must reuse without mutating), one is brand new (Pat).
+	// Neither proposed contact is silently conflated into existing Jordan (#125);
+	// Jordan Alt is explicitly matched to Jordan before approval while Pat is promoted.
 	privRes, err := svc.CaptureCases(ctx, you, records.CaptureCaseInput{
 		Scope: domain.Scope{Kind: domain.ScopeUncategorized},
 		Facts: &domain.RecordFacts{
@@ -129,25 +130,34 @@ func TestFilingIndependentSplitsAndProposedContacts(t *testing.T) {
 	if !foundProposedLabel {
 		t.Fatalf("expected proposed contact label before approval, got %+v", priv.Facts.Allocations)
 	}
-	// Proposed contact Pat appears in Contacts as provisional tied to priv.ID prior to approval (#125).
+	// Proposed contacts Jordan Alt and Pat both appear as provisional prior to approval (#125):
+	// matching unverified email alone must never silently conflate Jordan Alt with active Jordan.
 	contactsBefore, err := svc.ListContacts(ctx, you)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(contactsBefore) != baseContactCount+1 {
-		t.Fatalf("expected %d contacts before approval (including provisional Pat), got %d", baseContactCount+1, len(contactsBefore))
+	if len(contactsBefore) != baseContactCount+2 {
+		t.Fatalf("expected %d contacts before approval (including provisional Jordan Alt and Pat), got %d", baseContactCount+2, len(contactsBefore))
 	}
-	var patBeforeID string
+	var jordanAltID, patBeforeID string
 	for _, ct := range contactsBefore {
-		if ct.DisplayName == "Pat" {
+		if ct.DisplayName == "Jordan Alt" {
+			jordanAltID = ct.ID
+			if ct.Status != "provisional" {
+				t.Fatalf("expected provisional Jordan Alt, got %+v", ct)
+			}
+		} else if ct.DisplayName == "Pat" {
 			patBeforeID = ct.ID
 			if ct.Status != "provisional" || len(ct.SourceCaseIDs) != 1 || ct.SourceCaseIDs[0] != priv.ID {
 				t.Fatalf("expected provisional Pat linked to %s, got %+v", priv.ID, ct)
 			}
 		}
 	}
-	if patBeforeID == "" {
-		t.Fatalf("expected provisional Pat before approval, got %+v", contactsBefore)
+	if jordanAltID == "" || patBeforeID == "" {
+		t.Fatalf("expected provisional Jordan Alt and Pat before approval, got %+v", contactsBefore)
+	}
+	if _, err := svc.MatchProvisionalContact(ctx, you, jordanAltID, existingContact.ID); err != nil {
+		t.Fatalf("explicit MatchProvisionalContact failed: %v", err)
 	}
 
 	// Approve private split (skip_ai=true since no AI proposal).

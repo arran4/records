@@ -385,6 +385,22 @@ func (s *Server) handleLinkContact(w http.ResponseWriter, r *http.Request, actor
 	writeJSON(w, http.StatusOK, c)
 }
 
+func (s *Server) handleMatchContact(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var req struct {
+		TargetContactID string `json:"target_contact_id"`
+	}
+	if err := decodeJSONBody(r, &req, 64<<10); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	c, err := s.svc.MatchProvisionalContact(r.Context(), actor, r.PathValue("id"), req.TargetContactID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
 func (s *Server) handlePromoteContact(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
 	c, err := s.svc.PromoteProvisionalContact(r.Context(), actor, r.PathValue("id"))
 	if err != nil {
