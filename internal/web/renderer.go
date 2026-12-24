@@ -109,6 +109,7 @@ type InboxView struct {
 	Notice          string
 	UndoRecordID    string
 	ContextualNotes []ContextualNoteView
+	Guide           *GuideEditorView
 }
 
 // TrashRowView renders one dismissed record row on /trash.
@@ -421,6 +422,7 @@ type RecordDetailView struct {
 	Revisions                  []RevisionView
 	Actions                    ReviewActionsView
 	ContextualNotes            []ContextualNoteView
+	Guide                      *GuideEditorView
 	CopyAIPrompt               string
 }
 
@@ -492,6 +494,7 @@ type GroupView struct {
 	Assets          []AssetRowView
 	Notes           []NoteRuleView
 	Rules           []NoteRuleView
+	Guide           *GuideEditorView
 	Notice          string
 	Error           string
 }
@@ -606,6 +609,7 @@ type RulesView struct {
 	GroupName string
 	Notes     []NoteRuleView
 	Rules     []NoteRuleView
+	Guide     *GuideEditorView
 	Notice    string
 	Error     string
 }
@@ -777,7 +781,7 @@ func newRenderer(tmplFS fs.FS, assets *assetRegistry) (*Renderer, error) {
 		return nil, err
 	}
 
-	base, err := template.ParseFS(tmplFS, "layout.gohtml", "fragment.gohtml")
+	base, err := template.ParseFS(tmplFS, "layout.gohtml", "fragment.gohtml", "guide_editor.gohtml")
 	if err != nil {
 		return nil, fmt.Errorf("parse base templates: %w", err)
 	}

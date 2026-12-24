@@ -160,6 +160,11 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("POST /notes/save", h.handleNoteUpsertPost)
 	h.mux.HandleFunc("POST /rules/notes", h.handleNoteUpsertPost)
 	h.mux.HandleFunc("POST /rules/standing", h.handleRuleUpsertPost)
+	h.mux.HandleFunc("POST /guides/save", h.handleGuideSavePost)
+	h.mux.HandleFunc("POST /guides/template", h.handleGuideTemplatePost)
+	h.mux.HandleFunc("POST /guides/{id}/restore", h.handleGuideRestorePost)
+	h.mux.HandleFunc("POST /guide-proposals/{id}/accept", h.handleGuideProposalAcceptPost)
+	h.mux.HandleFunc("POST /guide-proposals/{id}/reject", h.handleGuideProposalRejectPost)
 	h.mux.HandleFunc("GET /notifications", h.handleNotificationsGet)
 	h.mux.HandleFunc("POST /notifications/{id}/read", h.handleNotificationReadPost)
 	h.mux.HandleFunc("POST /notifications/read-all", h.handleNotificationsReadAllPost)
@@ -862,6 +867,13 @@ func (h *appHandler) handleInbox(w http.ResponseWriter, r *http.Request) {
 	if notes, nErr := h.svc.ResolveContextualNotes(r.Context(), actor, string(domain.ScopeUncategorized), "", "", "", true); nErr == nil {
 		ctxNotes = toContextualNoteViews(notes)
 	}
+	inboxReturn := "/inbox?queue=" + url.QueryEscape(queue)
+	guideView := h.buildGuideEditorView(
+		r, actor, sess, "queue", "",
+		"Inbox processing guide",
+		"Living Markdown instructions returned to assistants when triaging your inbox. Separate from built-in protocol instructions.",
+		inboxReturn,
+	)
 	status := http.StatusOK
 	if filterError != "" {
 		status = http.StatusBadRequest
@@ -883,6 +895,7 @@ func (h *appHandler) handleInbox(w http.ResponseWriter, r *http.Request) {
 		Notice:          r.URL.Query().Get("notice"),
 		UndoRecordID:    r.URL.Query().Get("undo"),
 		ContextualNotes: ctxNotes,
+		Guide:           guideView,
 	}
 	h.render(w, r, status, "inbox", data)
 }

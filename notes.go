@@ -21,6 +21,7 @@ type UpsertNoteInput struct {
 	Title           string  `json:"title"`
 	Body            string  `json:"body"`
 	ExpectedVersion *int64  `json:"expected_version,omitempty"`
+	AllowUntitled   bool    `json:"-"`
 }
 
 type ListNotesFilter struct {
@@ -54,8 +55,8 @@ func noteFromRow(idStr, scopeKind, contextKind, targetID, ownerAccountID string,
 	if tid == "" && ck == "group" && groupID.Valid {
 		tid = groupID.String
 	}
-	if currentVersion < 1 {
-		currentVersion = 1
+	if currentVersion < 0 {
+		currentVersion = 0
 	}
 	n := domain.ContextNote{
 		ID:             idStr,
@@ -275,11 +276,13 @@ func (s *Records) UpsertNote(ctx context.Context, actor *domain.Actor, in Upsert
 	}
 	in.Title = strings.TrimSpace(in.Title)
 	in.Body = strings.TrimSpace(in.Body)
-	if in.Title == "" && in.Body == "" {
-		return nil, domain.ValidationError("invalid_note", "title or body is required", nil)
-	}
-	if in.Title == "" {
-		in.Title = "Context note"
+	if !in.AllowUntitled {
+		if in.Title == "" && in.Body == "" {
+			return nil, domain.ValidationError("invalid_note", "title or body is required", nil)
+		}
+		if in.Title == "" {
+			in.Title = "Context note"
+		}
 	}
 
 	ck := strings.ToLower(strings.TrimSpace(in.ContextKind))

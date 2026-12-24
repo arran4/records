@@ -1,0 +1,95 @@
+{{define "guide_editor"}}
+{{if .}}
+<section class="card pad stack guide-editor" data-guide-scope="{{.ContextKind}}" style="margin-bottom:14px">
+  <div class="row" style="justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px">
+    <div class="row" style="gap:8px;align-items:baseline">
+      <h3 style="margin:0">{{.Heading}}</h3>
+      <span class="tag">v{{.CurrentVersion}}</span>
+      {{if .UpdatedAt}}<span class="muted small">Updated {{.UpdatedAt}}</span>{{end}}
+    </div>
+    {{if gt .LegacyCount 0}}<span class="muted small">Consolidated {{.LegacyCount}} legacy note(s) into view — saving preserves originals.</span>{{end}}
+  </div>
+  {{if .Description}}<p class="muted small" style="margin:0">{{.Description}}</p>{{end}}
+
+  <form method="post" action="/guides/save" class="stack" data-fragment-form>
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="context_kind" value="{{.ContextKind}}">
+    <input type="hidden" name="target_id" value="{{.TargetID}}">
+    <input type="hidden" name="expected_version" value="{{if .NoteID}}{{.CurrentVersion}}{{end}}">
+    <input type="hidden" name="return_to" value="{{.ReturnTo}}">
+    <textarea class="small-input" name="body" rows="6" placeholder="Write living Markdown instructions for how records in this scope should be extracted, labeled, and filed...">{{.Body}}</textarea>
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <button type="submit" class="primary">Save guide</button>
+    </div>
+  </form>
+
+  {{if .Templates}}
+  <form method="post" action="/guides/template" class="row" style="gap:8px;flex-wrap:wrap;align-items:center" data-fragment-form>
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="context_kind" value="{{.ContextKind}}">
+    <input type="hidden" name="target_id" value="{{.TargetID}}">
+    <input type="hidden" name="return_to" value="{{.ReturnTo}}">
+    <label class="muted small" for="tpl-{{.ContextKind}}-{{.TargetID}}">Starter template:</label>
+    <select id="tpl-{{.ContextKind}}-{{.TargetID}}" name="template_id" class="small-input" style="max-width:260px">
+      {{range .Templates}}<option value="{{.ID}}">{{.Name}} — {{.Description}}</option>{{end}}
+    </select>
+    <button type="submit" class="btn-secondary">Append template</button>
+  </form>
+  {{end}}
+
+  {{if .PendingProposals}}
+  <div class="stack" style="border-top:1px solid var(--border);padding-top:10px">
+    <h4 style="margin:0">Proposed guide edits ({{len .PendingProposals}})</h4>
+    {{range .PendingProposals}}
+    <div class="rule stack" style="gap:6px">
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
+        <span><strong>{{.AuthorName}}</strong> ({{.AuthorKind}}) proposed <code>{{.ProposalKind}}</code> against <code>v{{.BaseVersion}}</code></span>
+        <span class="muted small">{{.CreatedAt}}</span>
+      </div>
+      {{if .Rationale}}<p class="small" style="margin:0"><em>Rationale:</em> {{.Rationale}}</p>{{end}}
+      {{if .Diff}}<pre class="small" style="background:var(--surface-2, #f6f6f7);padding:8px;border-radius:6px;overflow-x:auto;margin:0;white-space:pre-wrap">{{.Diff}}</pre>{{end}}
+      <div class="row" style="gap:8px">
+        <form method="post" action="/guide-proposals/{{.ID}}/accept" data-fragment-form>
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="return_to" value="{{$.ReturnTo}}">
+          <button type="submit" class="primary">Accept</button>
+        </form>
+        <form method="post" action="/guide-proposals/{{.ID}}/reject" data-fragment-form>
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="return_to" value="{{$.ReturnTo}}">
+          <button type="submit" class="btn-secondary">Reject</button>
+        </form>
+      </div>
+    </div>
+    {{end}}
+  </div>
+  {{end}}
+
+  {{if and .NoteID .Versions}}
+  <details>
+    <summary class="small muted">Version history ({{len .Versions}})</summary>
+    <div class="stack" style="margin-top:8px;gap:6px">
+      {{range .Versions}}
+      <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:6px">
+        <div class="small">
+          <strong>v{{.Version}}</strong> — {{.AuthorName}} <span class="muted">({{.CreatedAt}})</span>
+        </div>
+        {{if ne .Version $.CurrentVersion}}
+        <form method="post" action="/guides/{{$.NoteID}}/restore" data-fragment-form>
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="version" value="{{.Version}}">
+          <input type="hidden" name="expected_version" value="{{$.CurrentVersion}}">
+          <input type="hidden" name="return_to" value="{{$.ReturnTo}}">
+          <button type="submit" class="btn-secondary small">Restore as new revision</button>
+        </form>
+        {{else}}
+        <span class="tag">Current</span>
+        {{end}}
+      </div>
+      {{end}}
+    </div>
+  </details>
+  {{end}}
+</section>
+{{end}}
+{{end}}

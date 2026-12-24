@@ -794,27 +794,24 @@
         </div>
         <small class="muted">Ordinary comments and questions never silently cancel or requeue AI work unless you check <b>Requeue for AI evaluation</b>.</small>
       </form>
-      <details>
-        <summary>Contextual instructions &amp; notes ({{len $d.ContextualNotes}})</summary>
+      <details{{if and $d.Guide $d.Guide.PendingProposals}} open{{end}}>
+        <summary>Record processing guide{{if $d.Guide}} <span class="tag">v{{$d.Guide.CurrentVersion}}</span>{{if $d.Guide.PendingProposals}} <span class="tag warn">{{len $d.Guide.PendingProposals}} proposal(s)</span>{{end}}{{end}}</summary>
         <div class="stack" style="margin-top:8px">
-          <small class="muted">Persistent versioned guidance for humans and AI (precedence: record &gt; vendor &gt; group &gt; queue &gt; account). Separate from timeline comments and one-off batch instructions.</small>
-          {{range $d.ContextualNotes}}
-          <div class="rule">
-            <div class="row wrap"><strong>{{.Title}}</strong> <span class="tag">{{.ContextKind}}</span> <small>v{{.CurrentVersion}}</small></div>
-            <div>{{.Body}}</div>
-          </div>
-          {{else}}
-          <small class="muted">No contextual notes apply to this record yet.</small>
+          {{if $d.Guide}}{{template "guide_editor" $d.Guide}}{{end}}
+          {{if $d.ContextualNotes}}
+          <details>
+            <summary class="small muted">Other inherited notes ({{len $d.ContextualNotes}})</summary>
+            <div class="stack" style="margin-top:6px">
+              <small class="muted">Precedence: record &gt; vendor &gt; group &gt; queue &gt; account.</small>
+              {{range $d.ContextualNotes}}
+              <div class="rule">
+                <div class="row wrap"><strong>{{if .Title}}{{.Title}}{{else}}Processing guide{{end}}</strong> <span class="tag">{{.ContextKind}}</span> <small>v{{.CurrentVersion}}</small></div>
+                <div>{{.Body}}</div>
+              </div>
+              {{end}}
+            </div>
+          </details>
           {{end}}
-          <form method="post" action="/notes/save" class="stack">
-            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-            <input type="hidden" name="context_kind" value="record">
-            <input type="hidden" name="target_id" value="{{$d.ID}}">
-            <input type="hidden" name="return_to" value="/records/{{$d.ID}}">
-            <label class="field">Title<input type="text" name="title" placeholder="Record instruction title"></label>
-            <label class="field">Body<textarea name="body" rows="2" required placeholder="Add a versioned note for this record..."></textarea></label>
-            <div><button type="submit">Save record note</button></div>
-          </form>
         </div>
       </details>
       <details>

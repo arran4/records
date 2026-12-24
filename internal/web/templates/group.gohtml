@@ -67,17 +67,11 @@
     {{else}}<div class="empty">No inventory assets in this group.</div>{{end}}
   </div>
 {{else if eq $g.SubTab "rules"}}
+  {{if $g.Guide}}{{template "guide_editor" $g.Guide}}{{end}}
   <div class="grid">
     <div class="card pad stack">
-      <h3>Context notes</h3>
-      {{range $g.Notes}}<div class="rule"><b>{{.Title}}</b><p>{{.Body}}</p></div>{{else}}<p class="muted">No group notes yet.</p>{{end}}
-      <form method="post" action="/rules/notes" class="stack">
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        <input type="hidden" name="group_id" value="{{$g.ID}}">
-        <input class="small-input" name="title" required placeholder="Note title">
-        <textarea class="small-input" name="body" rows="3" required placeholder="Context guidance..."></textarea>
-        <div><button type="submit" class="primary">Save note</button></div>
-      </form>
+      <h3>Legacy context notes</h3>
+      {{range $g.Notes}}<div class="rule"><b>{{if .Title}}{{.Title}}{{else}}Processing guide{{end}}</b><p>{{.Body}}</p></div>{{else}}<p class="muted">No group notes yet.</p>{{end}}
     </div>
     <div class="card pad stack">
       <h3>Standing rules</h3>

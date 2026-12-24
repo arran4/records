@@ -561,6 +561,12 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 	if notes, nErr := h.svc.ResolveContextualNotes(r.Context(), actor, string(c.Scope.Kind), c.Scope.GroupID, facts.VendorID, c.ID, true); nErr == nil {
 		ctxNotes = toContextualNoteViews(notes)
 	}
+	recordGuide := h.buildGuideEditorView(
+		r, actor, sess, "record", c.ID,
+		"Record processing guide",
+		"Living guidance specific to this record (overrides group, queue, and account guides). Separate from timeline comments.",
+		"/records/"+url.PathEscape(c.ID),
+	)
 	var shas []string
 	for _, a := range c.Attachments {
 		shas = append(shas, a.SHA256)
@@ -708,6 +714,7 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			Revisions:                  revViews,
 			Actions:                    actions,
 			ContextualNotes:            ctxNotes,
+			Guide:                      recordGuide,
 			CopyAIPrompt:               buildCopyAIPrompt(c),
 		},
 	}

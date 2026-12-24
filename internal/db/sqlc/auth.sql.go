@@ -76,9 +76,19 @@ FROM accounts
 WHERE email = ?
 `
 
-func (q *Queries) GetAccountByEmail(ctx context.Context, email string) (Account, error) {
+type GetAccountByEmailRow struct {
+	ID            string
+	Email         string
+	DisplayName   string
+	PasswordHash  string
+	IsAdmin       int64
+	SelfContactID string
+	CreatedAt     string
+}
+
+func (q *Queries) GetAccountByEmail(ctx context.Context, email string) (GetAccountByEmailRow, error) {
 	row := q.db.QueryRowContext(ctx, getAccountByEmail, email)
-	var i Account
+	var i GetAccountByEmailRow
 	err := row.Scan(
 		&i.ID,
 		&i.Email,
