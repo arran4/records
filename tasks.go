@@ -288,22 +288,24 @@ type EvidenceSummaryItem struct {
 }
 
 type PrepareRecordProcessingResult struct {
-	RecordID        string                 `json:"record_id"`
-	CaseID          string                 `json:"case_id"`
-	RecordURL       string                 `json:"record_url,omitempty"`
-	AttachURL       string                 `json:"attach_url,omitempty"`
-	RevisionID      string                 `json:"revision_id"`
-	Claimed         bool                   `json:"claimed"`
-	AlreadyLeased   bool                   `json:"already_leased,omitempty"`
-	Task            *domain.AITask         `json:"task,omitempty"`
-	LeaseID         string                 `json:"lease_id,omitempty"`
-	Record          domain.Case            `json:"record"`
-	History         []domain.CaseEvent     `json:"history"`
-	Revisions       []domain.CaseRevision  `json:"revisions"`
-	Context         *domain.ContextPayload `json:"context,omitempty"`
-	ApplicableNotes []domain.ContextNote   `json:"applicable_notes,omitempty"`
-	Evidence        []EvidenceSummaryItem  `json:"evidence"`
-	NextActions     []string               `json:"next_actions"`
+	RecordID        string                      `json:"record_id"`
+	CaseID          string                      `json:"case_id"`
+	RecordURL       string                      `json:"record_url,omitempty"`
+	AttachURL       string                      `json:"attach_url,omitempty"`
+	RevisionID      string                      `json:"revision_id"`
+	Claimed         bool                        `json:"claimed"`
+	AlreadyLeased   bool                        `json:"already_leased,omitempty"`
+	Task            *domain.AITask              `json:"task,omitempty"`
+	LeaseID         string                      `json:"lease_id,omitempty"`
+	Record          domain.Case                 `json:"record"`
+	History         []domain.CaseEvent          `json:"history"`
+	Revisions       []domain.CaseRevision       `json:"revisions"`
+	Context         *domain.ContextPayload      `json:"context,omitempty"`
+	ApplicableNotes []domain.ContextNote        `json:"applicable_notes,omitempty"`
+	Comments        []domain.CaseEvent          `json:"comments,omitempty"`
+	OpenQuestions   []domain.InformationRequest `json:"open_questions,omitempty"`
+	Evidence        []EvidenceSummaryItem       `json:"evidence"`
+	NextActions     []string                    `json:"next_actions"`
 }
 
 type PrepareNextRecordInput struct {
@@ -484,6 +486,23 @@ func (s *Records) PrepareRecordForAIProcessing(ctx context.Context, actor *domai
 		}
 		if notes, nErr := s.ResolveContextualNotes(ctx, actor, string(res.Record.Scope.Kind), gid, res.Record.Facts.VendorID, res.Record.ID, true); nErr == nil {
 			res.ApplicableNotes = notes
+		}
+	}
+	// Populate bounded chronological comments and open questions distinct from living guides (#134).
+	const maxContextComments = 50
+	var comments []domain.CaseEvent
+	for _, ev := range res.History {
+		if ev.Type == "comment" {
+			comments = append(comments, ev)
+		}
+	}
+	if len(comments) > maxContextComments {
+		comments = comments[len(comments)-maxContextComments:]
+	}
+	res.Comments = comments
+	for _, ir := range res.Record.InformationRequests {
+		if ir.Status == "open" {
+			res.OpenQuestions = append(res.OpenQuestions, ir)
 		}
 	}
 

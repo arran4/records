@@ -286,11 +286,29 @@ func (h *appHandler) handleRecordCommentPost(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	rid := r.PathValue("id")
-	if _, err := h.svc.AddComment(r.Context(), actor, rid, r.FormValue("comment")); err != nil {
+	isQuestion := r.FormValue("is_question") == "true" || r.FormValue("is_question") == "on"
+	blocking := r.FormValue("blocking") == "true" || r.FormValue("blocking") == "on"
+	requeueAI := r.FormValue("requeue_ai") == "true" || r.FormValue("requeue_ai") == "on"
+	if _, err := h.svc.AddTimelineComment(r.Context(), actor, rid, records.AddTimelineCommentInput{
+		Comment:        r.FormValue("comment"),
+		IsQuestion:     isQuestion,
+		Blocking:       blocking,
+		RequeueAI:      requeueAI,
+		BaseRevisionID: strings.TrimSpace(r.FormValue("base_revision_id")),
+	}); err != nil {
+		setWebErrorCategory(w, classifyWebErrorCategory(httpStatusForError(err), err))
 		http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape("Comment added"), http.StatusSeeOther)
+	notice := "Comment added"
+	if isQuestion && requeueAI {
+		notice = "Question added and requeued for AI evaluation"
+	} else if isQuestion {
+		notice = "Question added"
+	} else if requeueAI {
+		notice = "Comment added and requeued for AI evaluation"
+	}
+	http.Redirect(w, r, "/records/"+url.PathEscape(rid)+"?notice="+url.QueryEscape(notice), http.StatusSeeOther)
 }
 
 func buildInfoRequestViews(reqs []domain.InformationRequest) []InfoRequestView {
