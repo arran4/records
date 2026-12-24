@@ -385,10 +385,49 @@
             {{if and (eq $d.PaymentStatus "paid") (eq (len $d.Funding) 0) $d.TotalInput}}
             <button type="submit" name="submit_action" value="default_paid">Default paid by You</button>
             {{end}}
-            <button type="submit" name="submit_action" value="add_payer">+ Payer</button>
+            <details class="participant-picker" data-participant-picker data-payer-modal>
+              <summary class="btn">+ Add payer…</summary>
+              <div class="picker-backdrop" data-picker-close></div>
+              <div class="picker-panel card pad stack" role="dialog" aria-modal="true" aria-label="Add payer">
+                <div class="row" style="align-items:center">
+                  <h3>Add payer</h3>
+                  <button type="button" class="plain" data-picker-close aria-label="Close add payer modal">×</button>
+                </div>
+                <label class="field">Payer
+                  <select class="small-input" name="add_payer_party" aria-label="New payer">
+                    {{range $d.PartyOptions}}
+                    {{if ne .Kind "group"}}
+                    <option value="{{.Key}}">{{.Label}}</option>
+                    {{end}}
+                    {{end}}
+                  </select>
+                </label>
+                <label class="field">Amount paid ({{$d.Currency}})
+                  <input class="small-input" name="add_payer_amount" data-payer-amount-input placeholder="0.00" inputmode="decimal" aria-label="New payer amount">
+                </label>
+                <div class="row wrap" style="justify-content:flex-start;gap:6px">
+                  {{if $d.RemainingUnpaidInput}}
+                  <button type="button" class="btn" data-payer-preset-amount="{{$d.RemainingUnpaidInput}}">Remaining ({{$d.Currency}} {{$d.RemainingUnpaidInput}})</button>
+                  {{end}}
+                  {{if $d.HalfTotalInput}}
+                  <button type="button" class="btn" data-payer-preset-amount="{{$d.HalfTotalInput}}">50% of total ({{$d.Currency}} {{$d.HalfTotalInput}})</button>
+                  {{end}}
+                  {{if $d.TenthTotalInput}}
+                  <button type="button" class="btn" data-payer-preset-amount="{{$d.TenthTotalInput}}">10% of total ({{$d.Currency}} {{$d.TenthTotalInput}})</button>
+                  {{end}}
+                  <button type="button" class="btn" data-payer-preset-amount="50.00">{{$d.Currency}} 50</button>
+                </div>
+                <small class="muted">Shortcuts populate the editable field in {{$d.Currency}} and do not commit until you click Add payer. Funding is separate from expense allocation.</small>
+                <div class="row wrap" style="justify-content:flex-end;gap:8px">
+                  <button type="button" data-picker-close>Cancel</button>
+                  <button type="submit" name="submit_action" value="add_payer" class="primary">Add payer</button>
+                </div>
+              </div>
+            </details>
           </div>
         </div>
         <div class="pad stack">
+          {{if $d.FundingError}}<div class="callout danger" role="alert">{{$d.FundingError}}</div>{{end}}
           {{if $d.Funding}}
           {{range $d.Funding}}
           {{$fn := .}}
@@ -510,9 +549,14 @@
                 </noscript>
               </div>
             </details>
-            <details class="split-wizard" style="flex:1;min-width:220px">
+            <details class="participant-picker split-wizard" data-participant-picker>
               <summary class="btn">Guided split setup</summary>
-              <div class="card pad stack" style="margin-top:8px;gap:8px">
+              <div class="picker-backdrop" data-picker-close></div>
+              <div class="picker-panel card pad stack" role="dialog" aria-modal="true" aria-label="Guided split setup" style="gap:8px">
+                <div class="row" style="align-items:center">
+                  <h3>Guided split setup</h3>
+                  <button type="button" class="plain" data-picker-close aria-label="Close guided split setup">×</button>
+                </div>
                 <small class="muted">Optional quick setup: picks mode, method, and fee default, then returns to direct editing. Existing values stay preserved when switching back.</small>
                 <div class="fields">
                   <label class="field">1. Mode
@@ -539,9 +583,12 @@
                     </select>
                   </label>
                 </div>
-                <div class="row wrap" style="justify-content:space-between;align-items:center">
+                <div class="row wrap" style="justify-content:space-between;align-items:center;gap:8px">
                   <small class="muted">{{if $d.ActiveSplitParticipants}}{{len $d.ActiveSplitParticipants}} participant(s) selected.{{else}}Payer(s) will be seeded automatically.{{end}}</small>
-                  <button type="submit" name="submit_action" value="apply_split_wizard" class="primary">Apply setup</button>
+                  <div class="row wrap" style="gap:8px">
+                    <button type="button" data-picker-close>Cancel</button>
+                    <button type="submit" name="submit_action" value="apply_split_wizard" class="primary">Apply setup</button>
+                  </div>
                 </div>
               </div>
             </details>

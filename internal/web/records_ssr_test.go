@@ -1074,3 +1074,92 @@ func TestIntegratedMultiContactPickerSSR(t *testing.T) {
 		t.Fatalf("linked self alias must be deduplicated in picker options")
 	}
 }
+
+func TestModalGuidedSplitAndAddPayerPresetsSSR(t *testing.T) {
+	ctx := context.Background()
+	svc, ts := newSSRTestServer(t)
+
+	ownerAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		DisplayName: "Owner",
+		Email:       "payer-modal@example.test",
+		Password:    "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := &domain.Actor{Kind: domain.ActorHuman, AccountID: ownerAcc.ID, DisplayName: ownerAcc.DisplayName, Email: ownerAcc.Email, IsAdmin: true}
+	tot := int64(3000)
+	caps, err := svc.CaptureCases(ctx, owner, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeNormal,
+		Facts: &domain.RecordFacts{
+			Title:         "Shared dinner",
+			DocumentKind:  domain.KindReceipt,
+			Currency:      "AUD",
+			TotalMinor:    &tot,
+			PaymentStatus: domain.PaymentPaid,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := caps[0]
+
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectHTTPClient(jar)
+	loginSSR(t, hc, ts.URL, "payer-modal@example.test", "password123")
+	csrf, htmlBody := getCSRF(t, hc, ts.URL+"/records/"+rec.ID)
+
+	for _, want := range []string{
+		`aria-label="Guided split setup"`,
+		`data-payer-modal`,
+		`Remaining (AUD 30.00)`,
+		`50% of total (AUD 15.00)`,
+		`10% of total (AUD 3.00)`,
+		`data-payer-preset-amount="50.00"`,
+	} {
+		if !strings.Contains(htmlBody, want) {
+			t.Fatalf("record detail missing %q", want)
+		}
+	}
+
+	// Add first payer with exact amount 15.00 via modal submit.
+	resp, err := hc.PostForm(ts.URL+"/records/"+rec.ID+"/draft", url.Values{
+		"csrf_token":       {csrf},
+		"base_revision_id": {rec.RevisionID},
+		"submit_action":    {"add_payer"},
+		"add_payer_party":  {"member:" + ownerAcc.ID},
+		"add_payer_amount": {"15.00"},
+		"currency":         {"AUD"},
+		"total":            {"30.00"},
+		"payment_status":   {"paid"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b1), `Remaining (AUD 15.00)`) {
+		t.Fatalf("expected remaining preset AUD 15.00 after adding AUD 15.00 payer: status=%d", resp.StatusCode)
+	}
+
+	// Reject negative payer amount with inline FundingError (400).
+	badResp, err := hc.PostForm(ts.URL+"/records/"+rec.ID+"/draft", url.Values{
+		"csrf_token":       {csrf},
+		"base_revision_id": {rec.RevisionID},
+		"submit_action":    {"add_payer"},
+		"add_payer_party":  {"unknown:"},
+		"add_payer_amount": {"-5.00"},
+		"currency":         {"AUD"},
+		"total":            {"30.00"},
+		"payment_status":   {"paid"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, _ := io.ReadAll(badResp.Body)
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest || !strings.Contains(string(b2), "Enter a valid non-negative payment amount.") {
+		t.Fatalf("expected 400 with inline funding error for negative amount, got %d", badResp.StatusCode)
+	}
+}

@@ -118,6 +118,7 @@ type recordDetailFeedback struct {
 	splitNotice          string
 	splitWarning         string
 	splitError           string
+	fundingError         string
 	dormantOverallAllocs string
 	conflictNotice       string
 }
@@ -498,9 +499,19 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 
 	totalInput := ""
 	fundingDiffDisp := ""
+	remainingUnpaidInput := ""
+	halfTotalInput := ""
+	tenthTotalInput := ""
 	if facts.TotalMinor != nil {
 		diff := *facts.TotalMinor - fundingSum
 		fundingDiffDisp = cur + " " + money.FormatMinor(diff, cur)
+		if *facts.TotalMinor > 0 {
+			halfTotalInput = money.FormatMinor((*facts.TotalMinor+1)/2, cur)
+			tenthTotalInput = money.FormatMinor((*facts.TotalMinor*10+50)/100, cur)
+			if diff > 0 {
+				remainingUnpaidInput = money.FormatMinor(diff, cur)
+			}
+		}
 	}
 	totalDisp := ""
 	if facts.TotalMinor != nil {
@@ -746,6 +757,10 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			Funding:                    fundingViews,
 			FundingTotalDisplay:        cur + " " + money.FormatMinor(fundingSum, cur),
 			FundingDifferenceDisplay:   fundingDiffDisp,
+			RemainingUnpaidInput:       remainingUnpaidInput,
+			HalfTotalInput:             halfTotalInput,
+			TenthTotalInput:            tenthTotalInput,
+			FundingError:               fb.fundingError,
 			TotalDisplay:               totalDisp,
 			WholeAllocations:           allocViews,
 			Validation:                 valView,

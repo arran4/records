@@ -33,6 +33,14 @@ export function buildFormURL(action, origin, entries) {
   return url.toString();
 }
 
+export function applyPayerPreset(input, amountStr) {
+  if (!input) return '';
+  const val = String(amountStr ?? '').trim();
+  input.value = val;
+  if (typeof input.focus === 'function') input.focus();
+  return val;
+}
+
 export function extractFragmentMeta(html) {
   const s = String(html || '');
   const titleMatch = s.match(/data-page-title="([^"]*)"/);
@@ -457,6 +465,13 @@ function initFragmentEnhancement() {
       const row = unstageBtn.closest?.('[data-picker-staged-row]');
       if (row) row.remove();
       if (staged && staged.children.length === 0) staged.classList.add('hidden');
+      return;
+    }
+    const presetBtn = e.target.closest?.('[data-payer-preset-amount]');
+    if (presetBtn) {
+      const modal = presetBtn.closest?.('[data-payer-modal]');
+      const input = modal?.querySelector('[data-payer-amount-input]');
+      applyPayerPreset(input, presetBtn.getAttribute('data-payer-preset-amount'));
       return;
     }
     const copyBtn = e.target.closest?.('button[data-copy-text]');
