@@ -406,6 +406,164 @@ func TestProvisionalContacts_NoSilentConflationAndExplicitMatch(t *testing.T) {
 	}
 }
 
+func TestProvisionalContacts_NameOnlyNeverAutoMatched(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	owner, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		Email:       "nameonly-owner@example.test",
+		DisplayName: "Owner",
+		Password:    "secret1234",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerActor := humanActor(owner)
+	baseContacts, err := svc.ListContacts(ctx, ownerActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Capture two separate records proposing name-only "Taylor" (empty email and phone).
+	r1List, err := svc.CaptureCases(ctx, ownerActor, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeNormal,
+		Facts: &domain.RecordFacts{
+			DocumentKind:  domain.KindReceipt,
+			Title:         "Taylor lunch 1",
+			VendorName:    "Cafe A",
+			RecordDate:    "2026-12-20",
+			Itemisation:   "summary_only",
+			PaymentStatus: "paid",
+			Currency:      "AUD",
+			TotalMinor:    int64Ptr(2000),
+			SplitEnabled:  true,
+			Funding:       []domain.Contribution{{Payer: domain.PartyRef{Kind: domain.PartyMember, ID: owner.ID}, AmountMinor: int64Ptr(2000)}},
+			Allocations: []domain.Allocation{
+				{Participant: domain.PartyRef{Kind: domain.PartyMember, ID: owner.ID}, Method: "shares", Value: "1"},
+				{Participant: domain.PartyRef{Kind: domain.PartyContact, ID: "tmp-t1"}, Method: "shares", Value: "1"},
+			},
+			ProposedContacts: []domain.ProposedContact{
+				{TempID: "tmp-t1", DisplayName: "Taylor"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2List, err := svc.CaptureCases(ctx, ownerActor, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeNormal,
+		Facts: &domain.RecordFacts{
+			DocumentKind:  domain.KindReceipt,
+			Title:         "Taylor coffee 2",
+			VendorName:    "Cafe B",
+			RecordDate:    "2026-12-21",
+			Itemisation:   "summary_only",
+			PaymentStatus: "paid",
+			Currency:      "AUD",
+			TotalMinor:    int64Ptr(1000),
+			SplitEnabled:  true,
+			Funding:       []domain.Contribution{{Payer: domain.PartyRef{Kind: domain.PartyMember, ID: owner.ID}, AmountMinor: int64Ptr(1000)}},
+			Allocations: []domain.Allocation{
+				{Participant: domain.PartyRef{Kind: domain.PartyMember, ID: owner.ID}, Method: "shares", Value: "1"},
+				{Participant: domain.PartyRef{Kind: domain.PartyContact, ID: "tmp-t2"}, Method: "shares", Value: "1"},
+			},
+			ProposedContacts: []domain.ProposedContact{
+				{TempID: "tmp-t2", DisplayName: "taylor"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, r2 := r1List[0], r2List[0]
+	t1ID := r1.Facts.ProposedContacts[0].ResolvedContactID
+	t2ID := r2.Facts.ProposedContacts[0].ResolvedContactID
+	if t1ID == "" || t2ID == "" {
+		t.Fatalf("expected resolved provisional contact IDs, got t1=%q t2=%q", t1ID, t2ID)
+	}
+	if t1ID == t2ID {
+		t.Fatalf("two name-only provisional contacts with empty email and phone must not auto-match, both got %s", t1ID)
+	}
+
+	cts, err := svc.ListContacts(ctx, ownerActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cts) != len(baseContacts)+2 {
+		t.Fatalf("expected %d contacts (base + 2 distinct provisional Taylors), got %d: %+v", len(baseContacts)+2, len(cts), cts)
+	}
+
+	// Approving r1 promotes t1ID in place, keeping its stable ID without duplicating.
+	approved1, err := svc.ApproveRevision(ctx, ownerActor, r1.ID, records.ApproveInput{
+		BaseRevisionID: r1.RevisionID,
+		SkipAI:         true,
+	})
+	if err != nil {
+		t.Fatalf("approve r1: %v", err)
+	}
+	if approved1.Facts.ProposedContacts[0].ResolvedContactID != t1ID {
+		t.Fatalf("expected stable resolved ID %s on r1 approval, got %q", t1ID, approved1.Facts.ProposedContacts[0].ResolvedContactID)
+	}
+
+	// Explicitly matching t2ID into promoted t1ID preserves canonical reference on r2 approval.
+	matched, err := svc.MatchProvisionalContact(ctx, ownerActor, t2ID, t1ID)
+	if err != nil {
+		t.Fatalf("MatchProvisionalContact(t2, t1): %v", err)
+	}
+	if matched.ID != t1ID || matched.Status != "active" {
+		t.Fatalf("expected canonical active contact %s, got %+v", t1ID, matched)
+	}
+	approved2, err := svc.ApproveRevision(ctx, ownerActor, r2.ID, records.ApproveInput{
+		BaseRevisionID: r2.RevisionID,
+		SkipAI:         true,
+	})
+	if err != nil {
+		t.Fatalf("approve r2: %v", err)
+	}
+	foundCanonical := false
+	for _, a := range approved2.Facts.Allocations {
+		if a.Participant.Kind == domain.PartyContact {
+			if a.Participant.ID != t1ID {
+				t.Fatalf("expected canonical Taylor ID %s after explicit match, got %+v", t1ID, a.Participant)
+			}
+			foundCanonical = true
+		}
+	}
+	if !foundCanonical {
+		t.Fatalf("expected canonical Taylor allocation after r2 approval, got %+v", approved2.Facts.Allocations)
+	}
+
+	// Capturing a third record with an explicit ResolvedContactID reuses t1ID directly.
+	r3List, err := svc.CaptureCases(ctx, ownerActor, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeNormal,
+		Facts: &domain.RecordFacts{
+			DocumentKind: domain.KindReceipt,
+			Title:        "Taylor tea 3",
+			Currency:     "AUD",
+			TotalMinor:   int64Ptr(500),
+			ProposedContacts: []domain.ProposedContact{
+				{TempID: "tmp-t3", DisplayName: "Taylor", ResolvedContactID: t1ID},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r3List[0].Facts.ProposedContacts[0].ResolvedContactID != t1ID {
+		t.Fatalf("expected explicit ResolvedContactID %s preserved on capture, got %q", t1ID, r3List[0].Facts.ProposedContacts[0].ResolvedContactID)
+	}
+	ctsAfter, err := svc.ListContacts(ctx, ownerActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ctsAfter) != len(baseContacts)+1 {
+		t.Fatalf("expected %d contacts after explicit match and reuse, got %d: %+v", len(baseContacts)+1, len(ctsAfter), ctsAfter)
+	}
+}
+
 func TestLinkedSelfContactAndAccountDeduplicatedInLedgerAndSSR(t *testing.T) {
 	ctx := context.Background()
 	svc := newTestService(t)

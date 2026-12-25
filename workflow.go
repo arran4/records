@@ -1043,9 +1043,10 @@ func (s *Records) syncProvisionalContactsTx(ctx context.Context, q *sqlc.Queries
 				matchedID = ""
 			}
 		}
-		// Only deduplicate unaccepted provisional contacts when normalized
-		// (display_name, email, phone) all match exactly. Never silently match
-		// existing active contacts based on names or unverified contact details.
+		// Only deduplicate unaccepted provisional contacts when at least one
+		// contact detail (email or phone) is present and normalized
+		// (display_name, email, phone) all match exactly. Never auto-match
+		// name-only contacts or silently match existing active contacts.
 		if matchedID == "" {
 			for _, c := range existing {
 				if c.Status == "provisional" && provisionalIdentityMatches(c, pc) {
@@ -1096,6 +1097,9 @@ func (s *Records) syncProvisionalContactsTx(ctx context.Context, q *sqlc.Queries
 }
 
 func provisionalIdentityMatches(c sqlc.ListContactsByOwnerRow, pc *domain.ProposedContact) bool {
+	if strings.TrimSpace(pc.Email) == "" && strings.TrimSpace(pc.Phone) == "" {
+		return false
+	}
 	return strings.EqualFold(strings.TrimSpace(c.DisplayName), pc.DisplayName) &&
 		strings.EqualFold(strings.TrimSpace(c.Email), pc.Email) &&
 		strings.TrimSpace(c.Phone) == pc.Phone
@@ -1142,7 +1146,8 @@ func (s *Records) resolveProposedContactsTx(ctx context.Context, q *sqlc.Queries
 				}
 			}
 		}
-		// Only reuse an existing provisional contact when normalized
+		// Only reuse an existing provisional contact when at least one contact
+		// detail (email or phone) is present and normalized
 		// (display_name, email, phone) all match exactly.
 		if matchedID == "" {
 			for _, c := range existing {
