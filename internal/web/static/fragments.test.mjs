@@ -10,6 +10,7 @@ import {
   shouldRenderErrorFragment,
   shouldSuppressEnterKey,
   matchPickerItem,
+  applyPayerPreset,
 } from './fragments.js';
 
 test('shouldInterceptLink allows same-origin page links and rejects unsafe cases', () => {
@@ -80,4 +81,13 @@ test('matchPickerItem filters people, contacts, and groups case-insensitively', 
   assert.equal(matchPickerItem('Sam (Contact)', 'SAM'), true);
   assert.equal(matchPickerItem('Alex (Contact)', 'sam'), false);
   assert.equal(matchPickerItem('Alex (Contact)', ''), true);
+});
+
+test('applyPayerPreset populates editable amount input and focuses without committing', () => {
+  let focused = false;
+  const input = { value: '', focus() { focused = true; } };
+  assert.equal(applyPayerPreset(input, '15.00'), '15.00');
+  assert.equal(input.value, '15.00');
+  assert.equal(focused, true);
+  assert.equal(applyPayerPreset(null, '15.00'), '');
 });

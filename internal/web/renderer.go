@@ -416,6 +416,10 @@ type RecordDetailView struct {
 	Funding                    []FundingRowView
 	FundingTotalDisplay        string
 	FundingDifferenceDisplay   string
+	RemainingUnpaidInput       string
+	HalfTotalInput             string
+	TenthTotalInput            string
+	FundingError               string
 	TotalDisplay               string
 	WholeAllocations           []AllocationRowView
 	Validation                 ValidationView
