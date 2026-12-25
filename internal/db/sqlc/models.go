@@ -429,6 +429,16 @@ type OauthRefreshToken struct {
 	CreatedAt    string
 }
 
+type PromptTemplate struct {
+	ID             string
+	OwnerAccountID string
+	Name           string
+	Description    string
+	BodyTemplate   string
+	CreatedAt      string
+	UpdatedAt      string
+}
+
 type Repayment struct {
 	ID                string
 	GroupID           string

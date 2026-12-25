@@ -10,6 +10,24 @@ import (
 	"database/sql"
 )
 
+const deletePromptTemplateByID = `-- name: DeletePromptTemplateByID :execrows
+DELETE FROM prompt_templates
+WHERE id = ? AND owner_account_id = ?
+`
+
+type DeletePromptTemplateByIDParams struct {
+	ID             string
+	OwnerAccountID string
+}
+
+func (q *Queries) DeletePromptTemplateByID(ctx context.Context, arg DeletePromptTemplateByIDParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deletePromptTemplateByID, arg.ID, arg.OwnerAccountID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getAccountDefaultGuideSeeded = `-- name: GetAccountDefaultGuideSeeded :one
 SELECT default_guide_seeded FROM accounts WHERE id = ?
 `
@@ -161,6 +179,32 @@ func (q *Queries) GetGuideProposalByID(ctx context.Context, id string) (GetGuide
 	return i, err
 }
 
+const getPromptTemplateByIDAndOwner = `-- name: GetPromptTemplateByIDAndOwner :one
+SELECT id, owner_account_id, name, description, body_template, created_at, updated_at
+FROM prompt_templates
+WHERE id = ? AND owner_account_id = ?
+`
+
+type GetPromptTemplateByIDAndOwnerParams struct {
+	ID             string
+	OwnerAccountID string
+}
+
+func (q *Queries) GetPromptTemplateByIDAndOwner(ctx context.Context, arg GetPromptTemplateByIDAndOwnerParams) (PromptTemplate, error) {
+	row := q.db.QueryRowContext(ctx, getPromptTemplateByIDAndOwner, arg.ID, arg.OwnerAccountID)
+	var i PromptTemplate
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerAccountID,
+		&i.Name,
+		&i.Description,
+		&i.BodyTemplate,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getStandingRuleScope = `-- name: GetStandingRuleScope :one
 SELECT owner_account_id, group_id FROM standing_rules WHERE id = ?
 `
@@ -277,6 +321,34 @@ func (q *Queries) InsertGuideProposal(ctx context.Context, arg InsertGuidePropos
 		arg.AuthorKind,
 		arg.AuthorName,
 		arg.CreatedAt,
+	)
+	return err
+}
+
+const insertPromptTemplate = `-- name: InsertPromptTemplate :exec
+INSERT INTO prompt_templates (id, owner_account_id, name, description, body_template, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertPromptTemplateParams struct {
+	ID             string
+	OwnerAccountID string
+	Name           string
+	Description    string
+	BodyTemplate   string
+	CreatedAt      string
+	UpdatedAt      string
+}
+
+func (q *Queries) InsertPromptTemplate(ctx context.Context, arg InsertPromptTemplateParams) error {
+	_, err := q.db.ExecContext(ctx, insertPromptTemplate,
+		arg.ID,
+		arg.OwnerAccountID,
+		arg.Name,
+		arg.Description,
+		arg.BodyTemplate,
+		arg.CreatedAt,
+		arg.UpdatedAt,
 	)
 	return err
 }
@@ -404,6 +476,44 @@ func (q *Queries) ListGuideProposalsByNote(ctx context.Context, noteID string) (
 			&i.ReviewedByActorID,
 			&i.ReviewedAt,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPromptTemplatesByOwner = `-- name: ListPromptTemplatesByOwner :many
+SELECT id, owner_account_id, name, description, body_template, created_at, updated_at
+FROM prompt_templates
+WHERE owner_account_id = ?
+ORDER BY name ASC, created_at ASC
+`
+
+func (q *Queries) ListPromptTemplatesByOwner(ctx context.Context, ownerAccountID string) ([]PromptTemplate, error) {
+	rows, err := q.db.QueryContext(ctx, listPromptTemplatesByOwner, ownerAccountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PromptTemplate{}
+	for rows.Next() {
+		var i PromptTemplate
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerAccountID,
+			&i.Name,
+			&i.Description,
+			&i.BodyTemplate,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -650,6 +760,33 @@ func (q *Queries) UpdateGuideProposalStatus(ctx context.Context, arg UpdateGuide
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const updatePromptTemplate = `-- name: UpdatePromptTemplate :exec
+UPDATE prompt_templates
+SET name = ?, description = ?, body_template = ?, updated_at = ?
+WHERE id = ? AND owner_account_id = ?
+`
+
+type UpdatePromptTemplateParams struct {
+	Name           string
+	Description    string
+	BodyTemplate   string
+	UpdatedAt      string
+	ID             string
+	OwnerAccountID string
+}
+
+func (q *Queries) UpdatePromptTemplate(ctx context.Context, arg UpdatePromptTemplateParams) error {
+	_, err := q.db.ExecContext(ctx, updatePromptTemplate,
+		arg.Name,
+		arg.Description,
+		arg.BodyTemplate,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.OwnerAccountID,
+	)
+	return err
 }
 
 const updateStandingRule = `-- name: UpdateStandingRule :exec

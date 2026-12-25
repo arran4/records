@@ -830,9 +830,51 @@ func (h *appHandler) handleRulesGet(w http.ResponseWriter, r *http.Request) {
 			rv.Rules = append(rv.Rules, NoteRuleView{ID: rl.ID, Title: rl.Title, Body: rl.Body, Enabled: rl.Enabled})
 		}
 	}
+	if tpls, tErr := h.svc.ListPromptTemplates(r.Context(), actor); tErr == nil {
+		rv.PromptTemplates = tpls
+	}
 	data := h.basePageData(r, actor, sess, "Rules & notes", "rules", 0)
 	data.Rules = rv
 	h.render(w, r, http.StatusOK, "rules", data)
+}
+
+func (h *appHandler) handlePromptTemplateUpsertPost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	if _, err := h.svc.UpsertPromptTemplate(r.Context(), actor, records.UpsertPromptTemplateInput{
+		ID:           strings.TrimSpace(r.FormValue("id")),
+		Name:         r.FormValue("name"),
+		Description:  r.FormValue("description"),
+		BodyTemplate: r.FormValue("body_template"),
+	}); err != nil {
+		http.Redirect(w, r, "/rules?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/rules?notice="+url.QueryEscape("Prompt template saved"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handlePromptTemplateDeletePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	if err := h.svc.DeletePromptTemplate(r.Context(), actor, r.PathValue("id")); err != nil {
+		http.Redirect(w, r, "/rules?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/rules?notice="+url.QueryEscape("Prompt template deleted"), http.StatusSeeOther)
 }
 
 func toContextualNoteViews(notes []domain.ContextNote) []ContextualNoteView {

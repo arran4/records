@@ -200,18 +200,6 @@
         </div>
       </div>
       {{if $d.CaptureNote}}<div class="pad"><div class="callout"><b>Capture note:</b> {{$d.CaptureNote}}</div></div>{{end}}
-      {{if $d.CopyAIPrompt}}
-      <div class="pad stack" style="border-top:1px solid var(--line);gap:8px">
-        <div class="row wrap" style="gap:8px;align-items:center">
-          <button type="button" class="btn" data-copy-text="{{$d.CopyAIPrompt}}">Copy AI processing prompt</button>
-          <small class="muted">Paste into your connected assistant to process this record directly.</small>
-        </div>
-        <details>
-          <summary>View AI prompt text</summary>
-          <pre style="margin-top:6px;white-space:pre-wrap;font-size:0.85em">{{$d.CopyAIPrompt}}</pre>
-        </details>
-      </div>
-      {{end}}
     </div>
 
     <form method="post" action="/records/{{$d.ID}}/draft" data-fragment class="stack">
@@ -794,6 +782,43 @@
         </div>
         <small class="muted">Ordinary comments and questions never silently cancel or requeue AI work unless you check <b>Requeue for AI evaluation</b>.</small>
       </form>
+      {{if $d.PrimaryPromptAction}}
+      <div class="stack" style="border-top:1px solid var(--line);padding-top:10px;gap:8px" data-prompt-actions>
+        <div class="row wrap" style="gap:8px;align-items:center;justify-content:space-between">
+          <button type="button" class="btn" data-copy-text="{{$d.PrimaryPromptAction.Text}}">Copy AI processing prompt: {{$d.PrimaryPromptAction.Label}}</button>
+          <small class="muted">Copying a prompt prepares instructions for your assistant — it does not execute a workflow transition.</small>
+        </div>
+        <details>
+          <summary class="small muted">Preview prompt</summary>
+          <pre style="margin-top:6px;white-space:pre-wrap;font-size:0.85em">{{$d.PrimaryPromptAction.Text}}</pre>
+        </details>
+        {{if $d.SecondaryPromptActions}}
+        <details>
+          <summary class="small muted">More AI prompt actions ({{len $d.SecondaryPromptActions}})</summary>
+          <div class="stack" style="margin-top:8px;gap:8px">
+            {{range $d.SecondaryPromptActions}}
+            <div class="rule stack" style="gap:4px">
+              <div class="row wrap" style="justify-content:space-between;align-items:center;gap:6px">
+                <span><strong>{{.Label}}</strong>{{if .IsCustom}} <span class="tag">Custom</span>{{end}}{{if .Description}} <small class="muted">· {{.Description}}</small>{{end}}</span>
+                {{if not .RenderError}}
+                <button type="button" class="btn" data-copy-text="{{.Text}}">Copy prompt</button>
+                {{end}}
+              </div>
+              {{if .RenderError}}
+              <div class="callout danger" role="alert">{{.RenderError}}</div>
+              {{else}}
+              <details>
+                <summary class="small muted">Preview</summary>
+                <pre style="margin-top:4px;white-space:pre-wrap;font-size:0.85em">{{.Text}}</pre>
+              </details>
+              {{end}}
+            </div>
+            {{end}}
+          </div>
+        </details>
+        {{end}}
+      </div>
+      {{end}}
       <details{{if and $d.Guide $d.Guide.PendingProposals}} open{{end}}>
         <summary>Record processing guide{{if $d.Guide}} <span class="tag">v{{$d.Guide.CurrentVersion}}</span>{{if $d.Guide.PendingProposals}} <span class="tag warn">{{len $d.Guide.PendingProposals}} proposal(s)</span>{{end}}{{end}}</summary>
         <div class="stack" style="margin-top:8px">

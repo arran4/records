@@ -168,6 +168,8 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("POST /notes/save", h.handleNoteUpsertPost)
 	h.mux.HandleFunc("POST /rules/notes", h.handleNoteUpsertPost)
 	h.mux.HandleFunc("POST /rules/standing", h.handleRuleUpsertPost)
+	h.mux.HandleFunc("POST /rules/prompt-templates", h.handlePromptTemplateUpsertPost)
+	h.mux.HandleFunc("POST /rules/prompt-templates/{id}/delete", h.handlePromptTemplateDeletePost)
 	h.mux.HandleFunc("POST /guides/save", h.handleGuideSavePost)
 	h.mux.HandleFunc("POST /guides/template", h.handleGuideTemplatePost)
 	h.mux.HandleFunc("POST /guides/{id}/restore", h.handleGuideRestorePost)
