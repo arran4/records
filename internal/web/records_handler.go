@@ -159,15 +159,25 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 	// Build party options and group shorthand options across all accessible groups and contacts.
 	var partyOpts []PartyOptionView
 	seenParty := map[string]bool{}
-	addParty := func(kind domain.PartyKind, pid, label string) {
+	addParty := func(kind domain.PartyKind, pid, label, status string) {
 		k := string(kind) + ":" + pid
 		if seenParty[k] {
 			return
 		}
 		seenParty[k] = true
-		partyOpts = append(partyOpts, PartyOptionView{Key: k, Kind: string(kind), ID: pid, Label: label})
+		isOverflow := false
+		if kind != domain.PartyUnknown && kind != domain.PartyGroup {
+			nonGroupCount := 0
+			for _, p := range partyOpts {
+				if p.Kind != string(domain.PartyUnknown) && p.Kind != string(domain.PartyGroup) {
+					nonGroupCount++
+				}
+			}
+			isOverflow = nonGroupCount >= 12
+		}
+		partyOpts = append(partyOpts, PartyOptionView{Key: k, Kind: string(kind), ID: pid, Label: label, Status: status, IsOverflow: isOverflow})
 	}
-	addParty(domain.PartyMember, actor.AccountID, actor.DisplayName+" (You)")
+	addParty(domain.PartyMember, actor.AccountID, actor.DisplayName+" (You)", "active")
 	seenMemberAcct := map[string]bool{actor.AccountID: true}
 	memberLabels := map[string]string{actor.AccountID: actor.DisplayName + " (You)"}
 	partyLabels := map[string]string{
@@ -193,10 +203,10 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 					seenMemberAcct[m.PartyID] = true
 					memberLabels[m.PartyID] = lbl
 				}
-				addParty(m.PartyKind, m.PartyID, lbl)
+				addParty(m.PartyKind, m.PartyID, lbl, "active")
 				partyLabels[string(m.PartyKind)+":"+m.PartyID] = lbl
 			}
-			addParty(domain.PartyGroup, g.ID, g.DisplayName+" (Group)")
+			addParty(domain.PartyGroup, g.ID, g.DisplayName+" (Group)", "active")
 			partyLabels[string(domain.PartyGroup)+":"+g.ID] = g.DisplayName + " (Group)"
 		}
 		for _, ct := range ctxPayload.Contacts {
@@ -209,7 +219,7 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			if ct.Status == "provisional" {
 				suffix = " (Provisional contact)"
 			}
-			addParty(domain.PartyContact, ct.ID, ct.DisplayName+suffix)
+			addParty(domain.PartyContact, ct.ID, ct.DisplayName+suffix, ct.Status)
 			partyLabels[string(domain.PartyContact)+":"+ct.ID] = ct.DisplayName + suffix
 		}
 		for _, v := range ctxPayload.Vendors {
@@ -222,14 +232,14 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			lbl := pc.DisplayName + " (Proposed contact)"
 			partyLabels[string(domain.PartyContact)+":"+pc.TempID] = lbl
 			if pc.ResolvedContactID == "" {
-				addParty(domain.PartyContact, pc.TempID, lbl)
+				addParty(domain.PartyContact, pc.TempID, lbl, "provisional")
 			}
 			if c.ApprovalState != domain.StateApproved && c.ApprovalState != domain.StateApprovedWithDiscrepancy {
 				unresolvedProposed = append(unresolvedProposed, pc.DisplayName)
 			}
 		}
 	}
-	addParty(domain.PartyUnknown, "", "Unknown")
+	addParty(domain.PartyUnknown, "", "Unknown", "")
 
 	// Attachments and inline preview. Default to the preferred original when ?file= is omitted.
 	atts := make([]AttachmentView, 0, len(c.Attachments))

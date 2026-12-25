@@ -247,9 +247,83 @@ function initFragmentEnhancement() {
     });
   }
 
+  function clearPickerStaged(picker) {
+    const staged = picker?.querySelector('[data-picker-staged]');
+    if (staged) {
+      staged.innerHTML = '';
+      staged.classList.add('hidden');
+    }
+    const inline = picker?.querySelector('[data-picker-create-inline]');
+    if (inline) {
+      inline.classList.add('hidden');
+      inline.querySelectorAll('input').forEach((i) => { i.value = ''; });
+    }
+  }
+
+  function stagePickerContact(picker) {
+    const nameEl = picker?.querySelector('[data-picker-draft-name]');
+    const name = String(nameEl?.value || '').trim();
+    if (!name) {
+      if (nameEl && typeof nameEl.focus === 'function') nameEl.focus();
+      return false;
+    }
+    const email = String(picker.querySelector('[data-picker-draft-email]')?.value || '').trim();
+    const phone = String(picker.querySelector('[data-picker-draft-phone]')?.value || '').trim();
+    const notes = String(picker.querySelector('[data-picker-draft-notes]')?.value || '').trim();
+    const staged = picker.querySelector('[data-picker-staged]');
+    if (!staged) return false;
+    const row = document.createElement('div');
+    row.className = 'picker-item row';
+    row.style.cssText = 'justify-content:flex-start;gap:8px;padding:4px 8px;border:1px solid var(--accent);border-radius:6px';
+    row.setAttribute('data-picker-staged-row', '1');
+    const lbl = document.createElement('span');
+    lbl.style.flex = '1';
+    lbl.textContent = email ? `${name} (${email})` : name;
+    const badge = document.createElement('span');
+    badge.className = 'tag warn';
+    badge.textContent = 'New contact';
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'plain';
+    rm.setAttribute('data-picker-unstage', '1');
+    rm.setAttribute('aria-label', `Remove staged contact ${name}`);
+    rm.textContent = '×';
+    row.appendChild(lbl);
+    row.appendChild(badge);
+    row.appendChild(rm);
+    const fields = [
+      ['staged_contact_name', name],
+      ['staged_contact_email', email],
+      ['staged_contact_phone', phone],
+      ['staged_contact_notes', notes],
+    ];
+    for (const [fn, fv] of fields) {
+      const h = document.createElement('input');
+      h.type = 'hidden';
+      h.name = fn;
+      h.value = fv;
+      row.appendChild(h);
+    }
+    staged.appendChild(row);
+    staged.classList.remove('hidden');
+    const inline = picker.querySelector('[data-picker-create-inline]');
+    if (inline) {
+      inline.classList.add('hidden');
+      inline.querySelectorAll('input').forEach((i) => { i.value = ''; });
+    }
+    const search = picker.querySelector('[data-picker-search]');
+    if (search) {
+      search.value = '';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      if (typeof search.focus === 'function') search.focus({ preventScroll: true });
+    }
+    return true;
+  }
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       document.querySelectorAll('[data-participant-picker][open]').forEach((d) => {
+        clearPickerStaged(d);
         d.open = false;
       });
       return;
@@ -260,12 +334,17 @@ function initFragmentEnhancement() {
       e.preventDefault();
       return;
     }
+    if (target?.closest?.('[data-picker-create-inline]')) {
+      e.preventDefault();
+      stagePickerContact(target.closest('[data-participant-picker]'));
+      return;
+    }
     const nameAttr = target?.getAttribute?.('name') || '';
     if (nameAttr.startsWith('inline_contact_')) {
       e.preventDefault();
       const picker = target.closest?.('[data-participant-picker]');
       const form = target.form;
-      const nameInput = picker?.querySelector('[data-picker-contact-name]');
+      const nameInput = picker?.querySelector('input[name="inline_contact_name"]');
       const createBtn = picker?.querySelector('button[value="create_inline_contact"]');
       if (nameInput && nameInput.value.trim() && form && createBtn && typeof form.requestSubmit === 'function') {
         form.requestSubmit(createBtn);
@@ -294,18 +373,22 @@ function initFragmentEnhancement() {
       const picker = inp.closest?.('[data-participant-picker]');
       if (!picker) return;
       const q = String(inp.value || '').trim();
+      const expanded = picker.dataset.pickerExpanded === '1';
       let visible = 0;
       picker.querySelectorAll('[data-picker-item]').forEach((el) => {
+        const isOverflow = el.hasAttribute('data-picker-overflow');
         const match = matchPickerItem(el.getAttribute('data-picker-item'), q);
-        el.classList.toggle('hidden', !match);
-        if (match) visible++;
+        const show = q !== '' ? match : (!isOverflow || expanded);
+        el.classList.toggle('hidden', !show);
+        if (show) visible++;
       });
+      const showAllBtn = picker.querySelector('[data-picker-show-all]');
+      if (showAllBtn) showAllBtn.classList.toggle('hidden', q !== '' || expanded);
       const empty = picker.querySelector('[data-picker-empty]');
       if (empty) empty.classList.toggle('hidden', visible > 0);
-      const useBtn = picker.querySelector('[data-picker-use-query]');
-      if (useBtn) {
-        useBtn.classList.toggle('hidden', q === '');
-        useBtn.textContent = q ? `Use "${q}"` : 'Use search text';
+      const createLabel = picker.querySelector('[data-picker-create-label]');
+      if (createLabel) {
+        createLabel.textContent = q ? `+ Create new contact "${q}"` : '+ Create new contact';
       }
       return;
     }
@@ -323,18 +406,57 @@ function initFragmentEnhancement() {
     const closeBtn = e.target.closest?.('[data-picker-close]');
     if (closeBtn) {
       const picker = closeBtn.closest?.('[data-participant-picker]');
-      if (picker) picker.open = false;
+      if (picker) {
+        clearPickerStaged(picker);
+        picker.open = false;
+      }
       return;
     }
-    const useQueryBtn = e.target.closest?.('[data-picker-use-query]');
-    if (useQueryBtn) {
-      const picker = useQueryBtn.closest?.('[data-participant-picker]');
-      const search = picker?.querySelector('[data-picker-search]');
-      const nameInput = picker?.querySelector('[data-picker-contact-name]');
-      if (search && nameInput) {
-        nameInput.value = search.value.trim();
-        nameInput.focus();
+    const showAllBtn = e.target.closest?.('[data-picker-show-all]');
+    if (showAllBtn) {
+      const picker = showAllBtn.closest?.('[data-participant-picker]');
+      if (picker) {
+        picker.dataset.pickerExpanded = '1';
+        picker.querySelectorAll('[data-picker-overflow]').forEach((el) => el.classList.remove('hidden'));
+        showAllBtn.classList.add('hidden');
       }
+      return;
+    }
+    const createRow = e.target.closest?.('[data-picker-create-row]');
+    if (createRow) {
+      const picker = createRow.closest?.('[data-participant-picker]');
+      const inline = picker?.querySelector('[data-picker-create-inline]');
+      const search = picker?.querySelector('[data-picker-search]');
+      const nameEl = picker?.querySelector('[data-picker-draft-name]');
+      if (inline) inline.classList.remove('hidden');
+      if (nameEl) {
+        if (!nameEl.value.trim() && search && search.value.trim()) {
+          nameEl.value = search.value.trim();
+        }
+        if (typeof nameEl.focus === 'function') nameEl.focus();
+      }
+      return;
+    }
+    const createCancel = e.target.closest?.('[data-picker-create-cancel]');
+    if (createCancel) {
+      const inline = createCancel.closest?.('[data-picker-create-inline]');
+      if (inline) {
+        inline.classList.add('hidden');
+        inline.querySelectorAll('input').forEach((i) => { i.value = ''; });
+      }
+      return;
+    }
+    const stageBtn = e.target.closest?.('[data-picker-stage-btn]');
+    if (stageBtn) {
+      stagePickerContact(stageBtn.closest?.('[data-participant-picker]'));
+      return;
+    }
+    const unstageBtn = e.target.closest?.('[data-picker-unstage]');
+    if (unstageBtn) {
+      const staged = unstageBtn.closest?.('[data-picker-staged]');
+      const row = unstageBtn.closest?.('[data-picker-staged-row]');
+      if (row) row.remove();
+      if (staged && staged.children.length === 0) staged.classList.add('hidden');
       return;
     }
     const copyBtn = e.target.closest?.('button[data-copy-text]');

@@ -448,13 +448,16 @@
                   <button type="button" class="plain" data-picker-close aria-label="Close participant picker">×</button>
                 </div>
                 <input type="search" class="small-input" data-picker-search placeholder="Search people, contacts, or groups…" aria-label="Search people, contacts, or groups" autocomplete="off">
-                <div class="picker-list stack" data-picker-list style="gap:4px">
+                <div class="picker-staged stack hidden" data-picker-staged style="gap:4px"></div>
+                <div class="picker-list stack" data-picker-list style="gap:4px;max-height:260px;overflow-y:auto">
+                  {{$hasOverflow := false}}
                   {{range $d.PartyOptions}}
-                  {{if ne .Kind "unknown"}}
-                  <label class="picker-item row" style="justify-content:flex-start;gap:8px" data-picker-item="{{.Label}} {{.Kind}}">
+                  {{if and (ne .Kind "unknown") (ne .Kind "group")}}
+                  {{if .IsOverflow}}{{$hasOverflow = true}}{{end}}
+                  <label class="picker-item row{{if .IsOverflow}} hidden{{end}}" style="justify-content:flex-start;gap:8px" data-picker-item="{{.Label}} {{.Kind}}"{{if .IsOverflow}} data-picker-overflow="1"{{end}}>
                     <input type="checkbox" name="add_split_parties" value="{{.Key}}">
                     <span style="flex:1">{{.Label}}</span>
-                    <span class="tag">{{if eq .Kind "member"}}Account{{else}}Contact{{end}}</span>
+                    <span class="tag{{if eq .Status "provisional"}} warn{{end}}">{{if eq .Kind "member"}}Account{{else if eq .Status "provisional"}}Provisional{{else}}Contact{{end}}</span>
                   </label>
                   {{end}}
                   {{end}}
@@ -465,26 +468,46 @@
                     <span class="tag">Group · {{.MemberCount}} members</span>
                   </label>
                   {{end}}
+                  {{if $hasOverflow}}
+                  <button type="button" class="btn" data-picker-show-all style="align-self:flex-start;font-size:12px;padding:3px 8px">Show all people</button>
+                  {{end}}
+                  <button type="button" class="picker-item row" style="justify-content:flex-start;gap:8px;text-align:left" data-picker-create-row>
+                    <span style="flex:1" data-picker-create-label>+ Create new contact</span>
+                    <span class="tag">New contact</span>
+                  </button>
                 </div>
                 <div class="muted hidden" data-picker-empty>No matching people, contacts, or groups.</div>
+                <div class="card pad stack hidden" data-picker-create-inline style="gap:6px;border-color:var(--accent)">
+                  <strong style="font-size:13px">New contact draft</strong>
+                  <div class="fields">
+                    <label class="field">Name (required)<input class="small-input" placeholder="e.g. Sam" data-picker-draft-name></label>
+                    <label class="field">Email (optional)<input class="small-input" type="email" placeholder="sam@example.com" data-picker-draft-email></label>
+                    <label class="field">Phone (optional)<input class="small-input" placeholder="Optional phone" data-picker-draft-phone></label>
+                    <label class="field">Notes (optional)<input class="small-input" placeholder="Optional notes" data-picker-draft-notes></label>
+                  </div>
+                  <div class="row wrap" style="justify-content:flex-end;gap:6px">
+                    <button type="button" data-picker-create-cancel>Cancel</button>
+                    <button type="button" class="primary" data-picker-stage-btn>Stage contact</button>
+                  </div>
+                  <small class="muted">Staged contacts are created only when you click Add selected. No invitations are sent.</small>
+                </div>
                 <div class="row wrap" style="justify-content:flex-end;gap:8px">
                   <button type="button" data-picker-close>Cancel</button>
                   <button type="submit" name="submit_action" value="add_split_selection" class="primary">+ Add selected</button>
                 </div>
-                <div class="stack" style="border-top:1px solid var(--line);padding-top:10px;gap:6px">
-                  <div class="row wrap" style="gap:6px;align-items:center">
-                    <strong style="font-size:13px">Create a new contact</strong>
-                    <button type="button" class="btn hidden" data-picker-use-query style="padding:3px 8px;font-size:12px">Use search text</button>
+                <small class="muted">Contacts and group shorthand never move or disclose this record.</small>
+                <noscript>
+                  <div class="stack" style="border-top:1px solid var(--line);padding-top:10px;gap:6px">
+                    <strong style="font-size:13px">Create a new contact (no-JS fallback)</strong>
+                    <div class="fields">
+                      <label class="field">Name (required)<input class="small-input" name="inline_contact_name" placeholder="e.g. Sam"></label>
+                      <label class="field">Email (optional)<input class="small-input" name="inline_contact_email" type="email" placeholder="sam@example.com"></label>
+                      <label class="field">Phone (optional)<input class="small-input" name="inline_contact_phone" placeholder="Optional phone"></label>
+                      <label class="field">Notes (optional)<input class="small-input" name="inline_contact_notes" placeholder="Optional notes"></label>
+                    </div>
+                    <div><button type="submit" name="submit_action" value="create_inline_contact">+ Create &amp; add contact</button></div>
                   </div>
-                  <div class="fields">
-                    <label class="field">Name (required)<input class="small-input" name="inline_contact_name" placeholder="e.g. Sam" data-picker-contact-name></label>
-                    <label class="field">Email (optional)<input class="small-input" name="inline_contact_email" type="email" placeholder="sam@example.com"></label>
-                    <label class="field">Phone (optional)<input class="small-input" name="inline_contact_phone" placeholder="Optional phone"></label>
-                    <label class="field">Notes (optional)<input class="small-input" name="inline_contact_notes" placeholder="Optional notes"></label>
-                  </div>
-                  <div><button type="submit" name="submit_action" value="create_inline_contact">+ Create &amp; add contact</button></div>
-                  <small class="muted">Contacts and group shorthand never move or disclose this record.</small>
-                </div>
+                </noscript>
               </div>
             </details>
             <details class="split-wizard" style="flex:1;min-width:220px">
