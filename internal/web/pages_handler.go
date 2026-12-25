@@ -1240,6 +1240,7 @@ func (h *appHandler) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 	}
 	data := h.basePageData(r, actor, sess, "Settings", "settings", 0)
 	sv := &SettingsView{
+		Timezone:     actor.Timezone,
 		ParentGroups: data.Groups,
 		IsAdmin:      actor.IsAdmin,
 		Notice:       strings.TrimSpace(r.URL.Query().Get("notice")),
@@ -1259,6 +1260,28 @@ func (h *appHandler) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 	}
 	data.Settings = sv
 	h.render(w, r, http.StatusOK, "settings", data)
+}
+
+func (h *appHandler) handleSettingsPreferencesPost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	tz, err := h.svc.SetAccountTimezone(r.Context(), actor, r.FormValue("timezone"))
+	if err != nil {
+		http.Redirect(w, r, "/settings?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	msg := "Display timezone updated to UTC (default)"
+	if tz != "" {
+		msg = "Display timezone updated to " + tz
+	}
+	http.Redirect(w, r, "/settings?notice="+url.QueryEscape(msg), http.StatusSeeOther)
 }
 
 func (h *appHandler) handleSettingsGroupPost(w http.ResponseWriter, r *http.Request) {

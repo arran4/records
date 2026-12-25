@@ -48,20 +48,16 @@ func parsePartyKey(key string) domain.PartyRef {
 	return domain.PartyRef{Kind: domain.PartyKind(kind), ID: strings.TrimSpace(pid)}
 }
 
-func toProvenanceView(p *domain.Provenance) *ProvenanceView {
+func toProvenanceView(p *domain.Provenance, tz string) *ProvenanceView {
 	if p == nil {
 		return nil
-	}
-	ts := p.ObservedAt
-	if len(ts) >= 19 {
-		ts = strings.Replace(ts[:19], "T", " ", 1)
 	}
 	return &ProvenanceView{
 		Channel:           p.Channel,
 		ActorName:         p.ActorName,
 		ActorKind:         p.ActorKind,
 		ClientName:        p.ClientName,
-		ObservedAt:        ts,
+		ObservedAt:        records.FormatDisplayTimestamp(p.ObservedAt, tz),
 		SelfReportedModel: p.SelfReportedModel,
 	}
 }
@@ -533,15 +529,11 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 
 	events := make([]EventView, 0, len(hist))
 	for _, ev := range hist {
-		ts := ev.CreatedAt
-		if len(ts) >= 19 {
-			ts = strings.Replace(ts[:19], "T", " ", 1)
-		}
 		events = append(events, EventView{
 			Type:      strings.ReplaceAll(ev.Type, "_", " "),
 			ActorName: ev.ActorName,
 			ActorKind: string(ev.ActorKind),
-			CreatedAt: ts,
+			CreatedAt: records.FormatDisplayTimestamp(ev.CreatedAt, actor.Timezone),
 			Comment:   ev.Comment,
 			IsComment: ev.Type == "comment",
 		})
@@ -668,8 +660,8 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			Title:                      title,
 			TitleInput:                 facts.Title,
 			MerchantLocation:           formatMerchantLocation(facts.VendorName, facts.VendorLocationName),
-			CaptureProvenance:          toProvenanceView(c.CaptureProvenance),
-			LastProcessingProvenance:   toProvenanceView(c.LastProcessingProvenance),
+			CaptureProvenance:          toProvenanceView(c.CaptureProvenance, actor.Timezone),
+			LastProcessingProvenance:   toProvenanceView(c.LastProcessingProvenance, actor.Timezone),
 			ScopeKind:                  string(c.Scope.Kind),
 			ScopeGroupID:               c.Scope.GroupID,
 			ScopeValue:                 scopeVal,

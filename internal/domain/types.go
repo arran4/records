@@ -38,6 +38,7 @@ type Actor struct {
 	HasGroupFilter     bool
 	AllowUncategorized bool
 	IsAdmin            bool
+	Timezone           string
 }
 
 func (a *Actor) HasScope(scope string) bool {
@@ -76,6 +77,7 @@ type Account struct {
 	DisplayName   string `json:"display_name"`
 	IsAdmin       bool   `json:"is_admin"`
 	SelfContactID string `json:"self_contact_id"`
+	Timezone      string `json:"timezone,omitempty"`
 	CreatedAt     string `json:"created_at"`
 }
 

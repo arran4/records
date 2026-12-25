@@ -137,6 +137,17 @@ func (q *Queries) GetAccountLookupByEmail(ctx context.Context, email string) (Ge
 	return i, err
 }
 
+const getAccountTimezone = `-- name: GetAccountTimezone :one
+SELECT timezone FROM accounts WHERE id = ?
+`
+
+func (q *Queries) GetAccountTimezone(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getAccountTimezone, id)
+	var timezone string
+	err := row.Scan(&timezone)
+	return timezone, err
+}
+
 const getAgentTokenByIDForAccount = `-- name: GetAgentTokenByIDForAccount :one
 SELECT id, account_id, name, token_prefix, scopes_json, allowed_group_ids_json, allow_uncategorized, revoked_at, last_used_at, created_at
 FROM agent_tokens
@@ -220,7 +231,7 @@ func (q *Queries) GetAgentTokenWithAccount(ctx context.Context, tokenHash string
 
 const getSessionWithAccount = `-- name: GetSessionWithAccount :one
 SELECT s.id, s.account_id, s.csrf_token, s.app_version, s.expires_at,
-       a.email, a.display_name, a.is_admin, a.self_contact_id, a.created_at
+       a.email, a.display_name, a.is_admin, a.self_contact_id, a.timezone, a.created_at
 FROM sessions s
 JOIN accounts a ON a.id = s.account_id
 WHERE s.token_hash = ?
@@ -236,6 +247,7 @@ type GetSessionWithAccountRow struct {
 	DisplayName   string
 	IsAdmin       int64
 	SelfContactID string
+	Timezone      string
 	CreatedAt     string
 }
 
@@ -252,6 +264,7 @@ func (q *Queries) GetSessionWithAccount(ctx context.Context, tokenHash string) (
 		&i.DisplayName,
 		&i.IsAdmin,
 		&i.SelfContactID,
+		&i.Timezone,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -547,5 +560,19 @@ type TouchAgentTokenLastUsedParams struct {
 
 func (q *Queries) TouchAgentTokenLastUsed(ctx context.Context, arg TouchAgentTokenLastUsedParams) error {
 	_, err := q.db.ExecContext(ctx, touchAgentTokenLastUsed, arg.LastUsedAt, arg.ID)
+	return err
+}
+
+const updateAccountTimezone = `-- name: UpdateAccountTimezone :exec
+UPDATE accounts SET timezone = ? WHERE id = ?
+`
+
+type UpdateAccountTimezoneParams struct {
+	Timezone string
+	ID       string
+}
+
+func (q *Queries) UpdateAccountTimezone(ctx context.Context, arg UpdateAccountTimezoneParams) error {
+	_, err := q.db.ExecContext(ctx, updateAccountTimezone, arg.Timezone, arg.ID)
 	return err
 }

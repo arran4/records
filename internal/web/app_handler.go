@@ -187,6 +187,7 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("POST /connections/oauth-grants/{id}/revoke", h.handleOAuthGrantRevokePost)
 
 	h.mux.HandleFunc("GET /settings", h.handleSettingsGet)
+	h.mux.HandleFunc("POST /settings/preferences", h.handleSettingsPreferencesPost)
 	h.mux.HandleFunc("POST /settings/groups", h.handleSettingsGroupPost)
 	h.mux.HandleFunc("POST /settings/users", h.handleSettingsUserPost)
 

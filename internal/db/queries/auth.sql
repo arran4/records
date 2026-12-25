@@ -50,10 +50,16 @@ DELETE FROM sessions WHERE id = ?;
 
 -- name: GetSessionWithAccount :one
 SELECT s.id, s.account_id, s.csrf_token, s.app_version, s.expires_at,
-       a.email, a.display_name, a.is_admin, a.self_contact_id, a.created_at
+       a.email, a.display_name, a.is_admin, a.self_contact_id, a.timezone, a.created_at
 FROM sessions s
 JOIN accounts a ON a.id = s.account_id
 WHERE s.token_hash = ?;
+
+-- name: GetAccountTimezone :one
+SELECT timezone FROM accounts WHERE id = ?;
+
+-- name: UpdateAccountTimezone :exec
+UPDATE accounts SET timezone = ? WHERE id = ?;
 
 -- name: GetAgentTokenWithAccount :one
 SELECT t.id, t.account_id, t.scopes_json, t.allowed_group_ids_json, t.allow_uncategorized, t.revoked_at,
