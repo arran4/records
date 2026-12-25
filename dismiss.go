@@ -193,6 +193,18 @@ func (s *Records) RestoreRecord(ctx context.Context, actor *domain.Actor, record
 		}); err != nil {
 			return err
 		}
+		if err := q.ReviveProvisionalVendorsForCase(ctx, sqlc.ReviveProvisionalVendorsForCaseParams{
+			UpdatedAt: now,
+			CaseID:    recordID,
+		}); err != nil {
+			return err
+		}
+		if err := q.ReviveProvisionalVendorLocationsForCase(ctx, sqlc.ReviveProvisionalVendorLocationsForCaseParams{
+			UpdatedAt: now,
+			CaseID:    recordID,
+		}); err != nil {
+			return err
+		}
 		// Restore an eligible cancelled AI task transactionally with a fresh queued
 		// task and fresh lease lifecycle (never reusing any stale prior lease).
 		requeuedTaskID := ""

@@ -578,6 +578,9 @@ type MerchantRowView struct {
 	ID            string
 	CanonicalName string
 	Aliases       string
+	Status        string // active | provisional
+	SourceCaseIDs []string
+	CanDelete     bool
 	LocationCount int
 	URL           string
 }
@@ -592,11 +595,15 @@ type MerchantsView struct {
 
 // MerchantLocationView displays a branch/store location.
 type MerchantLocationView struct {
-	DisplayName string
-	Address     string
-	Locality    string
-	Country     string
-	StoreNumber string
+	ID            string
+	DisplayName   string
+	Address       string
+	Locality      string
+	Country       string
+	StoreNumber   string
+	Status        string // active | provisional
+	SourceCaseIDs []string
+	CanDelete     bool
 }
 
 // MerchantDetailView drives /merchants/{id}.
@@ -604,6 +611,9 @@ type MerchantDetailView struct {
 	ID            string
 	CanonicalName string
 	Aliases       string
+	Status        string // active | provisional
+	SourceCaseIDs []string
+	CanDelete     bool
 	Locations     []MerchantLocationView
 	Notice        string
 	Error         string

@@ -10,9 +10,138 @@ import (
 	"database/sql"
 )
 
+const countActiveSourcesForVendor = `-- name: CountActiveSourcesForVendor :one
+SELECT COUNT(*)
+FROM vendor_sources vs
+JOIN cases c ON c.id = vs.case_id
+WHERE vs.vendor_id = ? AND c.dismissed_at IS NULL
+`
+
+func (q *Queries) CountActiveSourcesForVendor(ctx context.Context, vendorID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countActiveSourcesForVendor, vendorID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countActiveSourcesForVendorLocation = `-- name: CountActiveSourcesForVendorLocation :one
+SELECT COUNT(*)
+FROM vendor_location_sources ls
+JOIN cases c ON c.id = ls.case_id
+WHERE ls.location_id = ? AND c.dismissed_at IS NULL
+`
+
+func (q *Queries) CountActiveSourcesForVendorLocation(ctx context.Context, locationID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countActiveSourcesForVendorLocation, locationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countAllSourcesForVendor = `-- name: CountAllSourcesForVendor :one
+SELECT CAST((
+    (SELECT COUNT(*) FROM vendor_sources vs WHERE vs.vendor_id = ?1)
+    + (SELECT COUNT(*) FROM cases c WHERE c.vendor_id = ?1)
+) AS INTEGER) AS total_count
+`
+
+func (q *Queries) CountAllSourcesForVendor(ctx context.Context, vendorID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countAllSourcesForVendor, vendorID)
+	var total_count int64
+	err := row.Scan(&total_count)
+	return total_count, err
+}
+
+const countAllSourcesForVendorLocation = `-- name: CountAllSourcesForVendorLocation :one
+SELECT CAST((
+    (SELECT COUNT(*) FROM vendor_location_sources ls WHERE ls.location_id = ?1)
+    + (SELECT COUNT(*) FROM cases c WHERE c.vendor_location_id = ?1)
+) AS INTEGER) AS total_count
+`
+
+func (q *Queries) CountAllSourcesForVendorLocation(ctx context.Context, locationID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countAllSourcesForVendorLocation, locationID)
+	var total_count int64
+	err := row.Scan(&total_count)
+	return total_count, err
+}
+
+const countApprovedCasesReferencingVendor = `-- name: CountApprovedCasesReferencingVendor :one
+SELECT COUNT(*)
+FROM cases
+WHERE approved_revision_id IS NOT NULL AND vendor_id = ?
+`
+
+func (q *Queries) CountApprovedCasesReferencingVendor(ctx context.Context, vendorID sql.NullString) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countApprovedCasesReferencingVendor, vendorID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countApprovedCasesReferencingVendorLocation = `-- name: CountApprovedCasesReferencingVendorLocation :one
+SELECT COUNT(*)
+FROM cases
+WHERE approved_revision_id IS NOT NULL AND vendor_location_id = ?
+`
+
+func (q *Queries) CountApprovedCasesReferencingVendorLocation(ctx context.Context, vendorLocationID sql.NullString) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countApprovedCasesReferencingVendorLocation, vendorLocationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const deleteProvisionalVendorByID = `-- name: DeleteProvisionalVendorByID :execrows
+DELETE FROM vendors WHERE id = ? AND status = 'provisional'
+`
+
+func (q *Queries) DeleteProvisionalVendorByID(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteProvisionalVendorByID, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteProvisionalVendorLocationByID = `-- name: DeleteProvisionalVendorLocationByID :execrows
+DELETE FROM vendor_locations WHERE id = ? AND vendor_id = ? AND status = 'provisional'
+`
+
+type DeleteProvisionalVendorLocationByIDParams struct {
+	ID       string
+	VendorID string
+}
+
+func (q *Queries) DeleteProvisionalVendorLocationByID(ctx context.Context, arg DeleteProvisionalVendorLocationByIDParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteProvisionalVendorLocationByID, arg.ID, arg.VendorID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteVendorLocationSourcesForCase = `-- name: DeleteVendorLocationSourcesForCase :exec
+DELETE FROM vendor_location_sources WHERE case_id = ?
+`
+
+func (q *Queries) DeleteVendorLocationSourcesForCase(ctx context.Context, caseID string) error {
+	_, err := q.db.ExecContext(ctx, deleteVendorLocationSourcesForCase, caseID)
+	return err
+}
+
+const deleteVendorSourcesForCase = `-- name: DeleteVendorSourcesForCase :exec
+DELETE FROM vendor_sources WHERE case_id = ?
+`
+
+func (q *Queries) DeleteVendorSourcesForCase(ctx context.Context, caseID string) error {
+	_, err := q.db.ExecContext(ctx, deleteVendorSourcesForCase, caseID)
+	return err
+}
+
 const findVendorLocationByName = `-- name: FindVendorLocationByName :one
 SELECT id, display_name FROM vendor_locations
-WHERE vendor_id = ? AND LOWER(display_name) = ?
+WHERE vendor_id = ? AND LOWER(display_name) = ? AND status != 'deleted'
 LIMIT 1
 `
 
@@ -33,6 +162,39 @@ func (q *Queries) FindVendorLocationByName(ctx context.Context, arg FindVendorLo
 	return i, err
 }
 
+const getVendorByID = `-- name: GetVendorByID :one
+SELECT id, owner_account_id, group_id, canonical_name, aliases_json, status, created_at, updated_at
+FROM vendors
+WHERE id = ?
+`
+
+type GetVendorByIDRow struct {
+	ID             string
+	OwnerAccountID string
+	GroupID        sql.NullString
+	CanonicalName  string
+	AliasesJson    string
+	Status         string
+	CreatedAt      string
+	UpdatedAt      string
+}
+
+func (q *Queries) GetVendorByID(ctx context.Context, id string) (GetVendorByIDRow, error) {
+	row := q.db.QueryRowContext(ctx, getVendorByID, id)
+	var i GetVendorByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerAccountID,
+		&i.GroupID,
+		&i.CanonicalName,
+		&i.AliasesJson,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getVendorCanonicalName = `-- name: GetVendorCanonicalName :one
 SELECT canonical_name FROM vendors WHERE id = ?
 `
@@ -42,6 +204,48 @@ func (q *Queries) GetVendorCanonicalName(ctx context.Context, id string) (string
 	var canonical_name string
 	err := row.Scan(&canonical_name)
 	return canonical_name, err
+}
+
+const getVendorLocationByID = `-- name: GetVendorLocationByID :one
+SELECT id, vendor_id, display_name, address, locality, country, store_number, status, created_at, updated_at
+FROM vendor_locations
+WHERE id = ? AND vendor_id = ?
+`
+
+type GetVendorLocationByIDParams struct {
+	ID       string
+	VendorID string
+}
+
+type GetVendorLocationByIDRow struct {
+	ID          string
+	VendorID    string
+	DisplayName string
+	Address     string
+	Locality    string
+	Country     string
+	StoreNumber string
+	Status      string
+	CreatedAt   string
+	UpdatedAt   string
+}
+
+func (q *Queries) GetVendorLocationByID(ctx context.Context, arg GetVendorLocationByIDParams) (GetVendorLocationByIDRow, error) {
+	row := q.db.QueryRowContext(ctx, getVendorLocationByID, arg.ID, arg.VendorID)
+	var i GetVendorLocationByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.VendorID,
+		&i.DisplayName,
+		&i.Address,
+		&i.Locality,
+		&i.Country,
+		&i.StoreNumber,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const getVendorLocationByIDAndVendor = `-- name: GetVendorLocationByIDAndVendor :one
@@ -77,8 +281,8 @@ func (q *Queries) GetVendorVisibility(ctx context.Context, id string) (GetVendor
 }
 
 const insertVendor = `-- name: InsertVendor :exec
-INSERT INTO vendors (id, owner_account_id, group_id, canonical_name, aliases_json, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO vendors (id, owner_account_id, group_id, canonical_name, aliases_json, status, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertVendorParams struct {
@@ -87,6 +291,7 @@ type InsertVendorParams struct {
 	GroupID        sql.NullString
 	CanonicalName  string
 	AliasesJson    string
+	Status         string
 	CreatedAt      string
 	UpdatedAt      string
 }
@@ -98,6 +303,7 @@ func (q *Queries) InsertVendor(ctx context.Context, arg InsertVendorParams) erro
 		arg.GroupID,
 		arg.CanonicalName,
 		arg.AliasesJson,
+		arg.Status,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -105,8 +311,8 @@ func (q *Queries) InsertVendor(ctx context.Context, arg InsertVendorParams) erro
 }
 
 const insertVendorLocation = `-- name: InsertVendorLocation :exec
-INSERT INTO vendor_locations (id, vendor_id, display_name, address, locality, country, store_number, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO vendor_locations (id, vendor_id, display_name, address, locality, country, store_number, status, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertVendorLocationParams struct {
@@ -117,6 +323,7 @@ type InsertVendorLocationParams struct {
 	Locality    string
 	Country     string
 	StoreNumber string
+	Status      string
 	CreatedAt   string
 	UpdatedAt   string
 }
@@ -130,28 +337,126 @@ func (q *Queries) InsertVendorLocation(ctx context.Context, arg InsertVendorLoca
 		arg.Locality,
 		arg.Country,
 		arg.StoreNumber,
+		arg.Status,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
 	return err
 }
 
+const listActiveVendorLocationSources = `-- name: ListActiveVendorLocationSources :many
+SELECT ls.location_id, ls.case_id
+FROM vendor_location_sources ls
+JOIN cases c ON c.id = ls.case_id
+WHERE c.dismissed_at IS NULL
+  AND (
+      c.owner_account_id = ?1
+      OR (c.scope_kind = 'group' AND EXISTS (
+          SELECT 1 FROM group_members gm WHERE gm.group_id = c.group_id AND gm.account_id = ?1
+      ))
+  )
+ORDER BY ls.created_at DESC
+`
+
+type ListActiveVendorLocationSourcesRow struct {
+	LocationID string
+	CaseID     string
+}
+
+func (q *Queries) ListActiveVendorLocationSources(ctx context.Context, accountID string) ([]ListActiveVendorLocationSourcesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveVendorLocationSources, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListActiveVendorLocationSourcesRow{}
+	for rows.Next() {
+		var i ListActiveVendorLocationSourcesRow
+		if err := rows.Scan(&i.LocationID, &i.CaseID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listActiveVendorSources = `-- name: ListActiveVendorSources :many
+SELECT vs.vendor_id, vs.case_id
+FROM vendor_sources vs
+JOIN cases c ON c.id = vs.case_id
+WHERE c.dismissed_at IS NULL
+  AND (
+      c.owner_account_id = ?1
+      OR (c.scope_kind = 'group' AND EXISTS (
+          SELECT 1 FROM group_members gm WHERE gm.group_id = c.group_id AND gm.account_id = ?1
+      ))
+  )
+ORDER BY vs.created_at DESC
+`
+
+type ListActiveVendorSourcesRow struct {
+	VendorID string
+	CaseID   string
+}
+
+func (q *Queries) ListActiveVendorSources(ctx context.Context, accountID string) ([]ListActiveVendorSourcesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveVendorSources, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListActiveVendorSourcesRow{}
+	for rows.Next() {
+		var i ListActiveVendorSourcesRow
+		if err := rows.Scan(&i.VendorID, &i.CaseID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVendorLocations = `-- name: ListVendorLocations :many
-SELECT id, vendor_id, display_name, address, locality, country, store_number, created_at, updated_at
+SELECT id, vendor_id, display_name, address, locality, country, store_number, status, created_at, updated_at
 FROM vendor_locations
-WHERE vendor_id = ?
+WHERE vendor_id = ? AND status != 'deleted'
 ORDER BY display_name ASC
 `
 
-func (q *Queries) ListVendorLocations(ctx context.Context, vendorID string) ([]VendorLocation, error) {
+type ListVendorLocationsRow struct {
+	ID          string
+	VendorID    string
+	DisplayName string
+	Address     string
+	Locality    string
+	Country     string
+	StoreNumber string
+	Status      string
+	CreatedAt   string
+	UpdatedAt   string
+}
+
+func (q *Queries) ListVendorLocations(ctx context.Context, vendorID string) ([]ListVendorLocationsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listVendorLocations, vendorID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []VendorLocation{}
+	items := []ListVendorLocationsRow{}
 	for rows.Next() {
-		var i VendorLocation
+		var i ListVendorLocationsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.VendorID,
@@ -160,6 +465,7 @@ func (q *Queries) ListVendorLocations(ctx context.Context, vendorID string) ([]V
 			&i.Locality,
 			&i.Country,
 			&i.StoreNumber,
+			&i.Status,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -177,9 +483,10 @@ func (q *Queries) ListVendorLocations(ctx context.Context, vendorID string) ([]V
 }
 
 const listVisibleVendors = `-- name: ListVisibleVendors :many
-SELECT v.id, v.owner_account_id, v.group_id, v.canonical_name, v.aliases_json, v.created_at, v.updated_at
+SELECT v.id, v.owner_account_id, v.group_id, v.canonical_name, v.aliases_json, v.status, v.created_at, v.updated_at
 FROM vendors v
-WHERE (
+WHERE v.status != 'deleted'
+AND (
     (v.group_id IS NULL AND v.owner_account_id = ?1)
     OR (v.group_id IS NOT NULL AND EXISTS (
         SELECT 1 FROM group_members gm WHERE gm.group_id = v.group_id AND gm.account_id = ?1
@@ -200,21 +507,33 @@ type ListVisibleVendorsParams struct {
 	SearchLower   interface{}
 }
 
-func (q *Queries) ListVisibleVendors(ctx context.Context, arg ListVisibleVendorsParams) ([]Vendor, error) {
+type ListVisibleVendorsRow struct {
+	ID             string
+	OwnerAccountID string
+	GroupID        sql.NullString
+	CanonicalName  string
+	AliasesJson    string
+	Status         string
+	CreatedAt      string
+	UpdatedAt      string
+}
+
+func (q *Queries) ListVisibleVendors(ctx context.Context, arg ListVisibleVendorsParams) ([]ListVisibleVendorsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listVisibleVendors, arg.AccountID, arg.FilterGroupID, arg.SearchLower)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Vendor{}
+	items := []ListVisibleVendorsRow{}
 	for rows.Next() {
-		var i Vendor
+		var i ListVisibleVendorsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.OwnerAccountID,
 			&i.GroupID,
 			&i.CanonicalName,
 			&i.AliasesJson,
+			&i.Status,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -229,4 +548,150 @@ func (q *Queries) ListVisibleVendors(ctx context.Context, arg ListVisibleVendors
 		return nil, err
 	}
 	return items, nil
+}
+
+const promoteVendor = `-- name: PromoteVendor :exec
+UPDATE vendors SET status = 'active', updated_at = ? WHERE id = ?
+`
+
+type PromoteVendorParams struct {
+	UpdatedAt string
+	ID        string
+}
+
+func (q *Queries) PromoteVendor(ctx context.Context, arg PromoteVendorParams) error {
+	_, err := q.db.ExecContext(ctx, promoteVendor, arg.UpdatedAt, arg.ID)
+	return err
+}
+
+const promoteVendorLocation = `-- name: PromoteVendorLocation :exec
+UPDATE vendor_locations SET status = 'active', updated_at = ? WHERE id = ?
+`
+
+type PromoteVendorLocationParams struct {
+	UpdatedAt string
+	ID        string
+}
+
+func (q *Queries) PromoteVendorLocation(ctx context.Context, arg PromoteVendorLocationParams) error {
+	_, err := q.db.ExecContext(ctx, promoteVendorLocation, arg.UpdatedAt, arg.ID)
+	return err
+}
+
+const reviveProvisionalVendorLocationsForCase = `-- name: ReviveProvisionalVendorLocationsForCase :exec
+UPDATE vendor_locations
+SET status = 'provisional', deleted_at = NULL, updated_at = ?1
+WHERE status = 'deleted'
+  AND (
+      vendor_locations.id IN (SELECT ls.location_id FROM vendor_location_sources ls WHERE ls.case_id = ?2)
+      OR vendor_locations.id = (SELECT c.vendor_location_id FROM cases c WHERE c.id = ?2)
+  )
+`
+
+type ReviveProvisionalVendorLocationsForCaseParams struct {
+	UpdatedAt string
+	CaseID    string
+}
+
+func (q *Queries) ReviveProvisionalVendorLocationsForCase(ctx context.Context, arg ReviveProvisionalVendorLocationsForCaseParams) error {
+	_, err := q.db.ExecContext(ctx, reviveProvisionalVendorLocationsForCase, arg.UpdatedAt, arg.CaseID)
+	return err
+}
+
+const reviveProvisionalVendorsForCase = `-- name: ReviveProvisionalVendorsForCase :exec
+UPDATE vendors
+SET status = 'provisional', deleted_at = NULL, updated_at = ?1
+WHERE status = 'deleted'
+  AND (
+      vendors.id IN (SELECT vs.vendor_id FROM vendor_sources vs WHERE vs.case_id = ?2)
+      OR vendors.id = (SELECT c.vendor_id FROM cases c WHERE c.id = ?2)
+  )
+`
+
+type ReviveProvisionalVendorsForCaseParams struct {
+	UpdatedAt string
+	CaseID    string
+}
+
+func (q *Queries) ReviveProvisionalVendorsForCase(ctx context.Context, arg ReviveProvisionalVendorsForCaseParams) error {
+	_, err := q.db.ExecContext(ctx, reviveProvisionalVendorsForCase, arg.UpdatedAt, arg.CaseID)
+	return err
+}
+
+const softDeleteProvisionalVendorByID = `-- name: SoftDeleteProvisionalVendorByID :execrows
+UPDATE vendors
+SET status = 'deleted', deleted_at = ?, updated_at = ?
+WHERE id = ? AND status = 'provisional'
+`
+
+type SoftDeleteProvisionalVendorByIDParams struct {
+	DeletedAt sql.NullString
+	UpdatedAt string
+	ID        string
+}
+
+func (q *Queries) SoftDeleteProvisionalVendorByID(ctx context.Context, arg SoftDeleteProvisionalVendorByIDParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, softDeleteProvisionalVendorByID, arg.DeletedAt, arg.UpdatedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const softDeleteProvisionalVendorLocationByID = `-- name: SoftDeleteProvisionalVendorLocationByID :execrows
+UPDATE vendor_locations
+SET status = 'deleted', deleted_at = ?, updated_at = ?
+WHERE id = ? AND vendor_id = ? AND status = 'provisional'
+`
+
+type SoftDeleteProvisionalVendorLocationByIDParams struct {
+	DeletedAt sql.NullString
+	UpdatedAt string
+	ID        string
+	VendorID  string
+}
+
+func (q *Queries) SoftDeleteProvisionalVendorLocationByID(ctx context.Context, arg SoftDeleteProvisionalVendorLocationByIDParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, softDeleteProvisionalVendorLocationByID,
+		arg.DeletedAt,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.VendorID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const upsertVendorLocationSource = `-- name: UpsertVendorLocationSource :exec
+INSERT OR IGNORE INTO vendor_location_sources (location_id, case_id, created_at)
+VALUES (?, ?, ?)
+`
+
+type UpsertVendorLocationSourceParams struct {
+	LocationID string
+	CaseID     string
+	CreatedAt  string
+}
+
+func (q *Queries) UpsertVendorLocationSource(ctx context.Context, arg UpsertVendorLocationSourceParams) error {
+	_, err := q.db.ExecContext(ctx, upsertVendorLocationSource, arg.LocationID, arg.CaseID, arg.CreatedAt)
+	return err
+}
+
+const upsertVendorSource = `-- name: UpsertVendorSource :exec
+INSERT OR IGNORE INTO vendor_sources (vendor_id, case_id, created_at)
+VALUES (?, ?, ?)
+`
+
+type UpsertVendorSourceParams struct {
+	VendorID  string
+	CaseID    string
+	CreatedAt string
+}
+
+func (q *Queries) UpsertVendorSource(ctx context.Context, arg UpsertVendorSourceParams) error {
+	_, err := q.db.ExecContext(ctx, upsertVendorSource, arg.VendorID, arg.CaseID, arg.CreatedAt)
+	return err
 }

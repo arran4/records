@@ -158,7 +158,11 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("GET /merchants", h.handleMerchantsGet)
 	h.mux.HandleFunc("POST /merchants", h.handleMerchantsPost)
 	h.mux.HandleFunc("GET /merchants/{id}", h.handleMerchantDetailGet)
+	h.mux.HandleFunc("POST /merchants/{id}/promote", h.handleMerchantPromotePost)
+	h.mux.HandleFunc("POST /merchants/{id}/delete", h.handleMerchantDeletePost)
 	h.mux.HandleFunc("POST /merchants/{id}/locations", h.handleMerchantLocationPost)
+	h.mux.HandleFunc("POST /merchants/{id}/locations/{loc_id}/promote", h.handleMerchantLocationPromotePost)
+	h.mux.HandleFunc("POST /merchants/{id}/locations/{loc_id}/delete", h.handleMerchantLocationDeletePost)
 
 	h.mux.HandleFunc("GET /rules", h.handleRulesGet)
 	h.mux.HandleFunc("POST /notes/save", h.handleNoteUpsertPost)
