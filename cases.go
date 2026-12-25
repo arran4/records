@@ -347,6 +347,11 @@ func (s *Records) createSingleCase(ctx context.Context, actor *domain.Actor, in 
 			}
 		}
 
+		if len(facts.ProposedContacts) > 0 {
+			if err := s.syncProvisionalContactsTx(ctx, q, actor.AccountID, caseID, &facts, now); err != nil {
+				return err
+			}
+		}
 		rawJSON := "{}"
 		if in.RawExtraction != nil {
 			rawJSON = encodeJSON(in.RawExtraction)
@@ -1284,10 +1289,11 @@ func (s *Records) loadCaseTx(ctx context.Context, q *sqlc.Queries, actor *domain
 	_ = json.Unmarshal([]byte(revRow.QuestionsJson), &c.Questions)
 	_ = json.Unmarshal([]byte(revRow.ValidationJson), &c.Validation)
 
-	// Hydrate party labels for UI/API clarity, flagging unresolved proposed contacts.
+	// Hydrate party labels for UI/API clarity, flagging proposed contact temp IDs
+	// that have not yet been rewritten to their promoted contact ID on approval.
 	proposedLabels := make(map[string]string, len(c.Facts.ProposedContacts))
 	for _, pc := range c.Facts.ProposedContacts {
-		if pc.ResolvedContactID == "" && pc.TempID != "" && pc.DisplayName != "" {
+		if pc.TempID != "" && pc.DisplayName != "" {
 			proposedLabels[pc.TempID] = fmt.Sprintf("%s (proposed contact)", pc.DisplayName)
 		}
 	}

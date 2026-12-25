@@ -189,14 +189,24 @@ type CaseRevision struct {
 }
 
 type Contact struct {
-	ID              string
-	OwnerAccountID  string
-	LinkedAccountID sql.NullString
-	DisplayName     string
-	Email           string
-	Notes           string
-	CreatedAt       string
-	UpdatedAt       string
+	ID                  string
+	OwnerAccountID      string
+	LinkedAccountID     sql.NullString
+	DisplayName         string
+	Email               string
+	Notes               string
+	CreatedAt           string
+	UpdatedAt           string
+	Status              string
+	Phone               string
+	DeletedAt           sql.NullString
+	MergedIntoContactID sql.NullString
+}
+
+type ContactSource struct {
+	ContactID string
+	CaseID    string
+	CreatedAt string
 }
 
 type ContextNote struct {

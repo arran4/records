@@ -78,6 +78,7 @@ func (h *appHandler) buildPartyOptionsForActor(r *http.Request, actor *domain.Ac
 		Label: actor.DisplayName + " (You)",
 	}}
 	seen := map[string]bool{out[0].Key: true}
+	seenMembers := map[string]bool{actor.AccountID: true}
 	if ctxPayload, err := h.svc.GetContext(r.Context(), actor, "", ""); err == nil && ctxPayload != nil {
 		for _, g := range ctxPayload.Groups {
 			for _, m := range g.Members {
@@ -86,16 +87,27 @@ func (h *appHandler) buildPartyOptionsForActor(r *http.Request, actor *domain.Ac
 					continue
 				}
 				seen[k] = true
+				if m.PartyKind == domain.PartyMember {
+					seenMembers[m.PartyID] = true
+				}
 				out = append(out, PartyOptionView{Key: k, Kind: string(m.PartyKind), ID: m.PartyID, Label: m.DisplayName})
 			}
 		}
 		for _, ct := range ctxPayload.Contacts {
+			// Deduplicate contacts linked to an already-listed real account (#125).
+			if ct.LinkedAccountID != "" && seenMembers[ct.LinkedAccountID] {
+				continue
+			}
 			k := string(domain.PartyContact) + ":" + ct.ID
 			if seen[k] {
 				continue
 			}
 			seen[k] = true
-			out = append(out, PartyOptionView{Key: k, Kind: string(domain.PartyContact), ID: ct.ID, Label: ct.DisplayName + " (Contact)"})
+			suffix := " (Contact)"
+			if ct.Status == "provisional" {
+				suffix = " (Provisional contact)"
+			}
+			out = append(out, PartyOptionView{Key: k, Kind: string(domain.PartyContact), ID: ct.ID, Label: ct.DisplayName + suffix})
 		}
 	}
 	return out
@@ -416,20 +428,35 @@ func (h *appHandler) handleContactsGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows := make([]ContactRowView, 0, len(contacts))
+	var activeRows []ContactRowView
 	for _, ct := range contacts {
-		rows = append(rows, ContactRowView{
-			ID:          ct.ID,
-			DisplayName: ct.DisplayName,
-			Email:       ct.Email,
-			Notes:       ct.Notes,
-			Linked:      ct.LinkedAccountID != "",
-		})
+		st := ct.Status
+		if st == "" {
+			st = "active"
+		}
+		row := ContactRowView{
+			ID:              ct.ID,
+			DisplayName:     ct.DisplayName,
+			Email:           ct.Email,
+			Phone:           ct.Phone,
+			Notes:           ct.Notes,
+			Status:          st,
+			Linked:          ct.LinkedAccountID != "",
+			LinkedAccountID: ct.LinkedAccountID,
+			SourceCaseIDs:   ct.SourceCaseIDs,
+			CanDelete:       ct.CanDelete,
+		}
+		rows = append(rows, row)
+		if st == "active" {
+			activeRows = append(activeRows, row)
+		}
 	}
 	data := h.basePageData(r, actor, sess, "Contacts", "contacts", 0)
 	data.Contacts = &ContactsView{
-		Contacts: rows,
-		Notice:   strings.TrimSpace(r.URL.Query().Get("notice")),
-		Error:    strings.TrimSpace(r.URL.Query().Get("error")),
+		Contacts:       rows,
+		ActiveContacts: activeRows,
+		Notice:         strings.TrimSpace(r.URL.Query().Get("notice")),
+		Error:          strings.TrimSpace(r.URL.Query().Get("error")),
 	}
 	h.render(w, r, http.StatusOK, "contacts", data)
 }
@@ -447,12 +474,87 @@ func (h *appHandler) handleContactsPost(w http.ResponseWriter, r *http.Request) 
 	if _, err := h.svc.CreateContact(r.Context(), actor, records.CreateContactInput{
 		DisplayName: r.FormValue("display_name"),
 		Email:       r.FormValue("email"),
+		Phone:       r.FormValue("phone"),
 		Notes:       r.FormValue("notes"),
 	}); err != nil {
 		http.Redirect(w, r, "/contacts?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/contacts?notice="+url.QueryEscape("Contact created"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleContactMatchPost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	targetID := strings.TrimSpace(r.FormValue("target_contact_id"))
+	if _, err := h.svc.MatchProvisionalContact(r.Context(), actor, r.PathValue("id"), targetID); err != nil {
+		http.Redirect(w, r, "/contacts?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/contacts?notice="+url.QueryEscape("Provisional contact matched to existing contact"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleContactPromotePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	if _, err := h.svc.PromoteProvisionalContact(r.Context(), actor, r.PathValue("id")); err != nil {
+		http.Redirect(w, r, "/contacts?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/contacts?notice="+url.QueryEscape("Contact promoted"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleContactLinkPost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	acctID := strings.TrimSpace(r.FormValue("linked_account_id"))
+	if _, err := h.svc.LinkContactToAccount(r.Context(), actor, r.PathValue("id"), acctID); err != nil {
+		http.Redirect(w, r, "/contacts?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	msg := "Contact linked to account"
+	if acctID == "" {
+		msg = "Contact unlinked"
+	}
+	http.Redirect(w, r, "/contacts?notice="+url.QueryEscape(msg), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleContactDeletePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	if err := h.svc.DeleteProvisionalContact(r.Context(), actor, r.PathValue("id")); err != nil {
+		http.Redirect(w, r, "/contacts?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/contacts?notice="+url.QueryEscape("Provisional contact deleted"), http.StatusSeeOther)
 }
 
 // --- Merchants ---
