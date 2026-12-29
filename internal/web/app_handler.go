@@ -107,8 +107,22 @@ func (h *appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// The conventional and OAuth-page icon URLs always point to the current
+// fingerprinted asset rather than caching mutable bytes at a stable URL.
+func (h *appHandler) handleFavicon(w http.ResponseWriter, req *http.Request) {
+	u, err := h.assets.AssetURL("favicon.svg")
+	if err != nil {
+		http.NotFound(w, req)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	http.Redirect(w, req, u, http.StatusTemporaryRedirect)
+}
+
 func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("GET /assets/{path...}", h.assets.ServeHTTP)
+	h.mux.HandleFunc("GET /favicon.svg", h.handleFavicon)
+	h.mux.HandleFunc("GET /favicon.ico", h.handleFavicon)
 
 	h.mux.HandleFunc("GET /{$}", h.handleRoot)
 
