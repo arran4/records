@@ -103,7 +103,28 @@ func (c *compiler) compilePredicate(field, rawValue string) (string, error) {
 	val := strings.TrimSpace(rawValue)
 	switch field {
 	case "label", "tag":
-		c.args = append(c.args, strings.ToLower(val))
+		lower := strings.ToLower(val)
+		if strings.HasPrefix(lower, "sys:") {
+			switch lower {
+			case "sys:ai-evaluation":
+				return `c.in_ai_processing = 1`, nil
+			case "sys:human-review":
+				return `c.in_human_review = 1`, nil
+			case "sys:needs-info":
+				return `c.in_needs_info = 1`, nil
+			case "sys:approved":
+				return `c.approval_state IN ('approved', 'approved_with_discrepancy')`, nil
+			case "sys:archived":
+				return `c.approval_state = 'archived'`, nil
+			case "sys:trashed":
+				return `c.dismissed_at IS NOT NULL`, nil
+			case "sys:human-only":
+				return `c.processing_mode = 'human_only'`, nil
+			default:
+				return "", &ParseError{Message: fmt.Sprintf("unknown system label %q", val), Pos: -1}
+			}
+		}
+		c.args = append(c.args, lower)
 		return `EXISTS (SELECT 1 FROM json_each(c.labels_json) je WHERE LOWER(TRIM(je.value)) = ?)`, nil
 	case "merchant", "vendor":
 		pat := "%" + escapeLike(strings.ToLower(val)) + "%"

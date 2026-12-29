@@ -70,6 +70,12 @@
           <td>
             <a href="{{.URL}}" data-fragment><strong>{{.Title}}</strong></a>
             <small>{{.Subtitle}}{{if gt .AttachmentCount 0}}{{if .Subtitle}} · {{end}}{{.AttachmentCount}} file(s){{end}}{{if .SplitEnabled}} · Split{{end}}</small>
+            {{if or .Labels .SystemLabels}}
+            <div class="row wrap" style="justify-content:flex-start;gap:4px;margin-top:4px">
+              {{range .Labels}}<a href="/records?filter=%23{{.}}" data-fragment class="tag" style="text-decoration:none">#{{.}}</a>{{end}}
+              {{range .SystemLabels}}<span class="tag {{.TagClass}}" title="System label {{.Key}}">{{.Label}}</span>{{end}}
+            </div>
+            {{end}}
           </td>
           <td>{{if .MerchantLocation}}{{.MerchantLocation}}{{else}}<span class="muted">—</span>{{end}}</td>
           <td>{{.ScopeDisplayName}}</td>
