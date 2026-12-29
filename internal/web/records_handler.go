@@ -699,6 +699,8 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			PaymentStatus:              string(facts.PaymentStatus),
 			PaymentMethod:              facts.PaymentMethod,
 			LabelsInput:                strings.Join(facts.Labels, ", "),
+			UserLabels:                 facts.Labels,
+			SystemLabels:               toSystemLabelViews(c.SystemLabels),
 			Itemisation:                facts.Itemisation,
 			Attributes:                 attrViews,
 			SplitEnabled:               facts.SplitEnabled,

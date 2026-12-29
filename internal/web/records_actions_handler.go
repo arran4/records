@@ -1,6 +1,8 @@
 package web
 
 import (
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -92,23 +94,126 @@ func (h *appHandler) handleRecordNewPost(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	created, err := h.svc.CaptureCases(r.Context(), actor, records.CaptureCaseInput{
-		Scope:          scope,
-		ProcessingMode: domain.ProcessingMode(mode),
-		CaptureNote:    note,
-		SeparateCases:  separate,
-		Files:          files,
-	})
-	if err != nil {
-		status := httpStatusForError(err)
-		h.renderNewRecordError(w, r, actor, sess, scopeVal, mode, note, separate, err.Error(), status)
+	groups, gErr := parseCaptureFileGroups(r.FormValue("file_groups_json"), len(files), separate)
+	if gErr != nil {
+		h.renderNewRecordError(w, r, actor, sess, scopeVal, mode, note, separate, gErr.Error(), http.StatusBadRequest)
 		return
 	}
-	if len(created) == 1 {
-		http.Redirect(w, r, "/records/"+url.PathEscape(created[0].ID)+"?notice="+url.QueryEscape("Captured successfully"), http.StatusSeeOther)
+
+	if len(groups) <= 1 {
+		ordered := files
+		if len(groups) == 1 && len(groups[0]) > 0 {
+			ordered = make([]records.CaptureFileInput, 0, len(groups[0]))
+			for _, idx := range groups[0] {
+				ordered = append(ordered, files[idx])
+			}
+		}
+		created, err := h.svc.CaptureCases(r.Context(), actor, records.CaptureCaseInput{
+			Scope:          scope,
+			ProcessingMode: domain.ProcessingMode(mode),
+			CaptureNote:    note,
+			SeparateCases:  false,
+			Files:          ordered,
+		})
+		if err != nil {
+			status := httpStatusForError(err)
+			h.renderNewRecordError(w, r, actor, sess, scopeVal, mode, note, separate, err.Error(), status)
+			return
+		}
+		if len(created) == 1 {
+			http.Redirect(w, r, "/records/"+url.PathEscape(created[0].ID)+"?notice="+url.QueryEscape("Captured successfully"), http.StatusSeeOther)
+			return
+		}
+		http.Redirect(w, r, "/inbox", http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/inbox", http.StatusSeeOther)
+
+	var allCreated []domain.Case
+	for _, idxs := range groups {
+		groupFiles := make([]records.CaptureFileInput, 0, len(idxs))
+		for _, idx := range idxs {
+			groupFiles = append(groupFiles, files[idx])
+		}
+		created, err := h.svc.CaptureCases(r.Context(), actor, records.CaptureCaseInput{
+			Scope:          scope,
+			ProcessingMode: domain.ProcessingMode(mode),
+			CaptureNote:    note,
+			SeparateCases:  false,
+			Files:          groupFiles,
+		})
+		if err != nil {
+			status := httpStatusForError(err)
+			h.renderNewRecordError(w, r, actor, sess, scopeVal, mode, note, separate, err.Error(), status)
+			return
+		}
+		allCreated = append(allCreated, created...)
+	}
+	notice := fmt.Sprintf("Captured %d record(s) from %d file(s)", len(allCreated), len(files))
+	http.Redirect(w, r, "/inbox?notice="+url.QueryEscape(notice), http.StatusSeeOther)
+}
+
+// parseCaptureFileGroups validates a JSON array of file-index groups (e.g. [[0,2],[1]])
+// for multi-file capture cards (#129). When empty, falls back to separate_cases semantics.
+func parseCaptureFileGroups(rawJSON string, fileCount int, separate bool) ([][]int, error) {
+	if fileCount == 0 {
+		return nil, nil
+	}
+	rawJSON = strings.TrimSpace(rawJSON)
+	if rawJSON == "" {
+		if separate {
+			out := make([][]int, fileCount)
+			for i := 0; i < fileCount; i++ {
+				out[i] = []int{i}
+			}
+			return out, nil
+		}
+		all := make([]int, fileCount)
+		for i := 0; i < fileCount; i++ {
+			all[i] = i
+		}
+		return [][]int{all}, nil
+	}
+	var parsed [][]int
+	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil {
+		return nil, domain.ValidationError("invalid_file_groups", "Invalid file grouping data.", nil)
+	}
+	if len(parsed) == 0 {
+		return nil, domain.ValidationError("invalid_file_groups", "File grouping cannot be empty.", nil)
+	}
+	seen := make([]bool, fileCount)
+	out := make([][]int, 0, len(parsed))
+	for _, g := range parsed {
+		if len(g) == 0 {
+			continue
+		}
+		row := make([]int, 0, len(g))
+		for _, idx := range g {
+			if idx < 0 || idx >= fileCount {
+				return nil, domain.ValidationError("invalid_file_groups", fmt.Sprintf("File index %d is out of range.", idx), nil)
+			}
+			if seen[idx] {
+				return nil, domain.ValidationError("invalid_file_groups", fmt.Sprintf("Duplicate file index %d in grouping.", idx), nil)
+			}
+			seen[idx] = true
+			row = append(row, idx)
+		}
+		if len(row) > 0 {
+			out = append(out, row)
+		}
+	}
+	var omitted []int
+	for i, ok := range seen {
+		if !ok {
+			omitted = append(omitted, i)
+		}
+	}
+	if len(omitted) > 0 {
+		out = append(out, omitted)
+	}
+	if len(out) == 0 {
+		return nil, domain.ValidationError("invalid_file_groups", "File grouping must assign at least one file.", nil)
+	}
+	return out, nil
 }
 
 func (h *appHandler) renderNewRecordError(w http.ResponseWriter, r *http.Request, actor *domain.Actor, sess *domain.Session, scopeVal, mode, note string, separate bool, errMsg string, status int) {

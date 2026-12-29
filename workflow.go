@@ -1093,3 +1093,32 @@ func (s *Records) resolveProposedContactsTx(ctx context.Context, q *sqlc.Queries
 	}
 	return resolvedIDs, nil
 }
+
+// TransitionSystemLabel applies a canonical workflow state transition requested
+// via a reserved sys:* label without creating a competing state machine (#123).
+func (s *Records) TransitionSystemLabel(ctx context.Context, actor *domain.Actor, recordID, label string, add bool, baseRevisionID string) (*domain.Case, error) {
+	lbl := strings.ToLower(strings.TrimSpace(label))
+	switch lbl {
+	case "sys:ai-evaluation":
+		if !add {
+			return nil, domain.ValidationError("invalid_system_label_transition", "removing sys:ai-evaluation directly is not supported; approve, mark needs info, or dismiss instead", nil)
+		}
+		return s.QueueAI(ctx, actor, recordID, RevisionActionInput{
+			BaseRevisionID: baseRevisionID,
+			Comment:        "Queued via sys:ai-evaluation label",
+		})
+	case "sys:trashed":
+		if add {
+			return s.DismissRecord(ctx, actor, recordID, DismissRecordInput{
+				BaseRevisionID: baseRevisionID,
+			})
+		}
+		return s.RestoreRecord(ctx, actor, recordID, RestoreRecordInput{
+			BaseRevisionID: baseRevisionID,
+		})
+	case "sys:approved", "sys:archived", "sys:human-only", "sys:human-review", "sys:needs-info":
+		return nil, domain.ValidationError("invalid_system_label_transition", fmt.Sprintf("system label %q cannot be toggled directly; use its workflow action", lbl), nil)
+	default:
+		return nil, domain.ValidationError("unknown_system_label", fmt.Sprintf("unknown system label %q", label), nil)
+	}
+}
