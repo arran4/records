@@ -218,6 +218,9 @@ func (e *oauthTestEnv) runLoginAndAuthorize(t *testing.T, clientID, redirectURI,
 	if !strings.Contains(string(body), "<footer>Records "+e.svc.AppVersion()+"</footer>") {
 		t.Fatal("OAuth login footer must show the running version")
 	}
+	if !strings.Contains(string(body), `<link rel="icon" type="image/svg+xml" href="/favicon.svg">`) {
+		t.Fatal("OAuth login lacks Records favicon")
+	}
 	loginCSRF := extractHiddenInput(t, string(body), "csrf_token")
 	nextVal := html.UnescapeString(extractHiddenInput(t, string(body), "next"))
 
@@ -256,6 +259,9 @@ func (e *oauthTestEnv) runLoginAndAuthorize(t *testing.T, clientID, redirectURI,
 	}
 	if !strings.Contains(consentHTML, "<footer>Records "+e.svc.AppVersion()+"</footer>") {
 		t.Fatal("OAuth consent footer must show the running version")
+	}
+	if !strings.Contains(consentHTML, `<link rel="icon" type="image/svg+xml" href="/favicon.svg">`) {
+		t.Fatal("OAuth consent lacks Records favicon")
 	}
 	if strings.Contains(consentHTML, `value="human:approve"`) {
 		t.Fatalf("consent page must never expose human:approve checkbox")
