@@ -1122,3 +1122,54 @@ func (s *Records) TransitionSystemLabel(ctx context.Context, actor *domain.Actor
 		return nil, domain.ValidationError("unknown_system_label", fmt.Sprintf("unknown system label %q", label), nil)
 	}
 }
+
+// AddTimelineCommentInput submits either an ordinary comment or a question/information
+// request through the unified timeline composer, with optional explicit AI requeue (#134).
+type AddTimelineCommentInput struct {
+	Comment        string `json:"comment"`
+	IsQuestion     bool   `json:"is_question,omitempty"`
+	Blocking       bool   `json:"blocking,omitempty"`
+	RequeueAI      bool   `json:"requeue_ai,omitempty"`
+	BaseRevisionID string `json:"base_revision_id,omitempty"`
+}
+
+// AddTimelineComment adds a comment or question to a record timeline without ever
+// silently cancelling or requeuing AI work. RequeueAI only runs when explicitly set.
+func (s *Records) AddTimelineComment(ctx context.Context, actor *domain.Actor, caseID string, in AddTimelineCommentInput) (*domain.Case, error) {
+	text := strings.TrimSpace(in.Comment)
+	if text == "" {
+		return nil, domain.ValidationError("missing_comment", "comment text is required", nil)
+	}
+	var updated *domain.Case
+	var err error
+	if in.IsQuestion {
+		if _, err = s.CreateInformationRequest(ctx, actor, caseID, CreateInformationRequestInput{
+			Question: text,
+			Blocking: in.Blocking,
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err = s.AddComment(ctx, actor, caseID, text); err != nil {
+			return nil, err
+		}
+	}
+	updated, err = s.GetCase(ctx, actor, caseID)
+	if err != nil {
+		return nil, err
+	}
+	if in.RequeueAI {
+		baseRev := strings.TrimSpace(in.BaseRevisionID)
+		if baseRev == "" {
+			baseRev = updated.RevisionID
+		}
+		updated, err = s.QueueAI(ctx, actor, caseID, RevisionActionInput{
+			BaseRevisionID: baseRev,
+			Comment:        "Requeued from timeline comment",
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return updated, nil
+}
