@@ -171,7 +171,47 @@ func (h *appHandler) handleInventoryPost(w http.ResponseWriter, r *http.Request)
 
 // --- Groups & Ledger ---
 
+func buildGroupSubTabs(gid, activeTab string) []TabItem {
+	base := "/groups/" + url.PathEscape(gid)
+	return []TabItem{
+		{Label: "Inbox", URL: base, Active: activeTab == "inbox"},
+		{Label: "Records", URL: base + "/records", Active: activeTab == "records"},
+		{Label: "Inventory", URL: base + "/inventory", Active: activeTab == "inventory"},
+		{Label: "Rules & notes", URL: base + "/rules", Active: activeTab == "rules"},
+		{Label: "Ledger", URL: base + "/ledger", Active: activeTab == "ledger"},
+	}
+}
+
 func (h *appHandler) handleGroupGet(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("id")
+	legacyTab := strings.TrimSpace(r.URL.Query().Get("tab"))
+	switch legacyTab {
+	case "records", "inventory", "rules", "ledger":
+		q := r.URL.Query()
+		q.Del("tab")
+		target := "/groups/" + url.PathEscape(gid) + "/" + legacyTab
+		if enc := q.Encode(); enc != "" {
+			target += "?" + enc
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
+		return
+	}
+	h.renderGroupTab(w, r, "inbox")
+}
+
+func (h *appHandler) handleGroupRecordsGet(w http.ResponseWriter, r *http.Request) {
+	h.renderGroupTab(w, r, "records")
+}
+
+func (h *appHandler) handleGroupInventoryGet(w http.ResponseWriter, r *http.Request) {
+	h.renderGroupTab(w, r, "inventory")
+}
+
+func (h *appHandler) handleGroupRulesGet(w http.ResponseWriter, r *http.Request) {
+	h.renderGroupTab(w, r, "rules")
+}
+
+func (h *appHandler) renderGroupTab(w http.ResponseWriter, r *http.Request, tab string) {
 	actor, sess, ok := h.requireHuman(w, r)
 	if !ok {
 		return
@@ -181,12 +221,6 @@ func (h *appHandler) handleGroupGet(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.renderError(w, r, actor, sess, httpStatusForError(err), "Group unavailable", err.Error())
 		return
-	}
-	tab := strings.TrimSpace(r.URL.Query().Get("tab"))
-	switch tab {
-	case "records", "inventory", "rules":
-	default:
-		tab = "inbox"
 	}
 	queue := strings.TrimSpace(r.URL.Query().Get("queue"))
 	if queue == "" {
@@ -201,14 +235,9 @@ func (h *appHandler) handleGroupGet(w http.ResponseWriter, r *http.Request) {
 		SubTab:          tab,
 		ActiveQueue:     queue,
 		Query:           query,
-		SubTabs: []TabItem{
-			{Label: "Inbox", URL: "/groups/" + url.PathEscape(gid) + "?tab=inbox", Active: tab == "inbox"},
-			{Label: "Records", URL: "/groups/" + url.PathEscape(gid) + "?tab=records", Active: tab == "records"},
-			{Label: "Inventory", URL: "/groups/" + url.PathEscape(gid) + "?tab=inventory", Active: tab == "inventory"},
-			{Label: "Rules & notes", URL: "/groups/" + url.PathEscape(gid) + "?tab=rules", Active: tab == "rules"},
-		},
-		Notice: strings.TrimSpace(r.URL.Query().Get("notice")),
-		Error:  strings.TrimSpace(r.URL.Query().Get("error")),
+		SubTabs:         buildGroupSubTabs(gid, tab),
+		Notice:          strings.TrimSpace(r.URL.Query().Get("notice")),
+		Error:           strings.TrimSpace(r.URL.Query().Get("error")),
 	}
 	for _, m := range g.Members {
 		gv.Members = append(gv.Members, GroupMemberView{DisplayName: m.DisplayName, PartyKind: string(m.PartyKind), Role: m.Role})
@@ -228,7 +257,11 @@ func (h *appHandler) handleGroupGet(w http.ResponseWriter, r *http.Request) {
 		}
 		if res, err := h.svc.ListCases(r.Context(), actor, filter); err == nil && res != nil {
 			gv.Rows = toRecordRows(res.Items)
-			gv.QueueTabs = buildQueueTabs("/groups/"+url.PathEscape(gid), url.Values{"tab": {tab}}, queue, res.Counts)
+			qBase := "/groups/" + url.PathEscape(gid)
+			if tab == "records" {
+				qBase += "/records"
+			}
+			gv.QueueTabs = buildQueueTabs(qBase, nil, queue, res.Counts)
 		}
 	case "inventory":
 		if items, err := h.svc.ListAssets(r.Context(), actor, records.ListAssetsFilter{View: "group", GroupID: gid}); err == nil {
@@ -292,13 +325,19 @@ func (h *appHandler) handleLedgerGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defCur := "AUD"
-	if g, gErr := h.svc.GetGroup(r.Context(), actor, gid); gErr == nil && g.DefaultCurrency != "" {
-		defCur = g.DefaultCurrency
+	memberCount := 0
+	if g, gErr := h.svc.GetGroup(r.Context(), actor, gid); gErr == nil {
+		if g.DefaultCurrency != "" {
+			defCur = g.DefaultCurrency
+		}
+		memberCount = len(g.Members)
 	}
 	lv := &LedgerView{
 		GroupID:          l.GroupID,
 		GroupDisplayName: l.GroupDisplayName,
 		DefaultCurrency:  defCur,
+		MemberCount:      memberCount,
+		SubTabs:          buildGroupSubTabs(gid, "ledger"),
 		Note:             l.Note,
 		PartyOptions:     h.buildPartyOptionsForActor(r, actor),
 		Notice:           strings.TrimSpace(r.URL.Query().Get("notice")),
