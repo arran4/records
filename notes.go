@@ -21,6 +21,7 @@ type UpsertNoteInput struct {
 	Title           string  `json:"title"`
 	Body            string  `json:"body"`
 	ExpectedVersion *int64  `json:"expected_version,omitempty"`
+	AllowUntitled   bool    `json:"-"`
 }
 
 type ListNotesFilter struct {
@@ -54,8 +55,8 @@ func noteFromRow(idStr, scopeKind, contextKind, targetID, ownerAccountID string,
 	if tid == "" && ck == "group" && groupID.Valid {
 		tid = groupID.String
 	}
-	if currentVersion < 1 {
-		currentVersion = 1
+	if currentVersion < 0 {
+		currentVersion = 0
 	}
 	n := domain.ContextNote{
 		ID:             idStr,
@@ -222,10 +223,22 @@ func (s *Records) ResolveContextualNotes(ctx context.Context, actor *domain.Acto
 		rank int
 		note domain.ContextNote
 	}
+	// Once a canonical untitled processing guide exists for a scope, legacy titled
+	// notes in that same scope are superseded and must not continue independently
+	// influencing agent processing context (#124).
+	supersededScopes := map[string]bool{}
+	for _, n := range all {
+		if strings.TrimSpace(n.Title) == "" {
+			supersededScopes[noteScopeKey(n)] = true
+		}
+	}
 	seen := map[string]bool{}
 	var matches []ranked
 	for _, n := range all {
 		if seen[n.ID] {
+			continue
+		}
+		if strings.TrimSpace(n.Title) != "" && supersededScopes[noteScopeKey(n)] {
 			continue
 		}
 		rank := 0
@@ -269,17 +282,64 @@ func (s *Records) ResolveContextualNotes(ctx context.Context, actor *domain.Acto
 	return out, nil
 }
 
+func filterSupersededNotes(notes []domain.ContextNote) []domain.ContextNote {
+	supersededScopes := map[string]bool{}
+	for _, n := range notes {
+		if strings.TrimSpace(n.Title) == "" {
+			supersededScopes[noteScopeKey(n)] = true
+		}
+	}
+	if len(supersededScopes) == 0 {
+		return notes
+	}
+	out := make([]domain.ContextNote, 0, len(notes))
+	for _, n := range notes {
+		if strings.TrimSpace(n.Title) != "" && supersededScopes[noteScopeKey(n)] {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+func noteScopeKey(n domain.ContextNote) string {
+	tid := n.TargetID
+	if n.ContextKind == "group" && tid == "" && n.GroupID != nil {
+		tid = *n.GroupID
+	}
+	gid := ""
+	if n.GroupID != nil {
+		gid = *n.GroupID
+	}
+	return n.ContextKind + "\x00" + gid + "\x00" + tid
+}
+
 func (s *Records) UpsertNote(ctx context.Context, actor *domain.Actor, in UpsertNoteInput) (*domain.ContextNote, error) {
+	var out *domain.ContextNote
+	err := s.withTx(ctx, func(q *sqlc.Queries) error {
+		var txErr error
+		out, txErr = s.upsertNoteTx(ctx, q, actor, in)
+		return txErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Records) upsertNoteTx(ctx context.Context, q *sqlc.Queries, actor *domain.Actor, in UpsertNoteInput) (*domain.ContextNote, error) {
 	if err := requireHuman(actor); err != nil {
 		return nil, err
 	}
 	in.Title = strings.TrimSpace(in.Title)
 	in.Body = strings.TrimSpace(in.Body)
-	if in.Title == "" && in.Body == "" {
-		return nil, domain.ValidationError("invalid_note", "title or body is required", nil)
-	}
-	if in.Title == "" {
-		in.Title = "Context note"
+	if !in.AllowUntitled {
+		if in.Title == "" && in.Body == "" {
+			return nil, domain.ValidationError("invalid_note", "title or body is required", nil)
+		}
+		if in.Title == "" {
+			in.Title = "Context note"
+		}
 	}
 
 	ck := strings.ToLower(strings.TrimSpace(in.ContextKind))
@@ -305,7 +365,7 @@ func (s *Records) UpsertNote(ctx context.Context, actor *domain.Actor, in Upsert
 		tid = ""
 	case "queue":
 		if cleanGID != nil {
-			if err := requireGroupAccess(ctx, s.q, actor, *cleanGID); err != nil {
+			if err := requireGroupAccess(ctx, q, actor, *cleanGID); err != nil {
 				return nil, err
 			}
 			scopeKind = "group"
@@ -319,7 +379,7 @@ func (s *Records) UpsertNote(ctx context.Context, actor *domain.Actor, in Upsert
 		if cleanGID == nil {
 			return nil, domain.ValidationError("invalid_note", "group_id or target_id is required for group notes", nil)
 		}
-		if err := requireGroupAccess(ctx, s.q, actor, *cleanGID); err != nil {
+		if err := requireGroupAccess(ctx, q, actor, *cleanGID); err != nil {
 			return nil, err
 		}
 		scopeKind = "group"
@@ -328,7 +388,7 @@ func (s *Records) UpsertNote(ctx context.Context, actor *domain.Actor, in Upsert
 		if tid == "" {
 			return nil, domain.ValidationError("invalid_note", "target_id (record id) is required for record notes", nil)
 		}
-		_, sc, err := requireCaseVisible(ctx, s.q, actor, tid)
+		_, sc, err := requireCaseVisible(ctx, q, actor, tid)
 		if err != nil {
 			return nil, err
 		}
@@ -344,7 +404,7 @@ func (s *Records) UpsertNote(ctx context.Context, actor *domain.Actor, in Upsert
 		if tid == "" {
 			return nil, domain.ValidationError("invalid_note", "target_id (vendor id) is required for vendor notes", nil)
 		}
-		v, err := s.q.GetVendorVisibility(ctx, tid)
+		v, err := q.GetVendorVisibility(ctx, tid)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.NotFoundError("vendor not found")
 		}
@@ -352,7 +412,7 @@ func (s *Records) UpsertNote(ctx context.Context, actor *domain.Actor, in Upsert
 			return nil, err
 		}
 		if v.GroupID.Valid && v.GroupID.String != "" {
-			if err := requireGroupAccess(ctx, s.q, actor, v.GroupID.String); err != nil {
+			if err := requireGroupAccess(ctx, q, actor, v.GroupID.String); err != nil {
 				return nil, err
 			}
 			g := v.GroupID.String
@@ -369,114 +429,105 @@ func (s *Records) UpsertNote(ctx context.Context, actor *domain.Actor, in Upsert
 	}
 
 	if scopeKind == "group" && cleanGID != nil {
-		if err := requireGroupAccess(ctx, s.q, actor, *cleanGID); err != nil {
+		if err := requireGroupAccess(ctx, q, actor, *cleanGID); err != nil {
 			return nil, err
 		}
 	}
 
 	now := nowUTC()
-	var out *domain.ContextNote
-	err := s.withTx(ctx, func(q *sqlc.Queries) error {
-		if in.ID != "" {
-			existing, err := q.GetContextNoteScope(ctx, in.ID)
-			if errors.Is(err, sql.ErrNoRows) {
-				return domain.NotFoundError("note not found")
+	if in.ID != "" {
+		existing, err := q.GetContextNoteScope(ctx, in.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, domain.NotFoundError("note not found")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if existing.GroupID.Valid && existing.GroupID.String != "" {
+			if err := requireGroupAccess(ctx, q, actor, existing.GroupID.String); err != nil {
+				return nil, err
 			}
-			if err != nil {
-				return err
-			}
-			if existing.GroupID.Valid && existing.GroupID.String != "" {
-				if err := requireGroupAccess(ctx, q, actor, existing.GroupID.String); err != nil {
-					return err
-				}
-			} else if existing.OwnerAccountID != actor.AccountID {
-				return domain.NotFoundError("note not found")
-			}
-			if in.ExpectedVersion != nil && existing.CurrentVersion != *in.ExpectedVersion {
-				return domain.ConflictError("note_version_conflict", "note was modified by someone else; reload and retry", map[string]any{
-					"current_version": existing.CurrentVersion,
-				})
-			}
-
-			// Preserve existing context target when caller only updates title/body without specifying context_kind/target_id.
-			effCK := ck
-			effTID := tid
-			if strings.TrimSpace(in.ContextKind) == "" && strings.TrimSpace(in.TargetID) == "" && existing.ContextKind != "" {
-				effCK = existing.ContextKind
-				effTID = existing.TargetID
-			}
-
-			rowsAffected, err := q.UpdateContextNoteVersioned(ctx, sqlc.UpdateContextNoteVersionedParams{
-				Title:            in.Title,
-				Body:             in.Body,
-				ContextKind:      effCK,
-				TargetID:         effTID,
-				UpdatedByActorID: actor.AccountID,
-				UpdatedAt:        now,
-				ID:               in.ID,
-				CurrentVersion:   existing.CurrentVersion,
+		} else if existing.OwnerAccountID != actor.AccountID {
+			return nil, domain.NotFoundError("note not found")
+		}
+		if in.ExpectedVersion != nil && existing.CurrentVersion != *in.ExpectedVersion {
+			return nil, domain.ConflictError("note_version_conflict", "note was modified by someone else; reload and retry", map[string]any{
+				"current_version": existing.CurrentVersion,
 			})
-			if err != nil {
-				return err
-			}
-			if rowsAffected != 1 {
-				return domain.ConflictError("note_version_conflict", "note was modified concurrently; reload and retry", nil)
-			}
-			nextVer := existing.CurrentVersion + 1
-			if err := q.InsertContextNoteVersion(ctx, sqlc.InsertContextNoteVersionParams{
-				ID:            id.New(),
-				NoteID:        in.ID,
-				Version:       nextVer,
-				Title:         in.Title,
-				Body:          in.Body,
-				AuthorActorID: actor.AccountID,
-				AuthorName:    actor.DisplayName,
-				CreatedAt:     now,
-			}); err != nil {
-				return fmt.Errorf("insert note version: %w", err)
-			}
-			n := noteFromRow(in.ID, existing.ScopeKind, effCK, effTID, existing.OwnerAccountID, existing.GroupID, in.Title, in.Body, nextVer, now, now)
-			out = &n
-			return nil
 		}
 
-		nid := id.New()
-		if err := q.InsertContextNote(ctx, sqlc.InsertContextNoteParams{
-			ID:               nid,
-			ScopeKind:        scopeKind,
-			ContextKind:      ck,
-			TargetID:         tid,
-			OwnerAccountID:   actor.AccountID,
-			GroupID:          nullStrPtr(cleanGID),
+		// Preserve existing context target when caller only updates title/body without specifying context_kind/target_id.
+		effCK := ck
+		effTID := tid
+		if strings.TrimSpace(in.ContextKind) == "" && strings.TrimSpace(in.TargetID) == "" && existing.ContextKind != "" {
+			effCK = existing.ContextKind
+			effTID = existing.TargetID
+		}
+
+		rowsAffected, err := q.UpdateContextNoteVersioned(ctx, sqlc.UpdateContextNoteVersionedParams{
 			Title:            in.Title,
 			Body:             in.Body,
-			CurrentVersion:   1,
+			ContextKind:      effCK,
+			TargetID:         effTID,
 			UpdatedByActorID: actor.AccountID,
-			CreatedAt:        now,
 			UpdatedAt:        now,
-		}); err != nil {
-			return fmt.Errorf("insert note: %w", err)
+			ID:               in.ID,
+			CurrentVersion:   existing.CurrentVersion,
+		})
+		if err != nil {
+			return nil, err
 		}
+		if rowsAffected != 1 {
+			return nil, domain.ConflictError("note_version_conflict", "note was modified concurrently; reload and retry", nil)
+		}
+		nextVer := existing.CurrentVersion + 1
 		if err := q.InsertContextNoteVersion(ctx, sqlc.InsertContextNoteVersionParams{
 			ID:            id.New(),
-			NoteID:        nid,
-			Version:       1,
+			NoteID:        in.ID,
+			Version:       nextVer,
 			Title:         in.Title,
 			Body:          in.Body,
 			AuthorActorID: actor.AccountID,
 			AuthorName:    actor.DisplayName,
 			CreatedAt:     now,
 		}); err != nil {
-			return fmt.Errorf("insert note version: %w", err)
+			return nil, fmt.Errorf("insert note version: %w", err)
 		}
-		n := noteFromRow(nid, scopeKind, ck, tid, actor.AccountID, nullStrPtr(cleanGID), in.Title, in.Body, 1, now, now)
-		out = &n
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		n := noteFromRow(in.ID, existing.ScopeKind, effCK, effTID, existing.OwnerAccountID, existing.GroupID, in.Title, in.Body, nextVer, now, now)
+		return &n, nil
 	}
-	return out, nil
+
+	nid := id.New()
+	if err := q.InsertContextNote(ctx, sqlc.InsertContextNoteParams{
+		ID:               nid,
+		ScopeKind:        scopeKind,
+		ContextKind:      ck,
+		TargetID:         tid,
+		OwnerAccountID:   actor.AccountID,
+		GroupID:          nullStrPtr(cleanGID),
+		Title:            in.Title,
+		Body:             in.Body,
+		CurrentVersion:   1,
+		UpdatedByActorID: actor.AccountID,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}); err != nil {
+		return nil, fmt.Errorf("insert note: %w", err)
+	}
+	if err := q.InsertContextNoteVersion(ctx, sqlc.InsertContextNoteVersionParams{
+		ID:            id.New(),
+		NoteID:        nid,
+		Version:       1,
+		Title:         in.Title,
+		Body:          in.Body,
+		AuthorActorID: actor.AccountID,
+		AuthorName:    actor.DisplayName,
+		CreatedAt:     now,
+	}); err != nil {
+		return nil, fmt.Errorf("insert note version: %w", err)
+	}
+	n := noteFromRow(nid, scopeKind, ck, tid, actor.AccountID, nullStrPtr(cleanGID), in.Title, in.Body, 1, now, now)
+	return &n, nil
 }
 
 func (s *Records) ListRules(ctx context.Context, actor *domain.Actor, groupID string) ([]domain.StandingRule, error) {

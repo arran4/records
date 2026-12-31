@@ -236,14 +236,14 @@ func TestContextualNotes_VersioningPrecedenceAuthAndAudit(t *testing.T) {
 	recReq.AddCookie(&http.Cookie{Name: "records_session", Value: rawSess})
 	recRW := httptest.NewRecorder()
 	webHandler.ServeHTTP(recRW, recReq)
-	if recRW.Code != http.StatusOK || !strings.Contains(recRW.Body.String(), "Contextual instructions &amp; notes") || !strings.Contains(recRW.Body.String(), "Record Updated") {
-		t.Fatalf("SSR record detail missing contextual notes panel: %d", recRW.Code)
+	if recRW.Code != http.StatusOK || !strings.Contains(recRW.Body.String(), "Record processing guide") || !strings.Contains(recRW.Body.String(), "Record Updated") {
+		t.Fatalf("SSR record detail missing processing guide panel: %d", recRW.Code)
 	}
 	inboxReq := httptest.NewRequest(http.MethodGet, "/inbox", nil)
 	inboxReq.AddCookie(&http.Cookie{Name: "records_session", Value: rawSess})
 	inboxRW := httptest.NewRecorder()
 	webHandler.ServeHTTP(inboxRW, inboxReq)
-	if inboxRW.Code != http.StatusOK || !strings.Contains(inboxRW.Body.String(), "Queue instructions &amp; notes") || !strings.Contains(inboxRW.Body.String(), "queue v1") {
-		t.Fatalf("SSR inbox missing queue notes panel: %d", inboxRW.Code)
+	if inboxRW.Code != http.StatusOK || !strings.Contains(inboxRW.Body.String(), "Inbox processing guide") || !strings.Contains(inboxRW.Body.String(), "queue v1") {
+		t.Fatalf("SSR inbox missing processing guide panel: %d", inboxRW.Code)
 	}
 }

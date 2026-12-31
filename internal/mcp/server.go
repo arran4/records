@@ -1541,6 +1541,8 @@ func registerTools(srv *mcp.Server, svc *records.Records, localFiles bool) {
 		}
 		return nil, &ListAssetsOutput{Items: items}, nil
 	})
+
+	registerGuideTools(srv, svc)
 }
 
 func nonEmptyStr(v, fallback string) string {

@@ -268,9 +268,22 @@ func (h *appHandler) renderGroupTab(w http.ResponseWriter, r *http.Request, tab 
 			gv.Assets = toAssetRows(items)
 		}
 	case "rules":
+		gv.Guide = h.buildGuideEditorView(
+			r, actor, sess, "group", gid,
+			g.DisplayName+" processing guide",
+			"Shared living guidance for records in this group (applies to group members and authorized agents).",
+			"/groups/"+url.PathEscape(gid)+"/rules",
+		)
 		if ctxPayload, err := h.svc.GetContext(r.Context(), actor, gid, ""); err == nil && ctxPayload != nil {
+			activeGuideID := ""
+			if gv.Guide != nil {
+				activeGuideID = gv.Guide.NoteID
+			}
 			for _, n := range ctxPayload.Notes {
 				if n.GroupID != nil && *n.GroupID == gid {
+					if (activeGuideID != "" && n.ID == activeGuideID) || (n.ContextKind == "group" && strings.TrimSpace(n.Title) == "") {
+						continue
+					}
 					gv.Notes = append(gv.Notes, NoteRuleView{ID: n.ID, Title: n.Title, Body: n.Body})
 				}
 			}
@@ -626,8 +639,30 @@ func (h *appHandler) handleRulesGet(w http.ResponseWriter, r *http.Request) {
 		Notice:  strings.TrimSpace(r.URL.Query().Get("notice")),
 		Error:   strings.TrimSpace(r.URL.Query().Get("error")),
 	}
+	if gid != "" {
+		rv.Guide = h.buildGuideEditorView(
+			r, actor, sess, "group", gid,
+			"Group processing guide",
+			"Shared living guidance for records in this group.",
+			"/rules?group_id="+url.QueryEscape(gid),
+		)
+	} else {
+		rv.Guide = h.buildGuideEditorView(
+			r, actor, sess, "queue", "",
+			"Inbox processing guide",
+			"Living Markdown instructions shared with authorized assistants when triaging your inbox.",
+			"/rules",
+		)
+	}
+	activeGuideID := ""
+	if rv.Guide != nil {
+		activeGuideID = rv.Guide.NoteID
+	}
 	for _, n := range ctxPayload.Notes {
 		if (gid == "" && n.ScopeKind == "account") || (gid != "" && n.GroupID != nil && *n.GroupID == gid) {
+			if (activeGuideID != "" && n.ID == activeGuideID) || (strings.TrimSpace(n.Title) == "" && ((gid == "" && n.ContextKind == "queue") || (gid != "" && n.ContextKind == "group"))) {
+				continue
+			}
 			rv.Notes = append(rv.Notes, NoteRuleView{ID: n.ID, Title: n.Title, Body: n.Body})
 		}
 	}
