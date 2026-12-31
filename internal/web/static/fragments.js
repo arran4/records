@@ -33,6 +33,41 @@ export function buildFormURL(action, origin, entries) {
   return url.toString();
 }
 
+export function buildInitialFileGroups(count, mode) {
+  const n = Math.max(0, Number(count) || 0);
+  if (n === 0) return [];
+  if (mode === 'single') {
+    return [Array.from({ length: n }, (_, i) => i)];
+  }
+  return Array.from({ length: n }, (_, i) => [i]);
+}
+
+export function moveFileBetweenGroups(groups, fromGroup, fromIdx, toGroup) {
+  const next = groups.map((g) => g.slice());
+  if (!next[fromGroup] || fromIdx < 0 || fromIdx >= next[fromGroup].length) return next;
+  const [fileIdx] = next[fromGroup].splice(fromIdx, 1);
+  if (toGroup === -1) {
+    next.push([fileIdx]);
+  } else if (next[toGroup]) {
+    next[toGroup].push(fileIdx);
+  } else {
+    next.push([fileIdx]);
+  }
+  return next.filter((g) => g.length > 0);
+}
+
+export function reorderFileInGroup(groups, groupIdx, fromIdx, delta) {
+  const next = groups.map((g) => g.slice());
+  const g = next[groupIdx];
+  if (!g || fromIdx < 0 || fromIdx >= g.length) return next;
+  const target = fromIdx + delta;
+  if (target < 0 || target >= g.length) return next;
+  const tmp = g[fromIdx];
+  g[fromIdx] = g[target];
+  g[target] = tmp;
+  return next;
+}
+
 export function extractFragmentMeta(html) {
   const s = String(html || '');
   const titleMatch = s.match(/data-page-title="([^"]*)"/);
@@ -217,6 +252,7 @@ function initFragmentEnhancement() {
       }
       initEvidenceViewer();
       initParticipantPickers();
+      initMultiFileCapture();
       if (preserveViewport) {
         window.scrollTo(savedScrollX, savedScrollY);
         restoreFocusKey(target, savedFocus);
@@ -438,8 +474,177 @@ function initFragmentEnhancement() {
       });
     } catch { /* ignore unsupported SSE */ }
   }
+  function initMultiFileCapture() {
+    document.querySelectorAll('[data-capture-form]').forEach((form) => {
+      if (form.dataset.captureBound === '1') return;
+      form.dataset.captureBound = '1';
+      const fileInput = form.querySelector('[data-capture-files]');
+      const workbench = form.querySelector('[data-capture-workbench]');
+      const modeSel = form.querySelector('[data-capture-mode]');
+      const cardsEl = form.querySelector('[data-capture-cards]');
+      const newDrop = form.querySelector('[data-capture-new-drop]');
+      const groupsInput = form.querySelector('[data-capture-groups-input]');
+      const summaryEl = form.querySelector('[data-capture-summary]');
+      const submitBtn = form.querySelector('[data-capture-submit]');
+      if (!fileInput || !workbench || !modeSel || !cardsEl || !groupsInput) return;
+
+      let files = [];
+      let groups = [];
+      let objectURLs = [];
+      let dragState = null;
+
+      function revokeURLs() {
+        for (const u of objectURLs) {
+          try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+        }
+        objectURLs = [];
+      }
+
+      function syncHidden() {
+        groupsInput.value = files.length >= 2 ? JSON.stringify(groups) : '';
+        if (summaryEl) {
+          summaryEl.textContent = `Creating ${groups.length} record(s) from ${files.length} file(s)`;
+        }
+        if (submitBtn) {
+          submitBtn.textContent = files.length >= 2 ? `Capture ${groups.length} record(s)` : 'Capture';
+        }
+      }
+
+      function renderCards() {
+        cardsEl.innerHTML = '';
+        if (files.length < 2) {
+          workbench.classList.add('hidden');
+          syncHidden();
+          return;
+        }
+        workbench.classList.remove('hidden');
+        syncHidden();
+        groups.forEach((fileIndices, gIdx) => {
+          const card = document.createElement('div');
+          card.className = 'card pad stack';
+          card.style.gap = '6px';
+          card.setAttribute('data-capture-card', String(gIdx));
+          card.addEventListener('dragover', (ev) => ev.preventDefault());
+          card.addEventListener('drop', (ev) => {
+            ev.preventDefault();
+            if (!dragState || dragState.fromGroup === gIdx) return;
+            modeSel.value = 'manual';
+            groups = moveFileBetweenGroups(groups, dragState.fromGroup, dragState.fromIdx, gIdx);
+            dragState = null;
+            renderCards();
+          });
+
+          const head = document.createElement('div');
+          head.className = 'row wrap';
+          head.style.justifyContent = 'space-between';
+          const title = document.createElement('strong');
+          title.textContent = `Record ${gIdx + 1} (${fileIndices.length} file${fileIndices.length === 1 ? '' : 's'})`;
+          head.appendChild(title);
+          card.appendChild(head);
+
+          fileIndices.forEach((fIdx, pos) => {
+            const f = files[fIdx];
+            const row = document.createElement('div');
+            row.className = 'row wrap';
+            row.style.cssText = 'gap:8px;align-items:center;padding:4px 6px;border:1px solid var(--line);border-radius:5px;background:var(--pane)';
+            row.draggable = true;
+            row.addEventListener('dragstart', () => { dragState = { fromGroup: gIdx, fromIdx: pos }; });
+            row.addEventListener('dragend', () => { dragState = null; });
+
+            if (f && f.type && f.type.startsWith('image/') && typeof URL?.createObjectURL === 'function') {
+              const img = document.createElement('img');
+              const u = URL.createObjectURL(f);
+              objectURLs.push(u);
+              img.src = u;
+              img.alt = f.name;
+              img.style.cssText = 'width:40px;height:40px;object-fit:cover;border-radius:4px';
+              row.appendChild(img);
+            } else {
+              const badge = document.createElement('span');
+              badge.className = 'tag';
+              badge.textContent = f?.type?.includes('pdf') ? 'PDF' : 'FILE';
+              row.appendChild(badge);
+            }
+
+            const nameSpan = document.createElement('span');
+            nameSpan.style.flex = '1';
+            nameSpan.textContent = `Page ${pos + 1}: ${f?.name || 'file'}`;
+            row.appendChild(nameSpan);
+
+            const mkBtn = (label, aria, onClick) => {
+              const b = document.createElement('button');
+              b.type = 'button';
+              b.className = 'btn';
+              b.style.cssText = 'padding:2px 6px;font-size:12px';
+              b.textContent = label;
+              b.setAttribute('aria-label', aria);
+              b.addEventListener('click', onClick);
+              return b;
+            };
+            if (pos > 0) {
+              row.appendChild(mkBtn('↑', `Move ${f?.name} up`, () => {
+                groups = reorderFileInGroup(groups, gIdx, pos, -1);
+                renderCards();
+              }));
+            }
+            if (pos < fileIndices.length - 1) {
+              row.appendChild(mkBtn('↓', `Move ${f?.name} down`, () => {
+                groups = reorderFileInGroup(groups, gIdx, pos, 1);
+                renderCards();
+              }));
+            }
+            if (groups.length > 1) {
+              const nextG = (gIdx + 1) % groups.length;
+              row.appendChild(mkBtn(`→ R${nextG + 1}`, `Move ${f?.name} to Record ${nextG + 1}`, () => {
+                modeSel.value = 'manual';
+                groups = moveFileBetweenGroups(groups, gIdx, pos, nextG);
+                renderCards();
+              }));
+            }
+            if (fileIndices.length > 1) {
+              row.appendChild(mkBtn('Split', `Split ${f?.name} into new record card`, () => {
+                modeSel.value = 'manual';
+                groups = moveFileBetweenGroups(groups, gIdx, pos, -1);
+                renderCards();
+              }));
+            }
+            card.appendChild(row);
+          });
+          cardsEl.appendChild(card);
+        });
+      }
+
+      if (newDrop) {
+        newDrop.addEventListener('dragover', (ev) => ev.preventDefault());
+        newDrop.addEventListener('drop', (ev) => {
+          ev.preventDefault();
+          if (!dragState) return;
+          modeSel.value = 'manual';
+          groups = moveFileBetweenGroups(groups, dragState.fromGroup, dragState.fromIdx, -1);
+          dragState = null;
+          renderCards();
+        });
+      }
+
+      fileInput.addEventListener('change', () => {
+        revokeURLs();
+        files = Array.from(fileInput.files || []);
+        const m = modeSel.value === 'single' ? 'single' : 'individual';
+        groups = buildInitialFileGroups(files.length, m);
+        renderCards();
+      });
+
+      modeSel.addEventListener('change', () => {
+        if (modeSel.value === 'manual') return;
+        groups = buildInitialFileGroups(files.length, modeSel.value);
+        renderCards();
+      });
+    });
+  }
+
   initEvidenceViewer();
   initParticipantPickers();
+  initMultiFileCapture();
 }
 
 initFragmentEnhancement();

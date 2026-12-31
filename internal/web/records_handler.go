@@ -66,6 +66,22 @@ func toProvenanceView(p *domain.Provenance) *ProvenanceView {
 	}
 }
 
+func formatHumanBytes(n int64) string {
+	if n < 0 {
+		n = 0
+	}
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for x := n / unit; x >= unit && exp < 3; x /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGT"[exp])
+}
+
 func formatPartyKey(ref domain.PartyRef) string {
 	return string(ref.Kind) + ":" + ref.ID
 }
@@ -244,6 +260,7 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			HasTransform:           len(a.Transform) > 0,
 			MimeType:               a.MimeType,
 			SizeBytes:              a.SizeBytes,
+			SizeDisplay:            formatHumanBytes(a.SizeBytes),
 			SHA256:                 a.SHA256,
 			ContentURL:             fmt.Sprintf("/api/v1/cases/%s/attachments/%s/content", url.PathEscape(c.ID), url.PathEscape(a.ID)),
 			PreviewURL:             fmt.Sprintf("/records/%s?file=%d", url.PathEscape(c.ID), i),
