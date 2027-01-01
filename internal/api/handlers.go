@@ -369,6 +369,55 @@ func (s *Server) handleCreateContact(w http.ResponseWriter, r *http.Request, act
 	writeJSON(w, http.StatusCreated, c)
 }
 
+func (s *Server) handleLinkContact(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var req struct {
+		LinkedAccountID string `json:"linked_account_id"`
+	}
+	if err := decodeJSONBody(r, &req, 64<<10); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	c, err := s.svc.LinkContactToAccount(r.Context(), actor, r.PathValue("id"), req.LinkedAccountID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) handleMatchContact(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var req struct {
+		TargetContactID string `json:"target_contact_id"`
+	}
+	if err := decodeJSONBody(r, &req, 64<<10); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	c, err := s.svc.MatchProvisionalContact(r.Context(), actor, r.PathValue("id"), req.TargetContactID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) handlePromoteContact(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	c, err := s.svc.PromoteProvisionalContact(r.Context(), actor, r.PathValue("id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) handleDeleteContact(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	if err := s.svc.DeleteProvisionalContact(r.Context(), actor, r.PathValue("id")); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+}
+
 func (s *Server) handleListVendors(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
 	q := r.URL.Query()
 	v, err := s.svc.ListVendors(r.Context(), actor, q.Get("q"), q.Get("group_id"))

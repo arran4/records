@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/big"
 	"sort"
+	"strings"
 
 	"github.com/arran4/records/internal/domain"
 )
@@ -204,6 +205,8 @@ func (s *Records) GetAccountBalances(ctx context.Context, actor *domain.Actor) (
 		if lErr == nil {
 			type curKey struct{ cur, party string }
 			buckets := map[curKey]*domain.PartyBalance{}
+			contactToAcct := loadContactToAccountMapTx(ctx, s.q)
+			contactToMerged := loadContactToMergedMapTx(ctx, s.q)
 			for _, c := range res.Items {
 				if !c.Facts.SplitEnabled || c.FinancialUnresolved {
 					continue
@@ -218,30 +221,42 @@ func (s *Records) GetAccountBalances(ctx context.Context, actor *domain.Actor) (
 				}
 				partyRefs := map[string]domain.PartyRef{}
 				for _, fn := range c.Facts.Funding {
-					partyRefs[partyKey(fn.Payer)] = fn.Payer
+					ref := canonicalizePartyRef(fn.Payer, contactToAcct, contactToMerged)
+					partyRefs[partyKey(ref)] = ref
 				}
 				for _, a := range c.Facts.Allocations {
-					partyRefs[partyKey(a.Participant)] = a.Participant
+					ref := canonicalizePartyRef(a.Participant, contactToAcct, contactToMerged)
+					partyRefs[partyKey(ref)] = ref
 				}
 				for _, ln := range c.Facts.Lines {
 					for _, a := range ln.Allocations {
-						partyRefs[partyKey(a.Participant)] = a.Participant
+						ref := canonicalizePartyRef(a.Participant, contactToAcct, contactToMerged)
+						partyRefs[partyKey(ref)] = ref
 					}
 				}
+				canonKey := func(pk string) string {
+					parts := strings.SplitN(pk, ":", 2)
+					if len(parts) != 2 {
+						return pk
+					}
+					return partyKey(canonicalizePartyRef(domain.PartyRef{Kind: domain.PartyKind(parts[0]), ID: parts[1]}, contactToAcct, contactToMerged))
+				}
 				for pk, amt := range calc.ContributionByParty {
-					ck := curKey{cur: cur, party: pk}
+					cpk := canonKey(pk)
+					ck := curKey{cur: cur, party: cpk}
 					b := buckets[ck]
 					if b == nil {
-						b = &domain.PartyBalance{Currency: cur, Party: partyRefs[pk]}
+						b = &domain.PartyBalance{Currency: cur, Party: partyRefs[cpk]}
 						buckets[ck] = b
 					}
 					b.ContributedMinor += amt
 				}
 				for pk, amt := range calc.AllocationByParty {
-					ck := curKey{cur: cur, party: pk}
+					cpk := canonKey(pk)
+					ck := curKey{cur: cur, party: cpk}
 					b := buckets[ck]
 					if b == nil {
-						b = &domain.PartyBalance{Currency: cur, Party: partyRefs[pk]}
+						b = &domain.PartyBalance{Currency: cur, Party: partyRefs[cpk]}
 						buckets[ck] = b
 					}
 					b.AllocatedMinor += amt

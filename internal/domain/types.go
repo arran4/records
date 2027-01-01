@@ -173,14 +173,18 @@ type Scope struct {
 }
 
 type Contact struct {
-	ID              string `json:"id"`
-	OwnerAccountID  string `json:"owner_account_id"`
-	LinkedAccountID string `json:"linked_account_id,omitempty"`
-	DisplayName     string `json:"display_name"`
-	Email           string `json:"email,omitempty"`
-	Notes           string `json:"notes,omitempty"`
-	CreatedAt       string `json:"created_at"`
-	UpdatedAt       string `json:"updated_at"`
+	ID              string   `json:"id"`
+	OwnerAccountID  string   `json:"owner_account_id"`
+	LinkedAccountID string   `json:"linked_account_id,omitempty"`
+	DisplayName     string   `json:"display_name"`
+	Email           string   `json:"email,omitempty"`
+	Phone           string   `json:"phone,omitempty"`
+	Notes           string   `json:"notes,omitempty"`
+	Status          string   `json:"status,omitempty"` // active | provisional
+	SourceCaseIDs   []string `json:"source_case_ids,omitempty"`
+	CanDelete       bool     `json:"can_delete,omitempty"`
+	CreatedAt       string   `json:"created_at"`
+	UpdatedAt       string   `json:"updated_at"`
 }
 
 type GroupMember struct {
@@ -390,6 +394,7 @@ type ProposedContact struct {
 	TempID            string `json:"temp_id"`
 	DisplayName       string `json:"display_name"`
 	Email             string `json:"email,omitempty"`
+	Phone             string `json:"phone,omitempty"`
 	Notes             string `json:"notes,omitempty"`
 	ResolvedContactID string `json:"resolved_contact_id,omitempty"`
 }

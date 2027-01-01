@@ -178,7 +178,9 @@ func (s *Records) createAccountTx(ctx context.Context, q *sqlc.Queries, email, d
 		LinkedAccountID: nullStr(accountID),
 		DisplayName:     displayName,
 		Email:           email,
+		Phone:           "",
 		Notes:           "Self contact",
+		Status:          "active",
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}); err != nil {

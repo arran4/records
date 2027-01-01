@@ -27,7 +27,7 @@ func (s *Records) SaveDraft(ctx context.Context, actor *domain.Actor, caseID str
 
 	var updated *domain.Case
 	err := s.withTx(ctx, func(q *sqlc.Queries) error {
-		_, scope, err := requireCaseVisible(ctx, q, actor, caseID)
+		ownerAccountID, scope, err := requireCaseVisible(ctx, q, actor, caseID)
 		if err != nil {
 			return err
 		}
@@ -56,6 +56,11 @@ func (s *Records) SaveDraft(ctx context.Context, actor *domain.Actor, caseID str
 		}
 
 		now := nowUTC()
+		if len(facts.ProposedContacts) > 0 || len(state.Facts.ProposedContacts) > 0 {
+			if err := s.syncProvisionalContactsTx(ctx, q, ownerAccountID, caseID, &facts, now); err != nil {
+				return err
+			}
+		}
 		newRevID, err := s.insertRevisionTx(ctx, q, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "human_edit", actor, facts, nil, nil, "", nil, nil, validation, now)
 		if err != nil {
 			return err
@@ -996,9 +1001,117 @@ func (s *Records) updateCaseFactsAndStateTx(
 	})
 }
 
-// resolveProposedContactsTx matches or creates owner-scoped contacts declared in
-// facts.ProposedContacts during human approval only. Existing contacts are never
-// mutated; matching is case-insensitive on non-empty email or display_name.
+// syncProvisionalContactsTx ensures every proposed contact declared on a live
+// inbox/pending record exists in contacts (as status='provisional' if new, never
+// silently matching existing active contacts on name or unverified contact details,
+// and never mutating existing active contacts) and reconciles contact_sources for caseID.
+// No invitations or emails are ever sent (#125).
+func (s *Records) syncProvisionalContactsTx(ctx context.Context, q *sqlc.Queries, ownerAccountID, caseID string, facts *domain.RecordFacts, now string) error {
+	if err := q.DeleteContactSourcesForCase(ctx, caseID); err != nil {
+		return fmt.Errorf("clear contact sources: %w", err)
+	}
+	if len(facts.ProposedContacts) == 0 {
+		return nil
+	}
+	existing, err := q.ListContactsByOwner(ctx, ownerAccountID)
+	if err != nil {
+		return fmt.Errorf("list contacts for provisional sync: %w", err)
+	}
+	byID := make(map[string]sqlc.ListContactsByOwnerRow, len(existing))
+	for _, c := range existing {
+		byID[c.ID] = c
+	}
+	for i := range facts.ProposedContacts {
+		pc := &facts.ProposedContacts[i]
+		pc.TempID = strings.TrimSpace(pc.TempID)
+		pc.DisplayName = strings.TrimSpace(pc.DisplayName)
+		pc.Email = strings.TrimSpace(strings.ToLower(pc.Email))
+		pc.Phone = strings.TrimSpace(pc.Phone)
+		pc.Notes = strings.TrimSpace(pc.Notes)
+		if pc.DisplayName == "" {
+			continue
+		}
+		matchedID := strings.TrimSpace(pc.ResolvedContactID)
+		if matchedID != "" {
+			if row, rErr := resolveMergedContactTx(ctx, q, matchedID); rErr == nil {
+				if c, ok := byID[row.ID]; ok && c.Status != "deleted" {
+					matchedID = c.ID
+				} else {
+					matchedID = ""
+				}
+			} else {
+				matchedID = ""
+			}
+		}
+		// Only deduplicate unaccepted provisional contacts when at least one
+		// contact detail (email or phone) is present and normalized
+		// (display_name, email, phone) all match exactly. Never auto-match
+		// name-only contacts or silently match existing active contacts.
+		if matchedID == "" {
+			for _, c := range existing {
+				if c.Status == "provisional" && provisionalIdentityMatches(c, pc) {
+					matchedID = c.ID
+					break
+				}
+			}
+		}
+		if matchedID == "" {
+			matchedID = id.New()
+			if err := q.InsertContact(ctx, sqlc.InsertContactParams{
+				ID:             matchedID,
+				OwnerAccountID: ownerAccountID,
+				DisplayName:    pc.DisplayName,
+				Email:          pc.Email,
+				Phone:          pc.Phone,
+				Notes:          pc.Notes,
+				Status:         "provisional",
+				CreatedAt:      now,
+				UpdatedAt:      now,
+			}); err != nil {
+				return fmt.Errorf("create provisional contact %q: %w", pc.DisplayName, err)
+			}
+			newRow := sqlc.ListContactsByOwnerRow{
+				ID:             matchedID,
+				OwnerAccountID: ownerAccountID,
+				DisplayName:    pc.DisplayName,
+				Email:          pc.Email,
+				Phone:          pc.Phone,
+				Notes:          pc.Notes,
+				Status:         "provisional",
+				CreatedAt:      now,
+				UpdatedAt:      now,
+			}
+			existing = append(existing, newRow)
+			byID[matchedID] = newRow
+		}
+		pc.ResolvedContactID = matchedID
+		if err := q.UpsertContactSource(ctx, sqlc.UpsertContactSourceParams{
+			ContactID: matchedID,
+			CaseID:    caseID,
+			CreatedAt: now,
+		}); err != nil {
+			return fmt.Errorf("link contact source: %w", err)
+		}
+	}
+	return nil
+}
+
+func provisionalIdentityMatches(c sqlc.ListContactsByOwnerRow, pc *domain.ProposedContact) bool {
+	if strings.TrimSpace(pc.Email) == "" && strings.TrimSpace(pc.Phone) == "" {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(c.DisplayName), pc.DisplayName) &&
+		strings.EqualFold(strings.TrimSpace(c.Email), pc.Email) &&
+		strings.TrimSpace(c.Phone) == pc.Phone
+}
+
+// resolveProposedContactsTx creates or promotes owner-scoped contacts declared in
+// facts.ProposedContacts during human approval only. It never silently conflates
+// proposed contacts with existing active contacts based on names or unverified
+// email/phone; explicit matching must go through MatchProvisionalContact or an
+// explicit ResolvedContactID. Provisional contacts are promoted in place so all
+// existing IDs remain stable across every referring record and revision. Existing
+// active contacts are never mutated (#125).
 func (s *Records) resolveProposedContactsTx(ctx context.Context, q *sqlc.Queries, ownerAccountID string, facts *domain.RecordFacts, now string) ([]string, error) {
 	if len(facts.ProposedContacts) == 0 {
 		return nil, nil
@@ -1007,6 +1120,10 @@ func (s *Records) resolveProposedContactsTx(ctx context.Context, q *sqlc.Queries
 	if err != nil {
 		return nil, fmt.Errorf("list contacts for proposed resolution: %w", err)
 	}
+	byID := make(map[string]sqlc.ListContactsByOwnerRow, len(existing))
+	for _, c := range existing {
+		byID[c.ID] = c
+	}
 	rewrite := map[string]domain.PartyRef{}
 	resolvedIDs := make([]string, 0, len(facts.ProposedContacts))
 	for i := range facts.ProposedContacts {
@@ -1014,26 +1131,30 @@ func (s *Records) resolveProposedContactsTx(ctx context.Context, q *sqlc.Queries
 		pc.TempID = strings.TrimSpace(pc.TempID)
 		pc.DisplayName = strings.TrimSpace(pc.DisplayName)
 		pc.Email = strings.TrimSpace(strings.ToLower(pc.Email))
+		pc.Phone = strings.TrimSpace(pc.Phone)
 		pc.Notes = strings.TrimSpace(pc.Notes)
-		if pc.TempID == "" || pc.DisplayName == "" {
+		if pc.DisplayName == "" {
 			continue
 		}
+		var matchedID, matchedName, matchedStatus string
 		if pc.ResolvedContactID != "" {
-			continue
-		}
-		var matchedID, matchedName string
-		for _, c := range existing {
-			if pc.Email != "" && c.Email != "" && strings.EqualFold(c.Email, pc.Email) {
-				matchedID = c.ID
-				matchedName = c.DisplayName
-				break
-			}
-		}
-		if matchedID == "" {
-			for _, c := range existing {
-				if strings.EqualFold(strings.TrimSpace(c.DisplayName), pc.DisplayName) {
+			if row, rErr := resolveMergedContactTx(ctx, q, pc.ResolvedContactID); rErr == nil {
+				if c, ok := byID[row.ID]; ok && c.Status != "deleted" {
 					matchedID = c.ID
 					matchedName = c.DisplayName
+					matchedStatus = c.Status
+				}
+			}
+		}
+		// Only reuse an existing provisional contact when at least one contact
+		// detail (email or phone) is present and normalized
+		// (display_name, email, phone) all match exactly.
+		if matchedID == "" {
+			for _, c := range existing {
+				if c.Status == "provisional" && provisionalIdentityMatches(c, pc) {
+					matchedID = c.ID
+					matchedName = c.DisplayName
+					matchedStatus = c.Status
 					break
 				}
 			}
@@ -1041,29 +1162,52 @@ func (s *Records) resolveProposedContactsTx(ctx context.Context, q *sqlc.Queries
 		if matchedID == "" {
 			matchedID = id.New()
 			matchedName = pc.DisplayName
+			matchedStatus = "active"
 			if err := q.InsertContact(ctx, sqlc.InsertContactParams{
 				ID:             matchedID,
 				OwnerAccountID: ownerAccountID,
 				DisplayName:    matchedName,
 				Email:          pc.Email,
+				Phone:          pc.Phone,
 				Notes:          pc.Notes,
+				Status:         "active",
 				CreatedAt:      now,
 				UpdatedAt:      now,
 			}); err != nil {
 				return nil, fmt.Errorf("create proposed contact %q: %w", pc.DisplayName, err)
 			}
-			existing = append(existing, sqlc.ListContactsByOwnerRow{
+			newRow := sqlc.ListContactsByOwnerRow{
 				ID:             matchedID,
 				OwnerAccountID: ownerAccountID,
 				DisplayName:    matchedName,
 				Email:          pc.Email,
+				Phone:          pc.Phone,
 				Notes:          pc.Notes,
+				Status:         "active",
 				CreatedAt:      now,
 				UpdatedAt:      now,
-			})
+			}
+			existing = append(existing, newRow)
+			byID[matchedID] = newRow
+		} else if matchedStatus == "provisional" {
+			if err := q.PromoteContact(ctx, sqlc.PromoteContactParams{
+				UpdatedAt:      now,
+				ID:             matchedID,
+				OwnerAccountID: ownerAccountID,
+			}); err != nil {
+				return nil, fmt.Errorf("promote provisional contact %q: %w", matchedID, err)
+			}
+			for j := range existing {
+				if existing[j].ID == matchedID {
+					existing[j].Status = "active"
+					byID[matchedID] = existing[j]
+				}
+			}
 		}
 		pc.ResolvedContactID = matchedID
-		rewrite[pc.TempID] = domain.PartyRef{Kind: domain.PartyContact, ID: matchedID, Label: matchedName}
+		if pc.TempID != "" {
+			rewrite[pc.TempID] = domain.PartyRef{Kind: domain.PartyContact, ID: matchedID, Label: matchedName}
+		}
 		resolvedIDs = append(resolvedIDs, matchedID)
 	}
 	if len(rewrite) == 0 {
