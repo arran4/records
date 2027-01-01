@@ -194,6 +194,7 @@ type AttachmentView struct {
 	HasTransform           bool
 	MimeType               string
 	SizeBytes              int64
+	SizeDisplay            string
 	SHA256                 string
 	ContentURL             string
 	PreviewURL             string
@@ -543,6 +544,8 @@ type LedgerView struct {
 	GroupID           string
 	GroupDisplayName  string
 	DefaultCurrency   string
+	MemberCount       int
+	SubTabs           []TabItem
 	Note              string
 	Balances          []BalanceRowView
 	PairwiseSummaries []PairwiseRowView
@@ -724,6 +727,7 @@ type PageData struct {
 	ActiveNav           string
 	Version             string
 	StylesURL           string
+	FaviconURL          string
 	FragmentsJSURL      string
 	CSRFToken           string
 	Actor               *ActorView
@@ -754,6 +758,7 @@ type PageData struct {
 // Renderer renders embedded GoHTML pages and HTML fragments using typed view models.
 type Renderer struct {
 	stylesURL      string
+	faviconURL     string
 	fragmentsJSURL string
 	standalone     map[string]*template.Template
 	pages          map[string]*template.Template
@@ -781,6 +786,10 @@ var ssrPageFiles = []string{
 
 func newRenderer(tmplFS fs.FS, assets *assetRegistry) (*Renderer, error) {
 	stylesURL, err := assets.AssetURL("styles.css")
+	if err != nil {
+		return nil, err
+	}
+	faviconURL, err := assets.AssetURL("favicon.svg")
 	if err != nil {
 		return nil, err
 	}
@@ -813,6 +822,7 @@ func newRenderer(tmplFS fs.FS, assets *assetRegistry) (*Renderer, error) {
 
 	return &Renderer{
 		stylesURL:      stylesURL,
+		faviconURL:     faviconURL,
 		fragmentsJSURL: fragmentsURL,
 		standalone: map[string]*template.Template{
 			"auth": authTmpl,
@@ -839,6 +849,9 @@ func (r *Renderer) prepare(data PageData) PageData {
 	}
 	if data.StylesURL == "" {
 		data.StylesURL = r.stylesURL
+	}
+	if data.FaviconURL == "" {
+		data.FaviconURL = r.faviconURL
 	}
 	if data.FragmentsJSURL == "" {
 		data.FragmentsJSURL = r.fragmentsJSURL
