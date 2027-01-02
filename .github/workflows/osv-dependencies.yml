@@ -1,0 +1,46 @@
+# Report-first OSV-Scanner v2.8.1. Vulnerability findings are not release gates.
+# A failed scanner invocation still fails this separate workflow.
+name: OSV dependency scan
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '30 12 * * 1'
+  workflow_dispatch:
+
+# Required by Google's reusable workflows (including their optional SARIF step).
+# Keep SARIF disabled during the pilot; artifacts are retained in Actions.
+permissions:
+  contents: read
+  actions: read
+  security-events: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  differential:
+    if: ${{ github.event_name == 'pull_request' }}
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+    with:
+      fail-on-vuln: false
+      upload-sarif: false
+      scan-args: |-
+        --recursive
+        --no-resolve
+        --no-call-analysis=go
+        ./
+
+  full:
+    if: ${{ github.event_name != 'pull_request' }}
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+    with:
+      fail-on-vuln: false
+      upload-sarif: false
+      scan-args: |-
+        --recursive
+        --no-resolve
+        --no-call-analysis=go
+        ./
