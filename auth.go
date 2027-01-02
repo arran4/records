@@ -321,6 +321,7 @@ func (s *Records) AuthenticateSession(ctx context.Context, rawToken string) (*do
 			SelfContactID:      row.SelfContactID,
 			AllowUncategorized: true,
 			IsAdmin:            row.IsAdmin != 0,
+			Timezone:           row.Timezone,
 		}, &domain.Session{
 			ID:        row.ID,
 			AccountID: row.AccountID,

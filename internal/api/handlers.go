@@ -46,6 +46,31 @@ func (s *Server) oauthStatusPayload() map[string]any {
 	return out
 }
 
+func (s *Server) handleGetPreferences(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	tz, err := s.svc.GetAccountTimezone(r.Context(), actor)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"timezone": tz})
+}
+
+func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	var req struct {
+		Timezone string `json:"timezone"`
+	}
+	if err := decodeJSONBody(r, &req, 16<<10); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	tz, err := s.svc.SetAccountTimezone(r.Context(), actor, req.Timezone)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"timezone": tz})
+}
+
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	needs, err := s.svc.NeedsBootstrap(r.Context())

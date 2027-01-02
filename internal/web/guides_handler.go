@@ -61,7 +61,7 @@ func (h *appHandler) buildGuideEditorView(r *http.Request, actor *domain.Actor, 
 		Body:           doc.Body,
 		CurrentVersion: doc.CurrentVersion,
 		LegacyCount:    doc.LegacyCount,
-		UpdatedAt:      doc.UpdatedAt,
+		UpdatedAt:      records.FormatDisplayTimestamp(doc.UpdatedAt, actor.Timezone),
 		ReturnTo:       returnTo,
 		CSRFToken:      sess.CSRFToken,
 		Templates:      records.GuideStarterTemplates(),
@@ -78,14 +78,14 @@ func (h *appHandler) buildGuideEditorView(r *http.Request, actor *domain.Actor, 
 			Rationale:    p.Rationale,
 			AuthorName:   p.AuthorName,
 			AuthorKind:   string(p.AuthorKind),
-			CreatedAt:    p.CreatedAt,
+			CreatedAt:    records.FormatDisplayTimestamp(p.CreatedAt, actor.Timezone),
 		})
 	}
 	for _, ver := range doc.Versions {
 		v.Versions = append(v.Versions, GuideVersionView{
 			Version:    ver.Version,
 			AuthorName: ver.AuthorName,
-			CreatedAt:  ver.CreatedAt,
+			CreatedAt:  records.FormatDisplayTimestamp(ver.CreatedAt, actor.Timezone),
 		})
 	}
 	return v
