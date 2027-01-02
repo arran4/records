@@ -7,6 +7,8 @@ import (
 	"io"
 	"io/fs"
 	"strings"
+
+	"github.com/arran4/records"
 )
 
 //go:embed templates/*.gohtml
@@ -341,6 +343,17 @@ type InfoRequestView struct {
 	IsOpen         bool
 }
 
+// PromptActionView renders one built-in or custom contextual AI prompt action (#132).
+type PromptActionView struct {
+	ID          string
+	Label       string
+	Description string
+	Text        string
+	Primary     bool
+	IsCustom    bool
+	RenderError string
+}
+
 // RecordDetailView drives /records/{id}, /records/{id}/review, and /records/{id}/evidence.
 type RecordDetailView struct {
 	ID                         string
@@ -430,7 +443,8 @@ type RecordDetailView struct {
 	Actions                    ReviewActionsView
 	ContextualNotes            []ContextualNoteView
 	Guide                      *GuideEditorView
-	CopyAIPrompt               string
+	PrimaryPromptAction        *PromptActionView
+	SecondaryPromptActions     []PromptActionView
 }
 
 // DuplicateRowView renders a non-destructive potential duplicate banner item.
@@ -630,13 +644,14 @@ type MerchantDetailView struct {
 
 // RulesView drives /rules.
 type RulesView struct {
-	GroupID   string
-	GroupName string
-	Notes     []NoteRuleView
-	Rules     []NoteRuleView
-	Guide     *GuideEditorView
-	Notice    string
-	Error     string
+	GroupID         string
+	GroupName       string
+	Notes           []NoteRuleView
+	Rules           []NoteRuleView
+	Guide           *GuideEditorView
+	PromptTemplates []records.PromptTemplate
+	Notice          string
+	Error           string
 }
 
 // RevealedSecretView displays a one-time generated token or OAuth client secret.

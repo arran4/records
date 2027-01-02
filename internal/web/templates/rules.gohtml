@@ -38,4 +38,30 @@
     </form>
   </div>
 </div>
+
+<div class="card pad stack" style="margin-top:14px">
+  <h3>Reusable AI prompt templates</h3>
+  <small class="muted">Templates use Go <code>text/template</code> syntax with allowlisted helpers (<code>join</code>, <code>upper</code>, <code>lower</code>, <code>trim</code>) and safe fields: <code>.RecordID</code>, <code>.RecordURL</code>, <code>.Title</code>, <code>.VendorName</code>, <code>.VendorLocation</code>, <code>.RecordDate</code>, <code>.Currency</code>, <code>.TotalDisplay</code>, <code>.ApprovalState</code>, <code>.LifecycleStage</code>, <code>.SystemLabels</code>, <code>.UserLabels</code>, <code>.Discrepancies</code>, <code>.OpenQuestions</code>, <code>.ApplicableGuide</code>.</small>
+  {{range $r.PromptTemplates}}
+  <div class="rule stack" style="gap:4px">
+    <div class="row wrap" style="justify-content:space-between;align-items:center;gap:6px">
+      <span><b>{{.Name}}</b>{{if .Description}} <small class="muted">· {{.Description}}</small>{{end}}</span>
+      <form method="post" action="/rules/prompt-templates/{{.ID}}/delete" style="margin:0">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <button type="submit" class="btn-secondary">Delete</button>
+      </form>
+    </div>
+    <pre class="small" style="margin:0;white-space:pre-wrap;background:var(--pane);padding:6px;border-radius:4px">{{.BodyTemplate}}</pre>
+  </div>
+  {{else}}
+  <p class="muted">No custom prompt templates yet.</p>
+  {{end}}
+  <form method="post" action="/rules/prompt-templates" class="stack">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input class="small-input" name="name" required placeholder="Template name (e.g. Check warranty)">
+    <input class="small-input" name="description" placeholder="Short description (optional)">
+    <textarea class="small-input" name="body_template" rows="3" required placeholder="Review record {{`{{.RecordID}}`}} ({{`{{.RecordURL}}`}}) for {{`{{.VendorName}}`}} ({{`{{.TotalDisplay}}`}}). Check warranty details and submit a proposal."></textarea>
+    <div><button type="submit" class="primary">Save prompt template</button></div>
+  </form>
+</div>
 {{end}}

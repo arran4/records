@@ -185,6 +185,8 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("POST /notes/save", h.handleNoteUpsertPost)
 	h.mux.HandleFunc("POST /rules/notes", h.handleNoteUpsertPost)
 	h.mux.HandleFunc("POST /rules/standing", h.handleRuleUpsertPost)
+	h.mux.HandleFunc("POST /rules/prompt-templates", h.handlePromptTemplateUpsertPost)
+	h.mux.HandleFunc("POST /rules/prompt-templates/{id}/delete", h.handlePromptTemplateDeletePost)
 	h.mux.HandleFunc("POST /guides/save", h.handleGuideSavePost)
 	h.mux.HandleFunc("POST /guides/template", h.handleGuideTemplatePost)
 	h.mux.HandleFunc("POST /guides/{id}/restore", h.handleGuideRestorePost)
@@ -627,10 +629,7 @@ func buildGroupNavRows(groups []domain.Group) []GroupNavRow {
 }
 
 func buildCopyAIPrompt(c *domain.Case) string {
-	if c == nil || c.ProcessingMode == domain.ModeHumanOnly || c.ApprovalState == domain.StateArchived {
-		return ""
-	}
-	if c.ProcessingMode == domain.ModeHumanFirst && !c.AIReleased {
+	if !records.CanOfferAIPrompt(c) {
 		return ""
 	}
 	return fmt.Sprintf("Process Records record %s: call records_prepare_record_processing with record_id=%q, inspect all attached evidence with records_read_attachment, choose a short memorable content-based title (do not repeat merchant/branch/date unless a contextual note requests it), extract merchant/date/totals/all legible line items in integer minor units, and submit a pending_review proposal with records_submit_proposal (do not approve or invent missing facts).", c.ID, c.ID)
