@@ -690,18 +690,59 @@ func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Reques
 	case action == "add_split_selection":
 		selectedParties := r.Form["add_split_parties"]
 		selectedGroups := r.Form["add_split_groups"]
-		if len(selectedParties) == 0 && len(selectedGroups) == 0 {
+		stagedNames := r.Form["staged_contact_name"]
+		stagedEmails := r.Form["staged_contact_email"]
+		stagedPhones := r.Form["staged_contact_phone"]
+		stagedNotes := r.Form["staged_contact_notes"]
+		type stagedContact struct {
+			name, email, phone, notes string
+		}
+		var staged []stagedContact
+		for i, rawName := range stagedNames {
+			name := strings.TrimSpace(rawName)
+			if name == "" {
+				continue
+			}
+			sc := stagedContact{name: name}
+			if i < len(stagedEmails) {
+				sc.email = strings.TrimSpace(stagedEmails[i])
+			}
+			if i < len(stagedPhones) {
+				sc.phone = strings.TrimSpace(stagedPhones[i])
+			}
+			if i < len(stagedNotes) {
+				sc.notes = strings.TrimSpace(stagedNotes[i])
+			}
+			staged = append(staged, sc)
+		}
+		if len(selectedParties) == 0 && len(selectedGroups) == 0 && len(staged) == 0 {
 			setWebErrorCategory(w, "validation_error")
 			h.renderRecordDetailWithFeedback(w, r, actor, sess, c, facts, 0, false, recordDetailFeedback{
-				splitError:           "Select at least one person, contact, or group to add.",
+				splitError:           "Select at least one person, contact, or group, or stage a new contact to add.",
 				dormantOverallAllocs: dormantOverall,
 			}, http.StatusBadRequest)
 			return
 		}
+		contactToAcct := map[string]string{}
+		if cts, cErr := h.svc.ListContacts(r.Context(), actor); cErr == nil {
+			for _, ct := range cts {
+				if ct.LinkedAccountID != "" {
+					contactToAcct[ct.ID] = ct.LinkedAccountID
+				}
+			}
+		}
+		canonParticipant := func(ref domain.PartyRef) domain.PartyRef {
+			if ref.Kind == domain.PartyContact {
+				if acctID := contactToAcct[ref.ID]; acctID != "" {
+					return domain.PartyRef{Kind: domain.PartyMember, ID: acctID}
+				}
+			}
+			return ref
+		}
 		seedPayersIfEnabling()
 		before := len(facts.Allocations)
 		for _, raw := range selectedParties {
-			ref := parsePartyKey(raw)
+			ref := canonParticipant(parsePartyKey(raw))
 			if ref.Kind != "" && ref.ID != "" {
 				appendUniqueParticipant(&facts, ref)
 			}
@@ -721,12 +762,33 @@ func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			for _, m := range grp.Members {
-				appendUniqueParticipant(&facts, domain.PartyRef{Kind: m.PartyKind, ID: m.PartyID})
+				appendUniqueParticipant(&facts, canonParticipant(domain.PartyRef{Kind: m.PartyKind, ID: m.PartyID}))
 			}
+		}
+		createdCount := 0
+		for _, sc := range staged {
+			ct, cErr := h.svc.CreateContact(r.Context(), actor, records.CreateContactInput{
+				DisplayName: sc.name,
+				Email:       sc.email,
+				Phone:       sc.phone,
+				Notes:       sc.notes,
+			})
+			if cErr != nil {
+				setWebErrorCategory(w, classifyWebErrorCategory(httpStatusForError(cErr), cErr))
+				h.renderRecordDetailWithFeedback(w, r, actor, sess, c, facts, 0, false, recordDetailFeedback{
+					splitError:           cErr.Error(),
+					dormantOverallAllocs: dormantOverall,
+				}, httpStatusForError(cErr))
+				return
+			}
+			createdCount++
+			appendUniqueParticipant(&facts, domain.PartyRef{Kind: domain.PartyContact, ID: ct.ID})
 		}
 		added := len(facts.Allocations) - before
 		msg := "Selected participant(s) are already in the split."
-		if added > 0 {
+		if added > 0 && createdCount > 0 {
+			msg = fmt.Sprintf("Created %d contact(s) and added %d participant(s) without changing filing scope or sharing this record.", createdCount, added)
+		} else if added > 0 {
 			msg = fmt.Sprintf("Added %d participant(s) without changing filing scope or sharing this record.", added)
 		}
 		h.renderRecordDetailWithFeedback(w, r, actor, sess, c, facts, 0, false, recordDetailFeedback{
@@ -800,13 +862,6 @@ func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Reques
 		cEmail := strings.TrimSpace(r.FormValue("inline_contact_email"))
 		cPhone := strings.TrimSpace(r.FormValue("inline_contact_phone"))
 		cNotes := strings.TrimSpace(r.FormValue("inline_contact_notes"))
-		if cPhone != "" {
-			if cNotes != "" {
-				cNotes = "Phone: " + cPhone + "\n" + cNotes
-			} else {
-				cNotes = "Phone: " + cPhone
-			}
-		}
 		if cName == "" {
 			setWebErrorCategory(w, "validation_error")
 			h.renderRecordDetailWithFeedback(w, r, actor, sess, c, facts, 0, false, recordDetailFeedback{
@@ -818,6 +873,7 @@ func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Reques
 		ct, cErr := h.svc.CreateContact(r.Context(), actor, records.CreateContactInput{
 			DisplayName: cName,
 			Email:       cEmail,
+			Phone:       cPhone,
 			Notes:       cNotes,
 		})
 		if cErr != nil {

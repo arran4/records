@@ -811,7 +811,7 @@ func TestUnifiedParticipantPickerAndReversibleSplitModes(t *testing.T) {
 	if emptyRec.Code != http.StatusBadRequest || emptyRec.Header().Get("X-Records-Fragment") != "main" {
 		t.Fatalf("empty add_split_selection = %d frag=%q", emptyRec.Code, emptyRec.Header().Get("X-Records-Fragment"))
 	}
-	if !strings.Contains(emptyRec.Body.String(), "Select at least one person, contact, or group to add.") {
+	if !strings.Contains(emptyRec.Body.String(), "Select at least one person, contact, or group, or stage a new contact to add.") {
 		t.Fatalf("expected inline validation error")
 	}
 
@@ -949,5 +949,216 @@ func TestUnifiedParticipantPickerAndReversibleSplitModes(t *testing.T) {
 	}
 	if !strings.Contains(rtBody, `name="line_fee_policy_l_delivery" value="equal"`) || !strings.Contains(rtBody, `name="line_alloc_party_l_burger"`) {
 		t.Fatalf("expected dormant line fee policy & allocations preserved in hidden inputs in overall mode")
+	}
+}
+
+func TestMultiFileCaptureGroupingAndSingleInboxCTASSR(t *testing.T) {
+	ctx := context.Background()
+	svc, ts := newSSRTestServer(t)
+
+	ownerAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		DisplayName: "Owner",
+		Email:       "group-capture@example.test",
+		Password:    "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := &domain.Actor{Kind: domain.ActorHuman, AccountID: ownerAcc.ID, DisplayName: ownerAcc.DisplayName, Email: ownerAcc.Email, IsAdmin: true}
+
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectHTTPClient(jar)
+	loginSSR(t, hc, ts.URL, "group-capture@example.test", "password123")
+
+	// /inbox has a single primary "+ Capture receipt" CTA (no duplicate header "+ Capture").
+	csrf, inboxHTML := getCSRF(t, hc, ts.URL+"/inbox")
+	headerPart := strings.Split(strings.Split(inboxHTML, `<header class="top">`)[1], `</header>`)[0]
+	if strings.Contains(headerPart, `>+ Capture<`) {
+		t.Fatalf("expected duplicate header '+ Capture' suppressed on /inbox")
+	}
+	if !strings.Contains(inboxHTML, "+ Capture receipt") {
+		t.Fatalf("expected primary '+ Capture receipt' CTA on /inbox")
+	}
+
+	postMultipart := func(groupsJSON string) (*http.Response, string) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("csrf_token", csrf)
+		_ = mw.WriteField("scope", "uncategorized:")
+		_ = mw.WriteField("processing_mode", "normal")
+		_ = mw.WriteField("file_groups_json", groupsJSON)
+		for _, spec := range []struct{ name, body string }{
+			{"p1.txt", "receipt-one-page-one"},
+			{"p2.txt", "receipt-two-single"},
+			{"p3.txt", "receipt-one-page-two"},
+		} {
+			fw, err := mw.CreateFormFile("files", spec.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = fw.Write([]byte(spec.body))
+		}
+		_ = mw.Close()
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/records/new", &buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		resp, err := hc.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp, string(b)
+	}
+
+	// Invalid grouping creates 0 records and returns 400.
+	badResp, badBody := postMultipart(`[[0,0],[1]]`)
+	if badResp.StatusCode != http.StatusBadRequest || !strings.Contains(badBody, "Duplicate file index") {
+		t.Fatalf("expected 400 for duplicate file index, got %d", badResp.StatusCode)
+	}
+
+	// 3 files grouped into 2 cards: [[0,2],[1]].
+	okResp, _ := postMultipart(`[[0,2],[1]]`)
+	if okResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("expected 303 redirect after grouped capture, got %d", okResp.StatusCode)
+	}
+	res, err := svc.ListCases(ctx, owner, records.ListCasesFilter{View: "all", Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Items) != 2 {
+		t.Fatalf("expected exactly 2 records from [[0,2],[1]], got %d", len(res.Items))
+	}
+	attCounts := map[int]bool{}
+	for _, item := range res.Items {
+		attCounts[len(item.Attachments)] = true
+	}
+	if !attCounts[2] || !attCounts[1] {
+		t.Fatalf("expected one 2-file record and one 1-file record, got counts %v", attCounts)
+	}
+}
+
+func TestIntegratedMultiContactPickerSSR(t *testing.T) {
+	ctx := context.Background()
+	svc, ts := newSSRTestServer(t)
+
+	ownerAcc, err := svc.Bootstrap(ctx, records.BootstrapInput{
+		DisplayName: "Owner",
+		Email:       "picker-owner@example.test",
+		Password:    "password123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := &domain.Actor{Kind: domain.ActorHuman, AccountID: ownerAcc.ID, DisplayName: ownerAcc.DisplayName, Email: ownerAcc.Email, IsAdmin: true}
+	existingCt, err := svc.CreateContact(ctx, owner, records.CreateContactInput{DisplayName: "Jordan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Linked alias for owner must deduplicate with member:<ownerAcc.ID>.
+	selfAlias, err := svc.CreateContact(ctx, owner, records.CreateContactInput{
+		DisplayName:     "Owner Alias",
+		LinkedAccountID: ownerAcc.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gName := "Lunch Crew"
+	grp, err := svc.CreateGroup(ctx, owner, records.CreateGroupInput{
+		Name:            &gName,
+		DefaultCurrency: "AUD",
+		Members: []records.GroupMemberInput{
+			{PartyKind: domain.PartyContact, PartyID: existingCt.ID},
+			{PartyKind: domain.PartyContact, PartyID: selfAlias.ID},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tot := int64(3000)
+	caps, err := svc.CaptureCases(ctx, owner, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeNormal,
+		Facts: &domain.RecordFacts{
+			Title:         "Private lunch",
+			DocumentKind:  domain.KindReceipt,
+			Currency:      "AUD",
+			TotalMinor:    &tot,
+			PaymentStatus: domain.PaymentPaid,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := caps[0]
+
+	jar, _ := cookiejar.New(nil)
+	hc := noRedirectHTTPClient(jar)
+	loginSSR(t, hc, ts.URL, "picker-owner@example.test", "password123")
+	csrf, detailHTML := getCSRF(t, hc, ts.URL+"/records/"+rec.ID)
+
+	// Virtual create row & staged container present; no always-visible inline create form outside <noscript>.
+	if !strings.Contains(detailHTML, "data-picker-create-row") || !strings.Contains(detailHTML, "data-picker-staged") {
+		t.Fatalf("expected virtual create result and staged container in participant picker")
+	}
+	if strings.Contains(strings.Split(detailHTML, "<noscript>")[0], `name="inline_contact_name"`) {
+		t.Fatalf("expected separate create form moved into <noscript> fallback")
+	}
+
+	// Single add_split_selection creates TWO name-only contacts alongside existing contact + group,
+	// deduplicating linked self-contact/account and keeping private scope unchanged.
+	resp, err := hc.PostForm(ts.URL+"/records/"+rec.ID+"/draft", url.Values{
+		"csrf_token":           {csrf},
+		"base_revision_id":     {rec.RevisionID},
+		"submit_action":        {"add_split_selection"},
+		"add_split_parties":    {"contact:" + existingCt.ID, "contact:" + selfAlias.ID},
+		"add_split_groups":     {grp.ID},
+		"staged_contact_name":  {"Sam", "Taylor"},
+		"staged_contact_email": {"", ""},
+		"staged_contact_phone": {"", ""},
+		"staged_contact_notes": {"", ""},
+		"currency":             {"AUD"},
+		"total":                {"30.00"},
+		"payment_status":       {"paid"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	body := string(bodyBytes)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST add_split_selection = %d: %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, "Created 2 contact(s)") {
+		t.Fatalf("expected notice confirming 2 created contacts, got body snippet")
+	}
+
+	cts, err := svc.ListContacts(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, ct := range cts {
+		names[ct.DisplayName] = true
+	}
+	if !names["Sam"] || !names["Taylor"] {
+		t.Fatalf("expected Sam and Taylor created in Contacts, got %v", names)
+	}
+
+	// Record remains private (uncategorized).
+	after, err := svc.GetCase(ctx, owner, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Scope.Kind != domain.ScopeUncategorized {
+		t.Fatalf("expected private uncategorized scope unchanged, got %s", after.Scope.Kind)
+	}
+	// Linked selfAlias must NOT appear as a separate duplicate participant option.
+	if strings.Contains(body, "Owner Alias (Contact)") {
+		t.Fatalf("linked self alias must be deduplicated in picker options")
 	}
 }
