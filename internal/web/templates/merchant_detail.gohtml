@@ -3,8 +3,26 @@
 <div class="bread"><a href="/merchants" data-fragment>← Back to Merchants</a> / {{$m.CanonicalName}}</div>
 <div class="heading">
   <div>
-    <h1>{{$m.CanonicalName}}</h1>
+    <div class="row wrap" style="gap:8px;align-items:center">
+      <h1 style="margin:0">{{$m.CanonicalName}}</h1>
+      {{if eq $m.Status "provisional"}}<span class="tag warn">Provisional</span>{{else}}<span class="tag">Active</span>{{end}}
+    </div>
     <p>Aliases: {{if $m.Aliases}}{{$m.Aliases}}{{else}}none{{end}}</p>
+    {{if $m.SourceCaseIDs}}<small class="muted">Referenced by {{len $m.SourceCaseIDs}} active record(s): {{range $i, $cid := $m.SourceCaseIDs}}{{if gt $i 0}}, {{end}}<a href="/records/{{$cid}}" data-fragment>{{$cid}}</a>{{end}}</small>{{end}}
+  </div>
+  <div class="row wrap" style="gap:6px">
+    {{if eq $m.Status "provisional"}}
+    <form method="post" action="/merchants/{{$m.ID}}/promote" style="margin:0">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button type="submit" class="primary">Promote merchant</button>
+    </form>
+    {{end}}
+    {{if $m.CanDelete}}
+    <form method="post" action="/merchants/{{$m.ID}}/delete" style="margin:0">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button type="submit" class="btn-secondary">Delete unreferenced</button>
+    </form>
+    {{end}}
   </div>
 </div>
 
@@ -27,9 +45,29 @@
   <div class="section"><h2>Locations ({{len $m.Locations}})</h2></div>
   {{if $m.Locations}}
   {{range $m.Locations}}
-  <div class="rule">
-    <b>{{.DisplayName}}</b>
-    <small>{{if .Locality}} · {{.Locality}}{{end}}{{if .Address}} · {{.Address}}{{end}}{{if .StoreNumber}} · #{{.StoreNumber}}{{end}}</small>
+  <div class="rule stack" style="gap:4px">
+    <div class="row wrap" style="justify-content:space-between;align-items:center;gap:6px">
+      <div class="row wrap" style="gap:6px;align-items:center">
+        <b>{{.DisplayName}}</b>
+        {{if eq .Status "provisional"}}<span class="tag warn">Provisional</span>{{else}}<span class="tag">Active</span>{{end}}
+      </div>
+      <div class="row wrap" style="gap:6px">
+        {{if eq .Status "provisional"}}
+        <form method="post" action="/merchants/{{$m.ID}}/locations/{{.ID}}/promote" style="margin:0">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <button type="submit" class="primary">Promote branch</button>
+        </form>
+        {{end}}
+        {{if .CanDelete}}
+        <form method="post" action="/merchants/{{$m.ID}}/locations/{{.ID}}/delete" style="margin:0">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <button type="submit" class="btn-secondary">Delete unreferenced</button>
+        </form>
+        {{end}}
+      </div>
+    </div>
+    <small>{{if .Locality}}{{.Locality}}{{end}}{{if .Address}}{{if .Locality}} · {{end}}{{.Address}}{{end}}{{if .StoreNumber}}{{if or .Locality .Address}} · {{end}}#{{.StoreNumber}}{{end}}</small>
+    {{if .SourceCaseIDs}}<small class="muted">Sources: {{range $i, $cid := .SourceCaseIDs}}{{if gt $i 0}}, {{end}}<a href="/records/{{$cid}}" data-fragment>{{$cid}}</a>{{end}}</small>{{end}}
   </div>
   {{end}}
   {{else}}<div class="empty">No branch locations yet.</div>{{end}}

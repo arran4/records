@@ -477,6 +477,8 @@ type Vendor struct {
 	AliasesJson    string
 	CreatedAt      string
 	UpdatedAt      string
+	Status         string
+	DeletedAt      sql.NullString
 }
 
 type VendorLocation struct {
@@ -489,4 +491,18 @@ type VendorLocation struct {
 	StoreNumber string
 	CreatedAt   string
 	UpdatedAt   string
+	Status      string
+	DeletedAt   sql.NullString
+}
+
+type VendorLocationSource struct {
+	LocationID string
+	CaseID     string
+	CreatedAt  string
+}
+
+type VendorSource struct {
+	VendorID  string
+	CaseID    string
+	CreatedAt string
 }

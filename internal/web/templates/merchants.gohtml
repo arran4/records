@@ -26,9 +26,21 @@
       <tbody>
         {{range .Merchants.Merchants}}
         <tr>
-          <td><a href="{{.URL}}" data-fragment><strong>{{.CanonicalName}}</strong></a></td>
+          <td>
+            <a href="{{.URL}}" data-fragment><strong>{{.CanonicalName}}</strong></a>
+            {{if eq .Status "provisional"}}<span class="tag warn">Provisional</span>{{end}}
+            {{if .SourceCaseIDs}}<small class="muted">Sources: {{range $i, $cid := .SourceCaseIDs}}{{if gt $i 0}}, {{end}}<a href="/records/{{$cid}}" data-fragment>{{$cid}}</a>{{end}}</small>{{end}}
+          </td>
           <td>{{if .Aliases}}{{.Aliases}}{{else}}<span class="muted">none</span>{{end}}</td>
-          <td class="num">{{.LocationCount}}</td>
+          <td class="num">
+            {{.LocationCount}}
+            {{if .CanDelete}}
+            <form method="post" action="/merchants/{{.ID}}/delete" style="display:inline;margin-left:6px">
+              <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+              <button type="submit" class="btn-secondary">Delete unreferenced</button>
+            </form>
+            {{end}}
+          </td>
         </tr>
         {{end}}
       </tbody>
