@@ -79,6 +79,53 @@ func TestPromptActions_StateSpecificAndHumanOnly(t *testing.T) {
 	}
 }
 
+func TestPromptRenderLimit(t *testing.T) {
+	const limit = 16 << 10
+	for _, tc := range []struct {
+		name, tmpl string
+		ctx        records.PromptContext
+		valid      bool
+	}{
+		{name: "exact boundary", tmpl: "{{.Title}}", ctx: records.PromptContext{Title: strings.Repeat("x", limit)}, valid: true},
+		{name: "single oversized write", tmpl: "{{.Title}}", ctx: records.PromptContext{Title: strings.Repeat("x", limit+1)}},
+		{name: "multiple writes", tmpl: "{{range .SystemLabels}}{{.}}{{end}}", ctx: records.PromptContext{SystemLabels: []string{strings.Repeat("x", limit/2), strings.Repeat("y", limit/2+1)}}},
+		{name: "whitespace cannot bypass cap", tmpl: "{{.Title}}", ctx: records.PromptContext{Title: strings.Repeat(" ", limit+1)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := records.RenderPromptTemplate(tc.tmpl, tc.ctx)
+			if tc.valid {
+				if err != nil || len(out) != limit {
+					t.Fatalf("boundary: output length=%d err=%v", len(out), err)
+				}
+			} else if err == nil || out != "" || !strings.Contains(err.Error(), "rendered prompt exceeds 16384 bytes") {
+				t.Fatalf("overflow: output length=%d err=%v", len(out), err)
+			}
+		})
+	}
+}
+
+func TestPromptActionsPrivacyBoundary(t *testing.T) {
+	custom := []records.PromptTemplate{{ID: "custom", Name: "Private", BodyTemplate: "{{.Title}}"}}
+	for _, tc := range []struct {
+		name    string
+		c       *domain.Case
+		allowed bool
+	}{
+		{name: "nil"},
+		{name: "human only", c: &domain.Case{ProcessingMode: domain.ModeHumanOnly}},
+		{name: "unreleased human first", c: &domain.Case{ProcessingMode: domain.ModeHumanFirst}},
+		{name: "released human first", c: &domain.Case{ProcessingMode: domain.ModeHumanFirst, AIReleased: true}, allowed: true},
+		{name: "archived", c: &domain.Case{ProcessingMode: domain.ModeNormal, ApprovalState: domain.StateArchived}},
+		{name: "normal", c: &domain.Case{ProcessingMode: domain.ModeNormal}, allowed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := len(records.BuildContextualPromptActions(tc.c, "", custom)) > 0; got != tc.allowed {
+				t.Fatalf("prompt availability=%v want %v", got, tc.allowed)
+			}
+		})
+	}
+}
+
 func TestPromptTemplates_CRUDIsolationAndSSR(t *testing.T) {
 	ctx := context.Background()
 	svc := newTestService(t)
@@ -139,6 +186,25 @@ func TestPromptTemplates_CRUDIsolationAndSSR(t *testing.T) {
 		ProcessingMode: domain.ModeHumanOnly,
 		Facts:          &domain.RecordFacts{DocumentKind: domain.KindReceipt, Title: "Private", Currency: "AUD", TotalMinor: int64Ptr(1000)},
 	})
+	hfRec, err := svc.CaptureCases(ctx, aliceActor, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeHumanFirst,
+		Facts:          &domain.RecordFacts{DocumentKind: domain.KindReceipt, Title: "Held for review", Currency: "AUD", TotalMinor: int64Ptr(1000)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archivedRec, err := svc.CaptureCases(ctx, aliceActor, records.CaptureCaseInput{
+		Scope:          domain.Scope{Kind: domain.ScopeUncategorized},
+		ProcessingMode: domain.ModeNormal,
+		Facts:          &domain.RecordFacts{DocumentKind: domain.KindReceipt, Title: "Archived", Currency: "AUD", TotalMinor: int64Ptr(1000)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ArchiveOrReject(ctx, aliceActor, archivedRec[0].ID, records.ArchiveOrRejectInput{BaseRevisionID: archivedRec[0].RevisionID, Action: "archive"}); err != nil {
+		t.Fatal(err)
+	}
 	webH := web.NewAppHandler(svc, web.Config{})
 	sessTok, _, _, err := svc.Login(ctx, "pt-alice@example.test", "secret1234")
 	if err != nil {
@@ -162,6 +228,18 @@ func TestPromptTemplates_CRUDIsolationAndSSR(t *testing.T) {
 	hoHTML := get("/records/" + hoRec[0].ID)
 	if strings.Contains(hoHTML, "data-prompt-actions") {
 		t.Fatalf("expected prompt actions concealed on human_only record")
+	}
+
+	for _, recID := range []string{hfRec[0].ID, archivedRec[0].ID} {
+		if html := get("/records/" + recID); strings.Contains(html, "data-prompt-actions") || strings.Contains(html, "Copy AI processing prompt") {
+			t.Fatalf("record %s must not offer AI prompts", recID)
+		}
+	}
+	if _, err := svc.QueueAI(ctx, aliceActor, hfRec[0].ID, records.RevisionActionInput{BaseRevisionID: hfRec[0].RevisionID}); err != nil {
+		t.Fatal(err)
+	}
+	if html := get("/records/" + hfRec[0].ID); !strings.Contains(html, "data-prompt-actions") || !strings.Contains(html, "Audit Tax") {
+		t.Fatal("released human-first record must regain prompt actions")
 	}
 
 	rulesHTML := get("/rules")

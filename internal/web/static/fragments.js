@@ -33,6 +33,49 @@ export function buildFormURL(action, origin, entries) {
   return url.toString();
 }
 
+export function buildInitialFileGroups(count, mode) {
+  const n = Math.max(0, Number(count) || 0);
+  if (n === 0) return [];
+  if (mode === 'single') {
+    return [Array.from({ length: n }, (_, i) => i)];
+  }
+  return Array.from({ length: n }, (_, i) => [i]);
+}
+
+export function moveFileBetweenGroups(groups, fromGroup, fromIdx, toGroup) {
+  const next = groups.map((g) => g.slice());
+  if (!next[fromGroup] || fromIdx < 0 || fromIdx >= next[fromGroup].length) return next;
+  const [fileIdx] = next[fromGroup].splice(fromIdx, 1);
+  if (toGroup === -1) {
+    next.push([fileIdx]);
+  } else if (next[toGroup]) {
+    next[toGroup].push(fileIdx);
+  } else {
+    next.push([fileIdx]);
+  }
+  return next.filter((g) => g.length > 0);
+}
+
+export function reorderFileInGroup(groups, groupIdx, fromIdx, delta) {
+  const next = groups.map((g) => g.slice());
+  const g = next[groupIdx];
+  if (!g || fromIdx < 0 || fromIdx >= g.length) return next;
+  const target = fromIdx + delta;
+  if (target < 0 || target >= g.length) return next;
+  const tmp = g[fromIdx];
+  g[fromIdx] = g[target];
+  g[target] = tmp;
+  return next;
+}
+
+export function applyPayerPreset(input, amountStr) {
+  if (!input) return '';
+  const val = String(amountStr ?? '').trim();
+  input.value = val;
+  if (typeof input.focus === 'function') input.focus();
+  return val;
+}
+
 export function extractFragmentMeta(html) {
   const s = String(html || '');
   const titleMatch = s.match(/data-page-title="([^"]*)"/);
@@ -217,6 +260,7 @@ function initFragmentEnhancement() {
       }
       initEvidenceViewer();
       initParticipantPickers();
+      initMultiFileCapture();
       if (preserveViewport) {
         window.scrollTo(savedScrollX, savedScrollY);
         restoreFocusKey(target, savedFocus);
@@ -247,9 +291,83 @@ function initFragmentEnhancement() {
     });
   }
 
+  function clearPickerStaged(picker) {
+    const staged = picker?.querySelector('[data-picker-staged]');
+    if (staged) {
+      staged.innerHTML = '';
+      staged.classList.add('hidden');
+    }
+    const inline = picker?.querySelector('[data-picker-create-inline]');
+    if (inline) {
+      inline.classList.add('hidden');
+      inline.querySelectorAll('input').forEach((i) => { i.value = ''; });
+    }
+  }
+
+  function stagePickerContact(picker) {
+    const nameEl = picker?.querySelector('[data-picker-draft-name]');
+    const name = String(nameEl?.value || '').trim();
+    if (!name) {
+      if (nameEl && typeof nameEl.focus === 'function') nameEl.focus();
+      return false;
+    }
+    const email = String(picker.querySelector('[data-picker-draft-email]')?.value || '').trim();
+    const phone = String(picker.querySelector('[data-picker-draft-phone]')?.value || '').trim();
+    const notes = String(picker.querySelector('[data-picker-draft-notes]')?.value || '').trim();
+    const staged = picker.querySelector('[data-picker-staged]');
+    if (!staged) return false;
+    const row = document.createElement('div');
+    row.className = 'picker-item row';
+    row.style.cssText = 'justify-content:flex-start;gap:8px;padding:4px 8px;border:1px solid var(--accent);border-radius:6px';
+    row.setAttribute('data-picker-staged-row', '1');
+    const lbl = document.createElement('span');
+    lbl.style.flex = '1';
+    lbl.textContent = email ? `${name} (${email})` : name;
+    const badge = document.createElement('span');
+    badge.className = 'tag warn';
+    badge.textContent = 'New contact';
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'plain';
+    rm.setAttribute('data-picker-unstage', '1');
+    rm.setAttribute('aria-label', `Remove staged contact ${name}`);
+    rm.textContent = '×';
+    row.appendChild(lbl);
+    row.appendChild(badge);
+    row.appendChild(rm);
+    const fields = [
+      ['staged_contact_name', name],
+      ['staged_contact_email', email],
+      ['staged_contact_phone', phone],
+      ['staged_contact_notes', notes],
+    ];
+    for (const [fn, fv] of fields) {
+      const h = document.createElement('input');
+      h.type = 'hidden';
+      h.name = fn;
+      h.value = fv;
+      row.appendChild(h);
+    }
+    staged.appendChild(row);
+    staged.classList.remove('hidden');
+    const inline = picker.querySelector('[data-picker-create-inline]');
+    if (inline) {
+      inline.classList.add('hidden');
+      inline.querySelectorAll('input').forEach((i) => { i.value = ''; });
+    }
+    const search = picker.querySelector('[data-picker-search]');
+    if (search) {
+      search.value = '';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      if (typeof search.focus === 'function') search.focus({ preventScroll: true });
+    }
+    return true;
+  }
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       document.querySelectorAll('[data-participant-picker][open]').forEach((d) => {
+        clearPickerStaged(d);
         d.open = false;
       });
       return;
@@ -260,12 +378,17 @@ function initFragmentEnhancement() {
       e.preventDefault();
       return;
     }
+    if (target?.closest?.('[data-picker-create-inline]')) {
+      e.preventDefault();
+      stagePickerContact(target.closest('[data-participant-picker]'));
+      return;
+    }
     const nameAttr = target?.getAttribute?.('name') || '';
     if (nameAttr.startsWith('inline_contact_')) {
       e.preventDefault();
       const picker = target.closest?.('[data-participant-picker]');
       const form = target.form;
-      const nameInput = picker?.querySelector('[data-picker-contact-name]');
+      const nameInput = picker?.querySelector('input[name="inline_contact_name"]');
       const createBtn = picker?.querySelector('button[value="create_inline_contact"]');
       if (nameInput && nameInput.value.trim() && form && createBtn && typeof form.requestSubmit === 'function') {
         form.requestSubmit(createBtn);
@@ -294,18 +417,22 @@ function initFragmentEnhancement() {
       const picker = inp.closest?.('[data-participant-picker]');
       if (!picker) return;
       const q = String(inp.value || '').trim();
+      const expanded = picker.dataset.pickerExpanded === '1';
       let visible = 0;
       picker.querySelectorAll('[data-picker-item]').forEach((el) => {
+        const isOverflow = el.hasAttribute('data-picker-overflow');
         const match = matchPickerItem(el.getAttribute('data-picker-item'), q);
-        el.classList.toggle('hidden', !match);
-        if (match) visible++;
+        const show = q !== '' ? match : (!isOverflow || expanded);
+        el.classList.toggle('hidden', !show);
+        if (show) visible++;
       });
+      const showAllBtn = picker.querySelector('[data-picker-show-all]');
+      if (showAllBtn) showAllBtn.classList.toggle('hidden', q !== '' || expanded);
       const empty = picker.querySelector('[data-picker-empty]');
       if (empty) empty.classList.toggle('hidden', visible > 0);
-      const useBtn = picker.querySelector('[data-picker-use-query]');
-      if (useBtn) {
-        useBtn.classList.toggle('hidden', q === '');
-        useBtn.textContent = q ? `Use "${q}"` : 'Use search text';
+      const createLabel = picker.querySelector('[data-picker-create-label]');
+      if (createLabel) {
+        createLabel.textContent = q ? `+ Create new contact "${q}"` : '+ Create new contact';
       }
       return;
     }
@@ -323,18 +450,64 @@ function initFragmentEnhancement() {
     const closeBtn = e.target.closest?.('[data-picker-close]');
     if (closeBtn) {
       const picker = closeBtn.closest?.('[data-participant-picker]');
-      if (picker) picker.open = false;
+      if (picker) {
+        clearPickerStaged(picker);
+        picker.open = false;
+      }
       return;
     }
-    const useQueryBtn = e.target.closest?.('[data-picker-use-query]');
-    if (useQueryBtn) {
-      const picker = useQueryBtn.closest?.('[data-participant-picker]');
-      const search = picker?.querySelector('[data-picker-search]');
-      const nameInput = picker?.querySelector('[data-picker-contact-name]');
-      if (search && nameInput) {
-        nameInput.value = search.value.trim();
-        nameInput.focus();
+    const showAllBtn = e.target.closest?.('[data-picker-show-all]');
+    if (showAllBtn) {
+      const picker = showAllBtn.closest?.('[data-participant-picker]');
+      if (picker) {
+        picker.dataset.pickerExpanded = '1';
+        picker.querySelectorAll('[data-picker-overflow]').forEach((el) => el.classList.remove('hidden'));
+        showAllBtn.classList.add('hidden');
       }
+      return;
+    }
+    const createRow = e.target.closest?.('[data-picker-create-row]');
+    if (createRow) {
+      const picker = createRow.closest?.('[data-participant-picker]');
+      const inline = picker?.querySelector('[data-picker-create-inline]');
+      const search = picker?.querySelector('[data-picker-search]');
+      const nameEl = picker?.querySelector('[data-picker-draft-name]');
+      if (inline) inline.classList.remove('hidden');
+      if (nameEl) {
+        if (!nameEl.value.trim() && search && search.value.trim()) {
+          nameEl.value = search.value.trim();
+        }
+        if (typeof nameEl.focus === 'function') nameEl.focus();
+      }
+      return;
+    }
+    const createCancel = e.target.closest?.('[data-picker-create-cancel]');
+    if (createCancel) {
+      const inline = createCancel.closest?.('[data-picker-create-inline]');
+      if (inline) {
+        inline.classList.add('hidden');
+        inline.querySelectorAll('input').forEach((i) => { i.value = ''; });
+      }
+      return;
+    }
+    const stageBtn = e.target.closest?.('[data-picker-stage-btn]');
+    if (stageBtn) {
+      stagePickerContact(stageBtn.closest?.('[data-participant-picker]'));
+      return;
+    }
+    const unstageBtn = e.target.closest?.('[data-picker-unstage]');
+    if (unstageBtn) {
+      const staged = unstageBtn.closest?.('[data-picker-staged]');
+      const row = unstageBtn.closest?.('[data-picker-staged-row]');
+      if (row) row.remove();
+      if (staged && staged.children.length === 0) staged.classList.add('hidden');
+      return;
+    }
+    const presetBtn = e.target.closest?.('[data-payer-preset-amount]');
+    if (presetBtn) {
+      const modal = presetBtn.closest?.('[data-payer-modal]');
+      const input = modal?.querySelector('[data-payer-amount-input]');
+      applyPayerPreset(input, presetBtn.getAttribute('data-payer-preset-amount'));
       return;
     }
     const copyBtn = e.target.closest?.('button[data-copy-text]');
@@ -438,8 +611,177 @@ function initFragmentEnhancement() {
       });
     } catch { /* ignore unsupported SSE */ }
   }
+  function initMultiFileCapture() {
+    document.querySelectorAll('[data-capture-form]').forEach((form) => {
+      if (form.dataset.captureBound === '1') return;
+      form.dataset.captureBound = '1';
+      const fileInput = form.querySelector('[data-capture-files]');
+      const workbench = form.querySelector('[data-capture-workbench]');
+      const modeSel = form.querySelector('[data-capture-mode]');
+      const cardsEl = form.querySelector('[data-capture-cards]');
+      const newDrop = form.querySelector('[data-capture-new-drop]');
+      const groupsInput = form.querySelector('[data-capture-groups-input]');
+      const summaryEl = form.querySelector('[data-capture-summary]');
+      const submitBtn = form.querySelector('[data-capture-submit]');
+      if (!fileInput || !workbench || !modeSel || !cardsEl || !groupsInput) return;
+
+      let files = [];
+      let groups = [];
+      let objectURLs = [];
+      let dragState = null;
+
+      function revokeURLs() {
+        for (const u of objectURLs) {
+          try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+        }
+        objectURLs = [];
+      }
+
+      function syncHidden() {
+        groupsInput.value = files.length >= 2 ? JSON.stringify(groups) : '';
+        if (summaryEl) {
+          summaryEl.textContent = `Creating ${groups.length} record(s) from ${files.length} file(s)`;
+        }
+        if (submitBtn) {
+          submitBtn.textContent = files.length >= 2 ? `Capture ${groups.length} record(s)` : 'Capture';
+        }
+      }
+
+      function renderCards() {
+        cardsEl.innerHTML = '';
+        if (files.length < 2) {
+          workbench.classList.add('hidden');
+          syncHidden();
+          return;
+        }
+        workbench.classList.remove('hidden');
+        syncHidden();
+        groups.forEach((fileIndices, gIdx) => {
+          const card = document.createElement('div');
+          card.className = 'card pad stack';
+          card.style.gap = '6px';
+          card.setAttribute('data-capture-card', String(gIdx));
+          card.addEventListener('dragover', (ev) => ev.preventDefault());
+          card.addEventListener('drop', (ev) => {
+            ev.preventDefault();
+            if (!dragState || dragState.fromGroup === gIdx) return;
+            modeSel.value = 'manual';
+            groups = moveFileBetweenGroups(groups, dragState.fromGroup, dragState.fromIdx, gIdx);
+            dragState = null;
+            renderCards();
+          });
+
+          const head = document.createElement('div');
+          head.className = 'row wrap';
+          head.style.justifyContent = 'space-between';
+          const title = document.createElement('strong');
+          title.textContent = `Record ${gIdx + 1} (${fileIndices.length} file${fileIndices.length === 1 ? '' : 's'})`;
+          head.appendChild(title);
+          card.appendChild(head);
+
+          fileIndices.forEach((fIdx, pos) => {
+            const f = files[fIdx];
+            const row = document.createElement('div');
+            row.className = 'row wrap';
+            row.style.cssText = 'gap:8px;align-items:center;padding:4px 6px;border:1px solid var(--line);border-radius:5px;background:var(--pane)';
+            row.draggable = true;
+            row.addEventListener('dragstart', () => { dragState = { fromGroup: gIdx, fromIdx: pos }; });
+            row.addEventListener('dragend', () => { dragState = null; });
+
+            if (f && f.type && f.type.startsWith('image/') && typeof URL?.createObjectURL === 'function') {
+              const img = document.createElement('img');
+              const u = URL.createObjectURL(f);
+              objectURLs.push(u);
+              img.src = u;
+              img.alt = f.name;
+              img.style.cssText = 'width:40px;height:40px;object-fit:cover;border-radius:4px';
+              row.appendChild(img);
+            } else {
+              const badge = document.createElement('span');
+              badge.className = 'tag';
+              badge.textContent = f?.type?.includes('pdf') ? 'PDF' : 'FILE';
+              row.appendChild(badge);
+            }
+
+            const nameSpan = document.createElement('span');
+            nameSpan.style.flex = '1';
+            nameSpan.textContent = `Page ${pos + 1}: ${f?.name || 'file'}`;
+            row.appendChild(nameSpan);
+
+            const mkBtn = (label, aria, onClick) => {
+              const b = document.createElement('button');
+              b.type = 'button';
+              b.className = 'btn';
+              b.style.cssText = 'padding:2px 6px;font-size:12px';
+              b.textContent = label;
+              b.setAttribute('aria-label', aria);
+              b.addEventListener('click', onClick);
+              return b;
+            };
+            if (pos > 0) {
+              row.appendChild(mkBtn('↑', `Move ${f?.name} up`, () => {
+                groups = reorderFileInGroup(groups, gIdx, pos, -1);
+                renderCards();
+              }));
+            }
+            if (pos < fileIndices.length - 1) {
+              row.appendChild(mkBtn('↓', `Move ${f?.name} down`, () => {
+                groups = reorderFileInGroup(groups, gIdx, pos, 1);
+                renderCards();
+              }));
+            }
+            if (groups.length > 1) {
+              const nextG = (gIdx + 1) % groups.length;
+              row.appendChild(mkBtn(`→ R${nextG + 1}`, `Move ${f?.name} to Record ${nextG + 1}`, () => {
+                modeSel.value = 'manual';
+                groups = moveFileBetweenGroups(groups, gIdx, pos, nextG);
+                renderCards();
+              }));
+            }
+            if (fileIndices.length > 1) {
+              row.appendChild(mkBtn('Split', `Split ${f?.name} into new record card`, () => {
+                modeSel.value = 'manual';
+                groups = moveFileBetweenGroups(groups, gIdx, pos, -1);
+                renderCards();
+              }));
+            }
+            card.appendChild(row);
+          });
+          cardsEl.appendChild(card);
+        });
+      }
+
+      if (newDrop) {
+        newDrop.addEventListener('dragover', (ev) => ev.preventDefault());
+        newDrop.addEventListener('drop', (ev) => {
+          ev.preventDefault();
+          if (!dragState) return;
+          modeSel.value = 'manual';
+          groups = moveFileBetweenGroups(groups, dragState.fromGroup, dragState.fromIdx, -1);
+          dragState = null;
+          renderCards();
+        });
+      }
+
+      fileInput.addEventListener('change', () => {
+        revokeURLs();
+        files = Array.from(fileInput.files || []);
+        const m = modeSel.value === 'single' ? 'single' : 'individual';
+        groups = buildInitialFileGroups(files.length, m);
+        renderCards();
+      });
+
+      modeSel.addEventListener('change', () => {
+        if (modeSel.value === 'manual') return;
+        groups = buildInitialFileGroups(files.length, modeSel.value);
+        renderCards();
+      });
+    });
+  }
+
   initEvidenceViewer();
   initParticipantPickers();
+  initMultiFileCapture();
 }
 
 initFragmentEnhancement();

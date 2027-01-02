@@ -17,6 +17,21 @@ import (
 
 const maxPromptRenderBytes = 16 << 10
 
+var errPromptRenderLimit = errors.New("prompt render limit exceeded")
+
+// promptOutput stops template execution before accumulating more than the
+// documented limit, including whitespace and multiple small writes.
+type promptOutput struct {
+	buffer bytes.Buffer
+}
+
+func (p *promptOutput) Write(b []byte) (int, error) {
+	if len(b) > maxPromptRenderBytes-p.buffer.Len() {
+		return 0, errPromptRenderLimit
+	}
+	return p.buffer.Write(b)
+}
+
 // PromptTemplate is a user-managed reusable AI prompt action rendered with Go text/template (#132).
 type PromptTemplate struct {
 	ID             string `json:"id"`
@@ -80,15 +95,14 @@ func RenderPromptTemplate(tmplText string, pctx PromptContext) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid template syntax: %w", err)
 	}
-	var buf bytes.Buffer
-	if err := t.Execute(&buf, pctx); err != nil {
+	var out promptOutput
+	if err := t.Execute(&out, pctx); err != nil {
+		if errors.Is(err, errPromptRenderLimit) {
+			return "", domain.ValidationError("prompt_too_large", fmt.Sprintf("rendered prompt exceeds %d bytes", maxPromptRenderBytes), nil)
+		}
 		return "", fmt.Errorf("template render error: %w", err)
 	}
-	out := strings.TrimSpace(buf.String())
-	if len(out) > maxPromptRenderBytes {
-		return "", domain.ValidationError("prompt_too_large", fmt.Sprintf("rendered prompt exceeds %d bytes", maxPromptRenderBytes), nil)
-	}
-	return out, nil
+	return strings.TrimSpace(out.buffer.String()), nil
 }
 
 // BuildPromptContext constructs a secret-free PromptContext from a visible record.
@@ -128,10 +142,17 @@ func BuildPromptContext(c *domain.Case, applicableGuide string) PromptContext {
 	}
 }
 
+// CanOfferAIPrompt preserves the queue and detail copy-prompt privacy boundary.
+func CanOfferAIPrompt(c *domain.Case) bool {
+	return c != nil && c.ProcessingMode != domain.ModeHumanOnly &&
+		c.ApprovalState != domain.StateArchived &&
+		(c.ProcessingMode != domain.ModeHumanFirst || c.AIReleased)
+}
+
 // BuildContextualPromptActions returns built-in state-driven actions plus
-// rendered custom templates. Conceals all actions for human_only records (#132).
+// rendered custom templates, only when copy-prompt actions are permitted (#132).
 func BuildContextualPromptActions(c *domain.Case, applicableGuide string, custom []PromptTemplate) []PromptAction {
-	if c == nil || c.ProcessingMode == domain.ModeHumanOnly {
+	if !CanOfferAIPrompt(c) {
 		return nil
 	}
 	pctx := BuildPromptContext(c, applicableGuide)
@@ -152,7 +173,7 @@ func BuildContextualPromptActions(c *domain.Case, applicableGuide string, custom
 			id:    "evaluate",
 			label: "Evaluate & itemise",
 			desc:  "Initial extraction, classification, metadata, and line-item proposal.",
-			body:  "Please process Records record {{.RecordID}} ({{.RecordURL}}).\nCall records_prepare_record_processing(record_id=\"{{.RecordID}}\"), inspect all attachments, apply the user's processing guide, extract merchant, date, totals, labels, metadata, and all legible line items, and submit a pending_review proposal with records_submit_proposal.",
+			body:  "Please process Records record {{.RecordID}} ({{.RecordURL}}).\nCall records_prepare_record_processing(record_id=\"{{.RecordID}}\"), inspect all attached evidence with records_read_attachment, apply the user's processing guide, choose a short memorable content-based title (do not repeat merchant/branch/date unless a contextual note requests it), extract merchant, date, totals, labels, metadata, and all legible line items in integer minor units, and submit a pending_review proposal with records_submit_proposal (do not approve or invent missing facts).",
 		},
 		{
 			id:    "re_evaluate",

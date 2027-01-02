@@ -196,6 +196,7 @@ type AttachmentView struct {
 	HasTransform           bool
 	MimeType               string
 	SizeBytes              int64
+	SizeDisplay            string
 	SHA256                 string
 	ContentURL             string
 	PreviewURL             string
@@ -208,10 +209,12 @@ type AttachmentView struct {
 
 // PartyOptionView represents a selectable payer or split participant.
 type PartyOptionView struct {
-	Key   string
-	Kind  string
-	ID    string
-	Label string
+	Key        string
+	Kind       string
+	ID         string
+	Label      string
+	Status     string // active | provisional
+	IsOverflow bool
 }
 
 // SplitGroupOption represents an accessible group available as split shorthand.
@@ -427,6 +430,10 @@ type RecordDetailView struct {
 	Funding                    []FundingRowView
 	FundingTotalDisplay        string
 	FundingDifferenceDisplay   string
+	RemainingUnpaidInput       string
+	HalfTotalInput             string
+	TenthTotalInput            string
+	FundingError               string
 	TotalDisplay               string
 	WholeAllocations           []AllocationRowView
 	Validation                 ValidationView
@@ -436,7 +443,6 @@ type RecordDetailView struct {
 	Actions                    ReviewActionsView
 	ContextualNotes            []ContextualNoteView
 	Guide                      *GuideEditorView
-	CopyAIPrompt               string
 	PrimaryPromptAction        *PromptActionView
 	SecondaryPromptActions     []PromptActionView
 }
@@ -556,6 +562,8 @@ type LedgerView struct {
 	GroupID           string
 	GroupDisplayName  string
 	DefaultCurrency   string
+	MemberCount       int
+	SubTabs           []TabItem
 	Note              string
 	Balances          []BalanceRowView
 	PairwiseSummaries []PairwiseRowView
@@ -749,6 +757,7 @@ type PageData struct {
 	ActiveNav           string
 	Version             string
 	StylesURL           string
+	FaviconURL          string
 	FragmentsJSURL      string
 	CSRFToken           string
 	Actor               *ActorView
@@ -779,6 +788,7 @@ type PageData struct {
 // Renderer renders embedded GoHTML pages and HTML fragments using typed view models.
 type Renderer struct {
 	stylesURL      string
+	faviconURL     string
 	fragmentsJSURL string
 	standalone     map[string]*template.Template
 	pages          map[string]*template.Template
@@ -806,6 +816,10 @@ var ssrPageFiles = []string{
 
 func newRenderer(tmplFS fs.FS, assets *assetRegistry) (*Renderer, error) {
 	stylesURL, err := assets.AssetURL("styles.css")
+	if err != nil {
+		return nil, err
+	}
+	faviconURL, err := assets.AssetURL("favicon.svg")
 	if err != nil {
 		return nil, err
 	}
@@ -838,6 +852,7 @@ func newRenderer(tmplFS fs.FS, assets *assetRegistry) (*Renderer, error) {
 
 	return &Renderer{
 		stylesURL:      stylesURL,
+		faviconURL:     faviconURL,
 		fragmentsJSURL: fragmentsURL,
 		standalone: map[string]*template.Template{
 			"auth": authTmpl,
@@ -864,6 +879,9 @@ func (r *Renderer) prepare(data PageData) PageData {
 	}
 	if data.StylesURL == "" {
 		data.StylesURL = r.stylesURL
+	}
+	if data.FaviconURL == "" {
+		data.FaviconURL = r.faviconURL
 	}
 	if data.FragmentsJSURL == "" {
 		data.FragmentsJSURL = r.fragmentsJSURL

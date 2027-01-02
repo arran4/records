@@ -10,6 +10,10 @@ import {
   shouldRenderErrorFragment,
   shouldSuppressEnterKey,
   matchPickerItem,
+  buildInitialFileGroups,
+  moveFileBetweenGroups,
+  reorderFileInGroup,
+  applyPayerPreset,
 } from './fragments.js';
 
 test('shouldInterceptLink allows same-origin page links and rejects unsafe cases', () => {
@@ -80,4 +84,28 @@ test('matchPickerItem filters people, contacts, and groups case-insensitively', 
   assert.equal(matchPickerItem('Sam (Contact)', 'SAM'), true);
   assert.equal(matchPickerItem('Alex (Contact)', 'sam'), false);
   assert.equal(matchPickerItem('Alex (Contact)', ''), true);
+});
+
+test('multi-file capture grouping helpers support individual, single, merge, split, and reorder', () => {
+  assert.deepEqual(buildInitialFileGroups(3, 'individual'), [[0], [1], [2]]);
+  assert.deepEqual(buildInitialFileGroups(3, 'single'), [[0, 1, 2]]);
+  // Merge 3 files into 2 cards: move file 2 into card 0.
+  let g = buildInitialFileGroups(3, 'individual');
+  g = moveFileBetweenGroups(g, 2, 0, 0);
+  assert.deepEqual(g, [[0, 2], [1]]);
+  // Reorder pages inside card 0.
+  g = reorderFileInGroup(g, 0, 1, -1);
+  assert.deepEqual(g, [[2, 0], [1]]);
+  // Split file 0 back out to its own new card.
+  g = moveFileBetweenGroups(g, 0, 1, -1);
+  assert.deepEqual(g, [[2], [1], [0]]);
+});
+
+test('applyPayerPreset populates editable amount input and focuses without committing', () => {
+  let focused = false;
+  const input = { value: '', focus() { focused = true; } };
+  assert.equal(applyPayerPreset(input, '15.00'), '15.00');
+  assert.equal(input.value, '15.00');
+  assert.equal(focused, true);
+  assert.equal(applyPayerPreset(null, '15.00'), '');
 });

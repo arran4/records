@@ -504,8 +504,41 @@ func TestProcessingGuides_SSRRoutesAndTemplates(t *testing.T) {
 	if !strings.Contains(get("/records/"+recID), `data-guide-scope="record"`) {
 		t.Fatalf("expected record guide_editor on /records/%s", recID)
 	}
-	if !strings.Contains(get("/groups/"+grp.ID+"?tab=rules"), `data-guide-scope="group"`) {
-		t.Fatalf("expected group guide_editor on /groups/%s?tab=rules", grp.ID)
+	// The canonical group route now owns rendering, while the legacy URL
+	// continues to redirect. Guide submissions must return to the canonical
+	// route directly, with feedback intact.
+	groupPath := "/groups/" + grp.ID + "/rules"
+	groupCSRF, groupHTML := grabCSRF(groupPath)
+	if !strings.Contains(groupHTML, `data-guide-scope="group"`) ||
+		!strings.Contains(groupHTML, `name="return_to" value="`+groupPath+`"`) {
+		t.Fatalf("expected group guide_editor and canonical return on %s", groupPath)
+	}
+	legacyReq := httptest.NewRequest(http.MethodGet, "/groups/"+grp.ID+"?tab=rules&notice=kept", nil)
+	legacyReq.AddCookie(sessionCookie)
+	legacyRec := httptest.NewRecorder()
+	handler.ServeHTTP(legacyRec, legacyReq)
+	if legacyRec.Code != http.StatusSeeOther || legacyRec.Header().Get("Location") != groupPath+"?notice=kept" {
+		t.Fatalf("legacy guide route = %d location %q", legacyRec.Code, legacyRec.Header().Get("Location"))
+	}
+	groupForm := url.Values{
+		"csrf_token":       {groupCSRF},
+		"context_kind":     {"group"},
+		"target_id":        {grp.ID},
+		"body":             {"Keep group grocery receipt notes"},
+		"expected_version": {"0"},
+		"return_to":        {groupPath},
+	}
+	groupReq := httptest.NewRequest(http.MethodPost, "/guides/save", strings.NewReader(groupForm.Encode()))
+	groupReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	groupReq.AddCookie(sessionCookie)
+	groupReq.AddCookie(csrfCookie)
+	groupRec := httptest.NewRecorder()
+	handler.ServeHTTP(groupRec, groupReq)
+	if groupRec.Code != http.StatusSeeOther || groupRec.Header().Get("Location") != groupPath+"?notice=Processing+guide+saved" {
+		t.Fatalf("group guide save = %d location %q: %s", groupRec.Code, groupRec.Header().Get("Location"), groupRec.Body.String())
+	}
+	if groupAfter := get(groupRec.Header().Get("Location")); !strings.Contains(groupAfter, "Keep group grocery receipt notes") || !strings.Contains(groupAfter, "Processing guide saved") {
+		t.Fatalf("expected saved group guide and notice on canonical page")
 	}
 	if !strings.Contains(get("/rules"), `data-guide-scope="queue"`) {
 		t.Fatalf("expected queue guide_editor on /rules")

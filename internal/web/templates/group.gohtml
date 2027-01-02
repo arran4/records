@@ -6,7 +6,6 @@
     <p>Currency: {{$g.DefaultCurrency}} · {{len $g.Members}} member(s)</p>
   </div>
   <div class="row wrap">
-    <a href="/groups/{{$g.ID}}/ledger" data-fragment class="btn">Balances &amp; payments</a>
     <a href="/records/new?group={{$g.ID}}" data-fragment class="btn primary">+ Capture here</a>
   </div>
 </div>
@@ -18,7 +17,6 @@
   {{range $g.SubTabs}}
   <a href="{{.URL}}" data-fragment class="tab-link{{if .Active}} active{{end}}">{{.Label}}</a>
   {{end}}
-  <a href="/groups/{{$g.ID}}/ledger" data-fragment class="tab-link">Balances &amp; payments</a>
 </nav>
 
 {{if or (eq $g.SubTab "inbox") (eq $g.SubTab "records")}}
@@ -29,8 +27,7 @@
     {{end}}
   </div>
   {{end}}
-  <form method="get" action="/groups/{{$g.ID}}" data-fragment class="filters">
-    <input type="hidden" name="tab" value="{{$g.SubTab}}">
+  <form method="get" action="{{if eq $g.SubTab "records"}}/groups/{{$g.ID}}/records{{else}}/groups/{{$g.ID}}{{end}}" data-fragment class="filters">
     {{if eq $g.SubTab "inbox"}}<input type="hidden" name="queue" value="{{$g.ActiveQueue}}">{{end}}
     <input type="search" name="q" value="{{$g.Query}}" placeholder="Search group records...">
     <button type="submit">Search</button>

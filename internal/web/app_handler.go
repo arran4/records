@@ -107,8 +107,22 @@ func (h *appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// The conventional and OAuth-page icon URLs always point to the current
+// fingerprinted asset rather than caching mutable bytes at a stable URL.
+func (h *appHandler) handleFavicon(w http.ResponseWriter, req *http.Request) {
+	u, err := h.assets.AssetURL("favicon.svg")
+	if err != nil {
+		http.NotFound(w, req)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	http.Redirect(w, req, u, http.StatusTemporaryRedirect)
+}
+
 func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("GET /assets/{path...}", h.assets.ServeHTTP)
+	h.mux.HandleFunc("GET /favicon.svg", h.handleFavicon)
+	h.mux.HandleFunc("GET /favicon.ico", h.handleFavicon)
 
 	h.mux.HandleFunc("GET /{$}", h.handleRoot)
 
@@ -144,6 +158,9 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("POST /inventory", h.handleInventoryPost)
 
 	h.mux.HandleFunc("GET /groups/{id}", h.handleGroupGet)
+	h.mux.HandleFunc("GET /groups/{id}/records", h.handleGroupRecordsGet)
+	h.mux.HandleFunc("GET /groups/{id}/inventory", h.handleGroupInventoryGet)
+	h.mux.HandleFunc("GET /groups/{id}/rules", h.handleGroupRulesGet)
 	h.mux.HandleFunc("POST /groups/{id}/members", h.handleGroupAddMemberPost)
 	h.mux.HandleFunc("GET /groups/{id}/ledger", h.handleLedgerGet)
 	h.mux.HandleFunc("POST /groups/{id}/repayments", h.handleRepaymentPost)
@@ -612,10 +629,7 @@ func buildGroupNavRows(groups []domain.Group) []GroupNavRow {
 }
 
 func buildCopyAIPrompt(c *domain.Case) string {
-	if c == nil || c.ProcessingMode == domain.ModeHumanOnly || c.ApprovalState == domain.StateArchived {
-		return ""
-	}
-	if c.ProcessingMode == domain.ModeHumanFirst && !c.AIReleased {
+	if !records.CanOfferAIPrompt(c) {
 		return ""
 	}
 	return fmt.Sprintf("Process Records record %s: call records_prepare_record_processing with record_id=%q, inspect all attached evidence with records_read_attachment, choose a short memorable content-based title (do not repeat merchant/branch/date unless a contextual note requests it), extract merchant/date/totals/all legible line items in integer minor units, and submit a pending_review proposal with records_submit_proposal (do not approve or invent missing facts).", c.ID, c.ID)

@@ -62,6 +62,22 @@ func toProvenanceView(p *domain.Provenance, tz string) *ProvenanceView {
 	}
 }
 
+func formatHumanBytes(n int64) string {
+	if n < 0 {
+		n = 0
+	}
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for x := n / unit; x >= unit && exp < 3; x /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGT"[exp])
+}
+
 func formatPartyKey(ref domain.PartyRef) string {
 	return string(ref.Kind) + ":" + ref.ID
 }
@@ -114,6 +130,7 @@ type recordDetailFeedback struct {
 	splitNotice          string
 	splitWarning         string
 	splitError           string
+	fundingError         string
 	dormantOverallAllocs string
 	conflictNotice       string
 }
@@ -155,15 +172,25 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 	// Build party options and group shorthand options across all accessible groups and contacts.
 	var partyOpts []PartyOptionView
 	seenParty := map[string]bool{}
-	addParty := func(kind domain.PartyKind, pid, label string) {
+	addParty := func(kind domain.PartyKind, pid, label, status string) {
 		k := string(kind) + ":" + pid
 		if seenParty[k] {
 			return
 		}
 		seenParty[k] = true
-		partyOpts = append(partyOpts, PartyOptionView{Key: k, Kind: string(kind), ID: pid, Label: label})
+		isOverflow := false
+		if kind != domain.PartyUnknown && kind != domain.PartyGroup {
+			nonGroupCount := 0
+			for _, p := range partyOpts {
+				if p.Kind != string(domain.PartyUnknown) && p.Kind != string(domain.PartyGroup) {
+					nonGroupCount++
+				}
+			}
+			isOverflow = nonGroupCount >= 12
+		}
+		partyOpts = append(partyOpts, PartyOptionView{Key: k, Kind: string(kind), ID: pid, Label: label, Status: status, IsOverflow: isOverflow})
 	}
-	addParty(domain.PartyMember, actor.AccountID, actor.DisplayName+" (You)")
+	addParty(domain.PartyMember, actor.AccountID, actor.DisplayName+" (You)", "active")
 	seenMemberAcct := map[string]bool{actor.AccountID: true}
 	memberLabels := map[string]string{actor.AccountID: actor.DisplayName + " (You)"}
 	partyLabels := map[string]string{
@@ -189,10 +216,10 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 					seenMemberAcct[m.PartyID] = true
 					memberLabels[m.PartyID] = lbl
 				}
-				addParty(m.PartyKind, m.PartyID, lbl)
+				addParty(m.PartyKind, m.PartyID, lbl, "active")
 				partyLabels[string(m.PartyKind)+":"+m.PartyID] = lbl
 			}
-			addParty(domain.PartyGroup, g.ID, g.DisplayName+" (Group)")
+			addParty(domain.PartyGroup, g.ID, g.DisplayName+" (Group)", "active")
 			partyLabels[string(domain.PartyGroup)+":"+g.ID] = g.DisplayName + " (Group)"
 		}
 		for _, ct := range ctxPayload.Contacts {
@@ -205,7 +232,7 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			if ct.Status == "provisional" {
 				suffix = " (Provisional contact)"
 			}
-			addParty(domain.PartyContact, ct.ID, ct.DisplayName+suffix)
+			addParty(domain.PartyContact, ct.ID, ct.DisplayName+suffix, ct.Status)
 			partyLabels[string(domain.PartyContact)+":"+ct.ID] = ct.DisplayName + suffix
 		}
 		for _, v := range ctxPayload.Vendors {
@@ -218,14 +245,14 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			lbl := pc.DisplayName + " (Proposed contact)"
 			partyLabels[string(domain.PartyContact)+":"+pc.TempID] = lbl
 			if pc.ResolvedContactID == "" {
-				addParty(domain.PartyContact, pc.TempID, lbl)
+				addParty(domain.PartyContact, pc.TempID, lbl, "provisional")
 			}
 			if c.ApprovalState != domain.StateApproved && c.ApprovalState != domain.StateApprovedWithDiscrepancy {
 				unresolvedProposed = append(unresolvedProposed, pc.DisplayName)
 			}
 		}
 	}
-	addParty(domain.PartyUnknown, "", "Unknown")
+	addParty(domain.PartyUnknown, "", "Unknown", "")
 
 	// Attachments and inline preview. Default to the preferred original when ?file= is omitted.
 	atts := make([]AttachmentView, 0, len(c.Attachments))
@@ -259,6 +286,7 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			HasTransform:           len(a.Transform) > 0,
 			MimeType:               a.MimeType,
 			SizeBytes:              a.SizeBytes,
+			SizeDisplay:            formatHumanBytes(a.SizeBytes),
 			SHA256:                 a.SHA256,
 			ContentURL:             fmt.Sprintf("/api/v1/cases/%s/attachments/%s/content", url.PathEscape(c.ID), url.PathEscape(a.ID)),
 			PreviewURL:             fmt.Sprintf("/records/%s?file=%d", url.PathEscape(c.ID), i),
@@ -484,9 +512,19 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 
 	totalInput := ""
 	fundingDiffDisp := ""
+	remainingUnpaidInput := ""
+	halfTotalInput := ""
+	tenthTotalInput := ""
 	if facts.TotalMinor != nil {
 		diff := *facts.TotalMinor - fundingSum
 		fundingDiffDisp = cur + " " + money.FormatMinor(diff, cur)
+		if *facts.TotalMinor > 0 {
+			halfTotalInput = money.FormatMinor((*facts.TotalMinor+1)/2, cur)
+			tenthTotalInput = money.FormatMinor((*facts.TotalMinor*10+50)/100, cur)
+			if diff > 0 {
+				remainingUnpaidInput = money.FormatMinor(diff, cur)
+			}
+		}
 	}
 	totalDisp := ""
 	if facts.TotalMinor != nil {
@@ -757,6 +795,10 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			Funding:                    fundingViews,
 			FundingTotalDisplay:        cur + " " + money.FormatMinor(fundingSum, cur),
 			FundingDifferenceDisplay:   fundingDiffDisp,
+			RemainingUnpaidInput:       remainingUnpaidInput,
+			HalfTotalInput:             halfTotalInput,
+			TenthTotalInput:            tenthTotalInput,
+			FundingError:               fb.fundingError,
 			TotalDisplay:               totalDisp,
 			WholeAllocations:           allocViews,
 			Validation:                 valView,
@@ -766,7 +808,6 @@ func (h *appHandler) renderRecordDetailWithFeedback(
 			Actions:                    actions,
 			ContextualNotes:            ctxNotes,
 			Guide:                      recordGuide,
-			CopyAIPrompt:               buildCopyAIPrompt(c),
 			PrimaryPromptAction:        primaryPrompt,
 			SecondaryPromptActions:     secondaryPrompts,
 		},
