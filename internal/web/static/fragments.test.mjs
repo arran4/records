@@ -13,6 +13,7 @@ import {
   buildInitialFileGroups,
   moveFileBetweenGroups,
   reorderFileInGroup,
+  applyPayerPreset,
 } from './fragments.js';
 
 test('shouldInterceptLink allows same-origin page links and rejects unsafe cases', () => {
@@ -98,4 +99,13 @@ test('multi-file capture grouping helpers support individual, single, merge, spl
   // Split file 0 back out to its own new card.
   g = moveFileBetweenGroups(g, 0, 1, -1);
   assert.deepEqual(g, [[2], [1], [0]]);
+});
+
+test('applyPayerPreset populates editable amount input and focuses without committing', () => {
+  let focused = false;
+  const input = { value: '', focus() { focused = true; } };
+  assert.equal(applyPayerPreset(input, '15.00'), '15.00');
+  assert.equal(input.value, '15.00');
+  assert.equal(focused, true);
+  assert.equal(applyPayerPreset(null, '15.00'), '');
 });

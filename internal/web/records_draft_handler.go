@@ -550,13 +550,39 @@ func (h *appHandler) handleRecordDraftPost(w http.ResponseWriter, r *http.Reques
 		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
 		return
 	case action == "add_payer":
-		zero := int64(0)
+		payerRef := domain.PartyRef{Kind: domain.PartyMember, ID: actor.AccountID}
+		if rawParty := strings.TrimSpace(r.FormValue("add_payer_party")); rawParty != "" {
+			if strings.HasPrefix(rawParty, "unknown:") {
+				payerRef = domain.PartyRef{Kind: domain.PartyUnknown}
+			} else if parsed := parsePartyKey(rawParty); parsed.Kind != "" && parsed.ID != "" {
+				payerRef = parsed
+			}
+		}
+		var amt int64
+		cur := strings.TrimSpace(facts.Currency)
+		if cur == "" {
+			cur = "AUD"
+		}
+		if rawAmt := strings.TrimSpace(r.FormValue("add_payer_amount")); rawAmt != "" {
+			parsedAmt, pErr := money.ParseMajorToMinor(rawAmt, cur)
+			if pErr != nil || parsedAmt < 0 {
+				setWebErrorCategory(w, "validation_error")
+				h.renderRecordDetailWithFeedback(w, r, actor, sess, c, facts, 0, false, recordDetailFeedback{
+					fundingError:         "Enter a valid non-negative payment amount.",
+					dormantOverallAllocs: dormantOverall,
+				}, http.StatusBadRequest)
+				return
+			}
+			amt = parsedAmt
+		}
 		facts.Funding = append(facts.Funding, domain.Contribution{
-			Payer:       domain.PartyRef{Kind: domain.PartyMember, ID: actor.AccountID},
-			AmountMinor: &zero,
+			Payer:       payerRef,
+			AmountMinor: &amt,
 			Provenance:  "explicit",
 		})
-		h.renderRecordDetail(w, r, actor, sess, c, facts, 0, false, "", "", "", http.StatusOK)
+		h.renderRecordDetailWithFeedback(w, r, actor, sess, c, facts, 0, false, recordDetailFeedback{
+			dormantOverallAllocs: dormantOverall,
+		}, http.StatusOK)
 		return
 	case strings.HasPrefix(action, "remove_payer:"):
 		if idx, convErr := strconv.Atoi(strings.TrimPrefix(action, "remove_payer:")); convErr == nil && idx >= 0 && idx < len(facts.Funding) {
