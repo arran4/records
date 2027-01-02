@@ -471,6 +471,40 @@ func (s *Server) handleCreateVendorLocation(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusCreated, loc)
 }
 
+func (s *Server) handlePromoteVendor(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	v, err := s.svc.PromoteProvisionalVendor(r.Context(), actor, r.PathValue("vendor_id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+func (s *Server) handleDeleteVendor(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	if err := s.svc.DeleteProvisionalVendor(r.Context(), actor, r.PathValue("vendor_id")); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+}
+
+func (s *Server) handlePromoteVendorLocation(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	loc, err := s.svc.PromoteProvisionalVendorLocation(r.Context(), actor, r.PathValue("vendor_id"), r.PathValue("location_id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, loc)
+}
+
+func (s *Server) handleDeleteVendorLocation(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
+	if err := s.svc.DeleteProvisionalVendorLocation(r.Context(), actor, r.PathValue("vendor_id"), r.PathValue("location_id")); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+}
+
 func (s *Server) handleListNotes(w http.ResponseWriter, r *http.Request, actor *domain.Actor) {
 	q := r.URL.Query()
 	notes, err := s.svc.ListNotesFiltered(r.Context(), actor, records.ListNotesFilter{

@@ -352,6 +352,11 @@ func (s *Records) createSingleCase(ctx context.Context, actor *domain.Actor, in 
 				return err
 			}
 		}
+		if facts.VendorID != "" {
+			if err := s.syncProvisionalMerchantSourcesTx(ctx, q, caseID, &facts, now); err != nil {
+				return err
+			}
+		}
 		rawJSON := "{}"
 		if in.RawExtraction != nil {
 			rawJSON = encodeJSON(in.RawExtraction)

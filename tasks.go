@@ -759,6 +759,11 @@ func (s *Records) SubmitProposal(ctx context.Context, actor *domain.Actor, caseI
 				return err
 			}
 		}
+		if facts.VendorID != "" || state.Facts.VendorID != "" || facts.VendorLocationID != "" || state.Facts.VendorLocationID != "" {
+			if err := s.syncProvisionalMerchantSourcesTx(ctx, q, caseID, &facts, now); err != nil {
+				return err
+			}
+		}
 		newRevID, err := s.insertRevisionTx(
 			ctx, q, caseID, state.CurrentRevisionID, state.MaxRevNum+1, "ai_proposal", actor,
 			facts, in.SuggestedScope, in.RawExtraction, strings.TrimSpace(in.Model), in.SourceAttachmentIDs, in.Questions, validation, now,

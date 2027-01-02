@@ -183,7 +183,47 @@ func (h *appHandler) handleInventoryPost(w http.ResponseWriter, r *http.Request)
 
 // --- Groups & Ledger ---
 
+func buildGroupSubTabs(gid, activeTab string) []TabItem {
+	base := "/groups/" + url.PathEscape(gid)
+	return []TabItem{
+		{Label: "Inbox", URL: base, Active: activeTab == "inbox"},
+		{Label: "Records", URL: base + "/records", Active: activeTab == "records"},
+		{Label: "Inventory", URL: base + "/inventory", Active: activeTab == "inventory"},
+		{Label: "Rules & notes", URL: base + "/rules", Active: activeTab == "rules"},
+		{Label: "Ledger", URL: base + "/ledger", Active: activeTab == "ledger"},
+	}
+}
+
 func (h *appHandler) handleGroupGet(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("id")
+	legacyTab := strings.TrimSpace(r.URL.Query().Get("tab"))
+	switch legacyTab {
+	case "records", "inventory", "rules", "ledger":
+		q := r.URL.Query()
+		q.Del("tab")
+		target := "/groups/" + url.PathEscape(gid) + "/" + legacyTab
+		if enc := q.Encode(); enc != "" {
+			target += "?" + enc
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
+		return
+	}
+	h.renderGroupTab(w, r, "inbox")
+}
+
+func (h *appHandler) handleGroupRecordsGet(w http.ResponseWriter, r *http.Request) {
+	h.renderGroupTab(w, r, "records")
+}
+
+func (h *appHandler) handleGroupInventoryGet(w http.ResponseWriter, r *http.Request) {
+	h.renderGroupTab(w, r, "inventory")
+}
+
+func (h *appHandler) handleGroupRulesGet(w http.ResponseWriter, r *http.Request) {
+	h.renderGroupTab(w, r, "rules")
+}
+
+func (h *appHandler) renderGroupTab(w http.ResponseWriter, r *http.Request, tab string) {
 	actor, sess, ok := h.requireHuman(w, r)
 	if !ok {
 		return
@@ -193,12 +233,6 @@ func (h *appHandler) handleGroupGet(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.renderError(w, r, actor, sess, httpStatusForError(err), "Group unavailable", err.Error())
 		return
-	}
-	tab := strings.TrimSpace(r.URL.Query().Get("tab"))
-	switch tab {
-	case "records", "inventory", "rules":
-	default:
-		tab = "inbox"
 	}
 	queue := strings.TrimSpace(r.URL.Query().Get("queue"))
 	if queue == "" {
@@ -213,14 +247,9 @@ func (h *appHandler) handleGroupGet(w http.ResponseWriter, r *http.Request) {
 		SubTab:          tab,
 		ActiveQueue:     queue,
 		Query:           query,
-		SubTabs: []TabItem{
-			{Label: "Inbox", URL: "/groups/" + url.PathEscape(gid) + "?tab=inbox", Active: tab == "inbox"},
-			{Label: "Records", URL: "/groups/" + url.PathEscape(gid) + "?tab=records", Active: tab == "records"},
-			{Label: "Inventory", URL: "/groups/" + url.PathEscape(gid) + "?tab=inventory", Active: tab == "inventory"},
-			{Label: "Rules & notes", URL: "/groups/" + url.PathEscape(gid) + "?tab=rules", Active: tab == "rules"},
-		},
-		Notice: strings.TrimSpace(r.URL.Query().Get("notice")),
-		Error:  strings.TrimSpace(r.URL.Query().Get("error")),
+		SubTabs:         buildGroupSubTabs(gid, tab),
+		Notice:          strings.TrimSpace(r.URL.Query().Get("notice")),
+		Error:           strings.TrimSpace(r.URL.Query().Get("error")),
 	}
 	for _, m := range g.Members {
 		gv.Members = append(gv.Members, GroupMemberView{DisplayName: m.DisplayName, PartyKind: string(m.PartyKind), Role: m.Role})
@@ -240,7 +269,11 @@ func (h *appHandler) handleGroupGet(w http.ResponseWriter, r *http.Request) {
 		}
 		if res, err := h.svc.ListCases(r.Context(), actor, filter); err == nil && res != nil {
 			gv.Rows = toRecordRows(res.Items)
-			gv.QueueTabs = buildQueueTabs("/groups/"+url.PathEscape(gid), url.Values{"tab": {tab}}, queue, res.Counts)
+			qBase := "/groups/" + url.PathEscape(gid)
+			if tab == "records" {
+				qBase += "/records"
+			}
+			gv.QueueTabs = buildQueueTabs(qBase, nil, queue, res.Counts)
 		}
 	case "inventory":
 		if items, err := h.svc.ListAssets(r.Context(), actor, records.ListAssetsFilter{View: "group", GroupID: gid}); err == nil {
@@ -251,7 +284,7 @@ func (h *appHandler) handleGroupGet(w http.ResponseWriter, r *http.Request) {
 			r, actor, sess, "group", gid,
 			g.DisplayName+" processing guide",
 			"Shared living guidance for records in this group (applies to group members and authorized agents).",
-			"/groups/"+url.PathEscape(gid)+"?tab=rules",
+			"/groups/"+url.PathEscape(gid)+"/rules",
 		)
 		if ctxPayload, err := h.svc.GetContext(r.Context(), actor, gid, ""); err == nil && ctxPayload != nil {
 			activeGuideID := ""
@@ -317,13 +350,19 @@ func (h *appHandler) handleLedgerGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defCur := "AUD"
-	if g, gErr := h.svc.GetGroup(r.Context(), actor, gid); gErr == nil && g.DefaultCurrency != "" {
-		defCur = g.DefaultCurrency
+	memberCount := 0
+	if g, gErr := h.svc.GetGroup(r.Context(), actor, gid); gErr == nil {
+		if g.DefaultCurrency != "" {
+			defCur = g.DefaultCurrency
+		}
+		memberCount = len(g.Members)
 	}
 	lv := &LedgerView{
 		GroupID:          l.GroupID,
 		GroupDisplayName: l.GroupDisplayName,
 		DefaultCurrency:  defCur,
+		MemberCount:      memberCount,
+		SubTabs:          buildGroupSubTabs(gid, "ledger"),
 		Note:             l.Note,
 		PartyOptions:     h.buildPartyOptionsForActor(r, actor),
 		Notice:           strings.TrimSpace(r.URL.Query().Get("notice")),
@@ -572,10 +611,17 @@ func (h *appHandler) handleMerchantsGet(w http.ResponseWriter, r *http.Request) 
 	}
 	rows := make([]MerchantRowView, 0, len(vendors))
 	for _, v := range vendors {
+		st := v.Status
+		if st == "" {
+			st = "active"
+		}
 		rows = append(rows, MerchantRowView{
 			ID:            v.ID,
 			CanonicalName: v.CanonicalName,
 			Aliases:       strings.Join(v.Aliases, ", "),
+			Status:        st,
+			SourceCaseIDs: v.SourceCaseIDs,
+			CanDelete:     v.CanDelete,
 			LocationCount: len(v.Locations),
 			URL:           "/merchants/" + url.PathEscape(v.ID),
 		})
@@ -641,19 +687,34 @@ func (h *appHandler) handleMerchantDetailGet(w http.ResponseWriter, r *http.Requ
 	}
 	locs := make([]MerchantLocationView, 0, len(found.Locations))
 	for _, l := range found.Locations {
+		lst := l.Status
+		if lst == "" {
+			lst = "active"
+		}
 		locs = append(locs, MerchantLocationView{
-			DisplayName: l.DisplayName,
-			Address:     l.Address,
-			Locality:    l.Locality,
-			Country:     l.Country,
-			StoreNumber: l.StoreNumber,
+			ID:            l.ID,
+			DisplayName:   l.DisplayName,
+			Address:       l.Address,
+			Locality:      l.Locality,
+			Country:       l.Country,
+			StoreNumber:   l.StoreNumber,
+			Status:        lst,
+			SourceCaseIDs: l.SourceCaseIDs,
+			CanDelete:     l.CanDelete,
 		})
+	}
+	vst := found.Status
+	if vst == "" {
+		vst = "active"
 	}
 	data := h.basePageData(r, actor, sess, found.CanonicalName, "merchants", 0)
 	data.MerchantDetail = &MerchantDetailView{
 		ID:            found.ID,
 		CanonicalName: found.CanonicalName,
 		Aliases:       strings.Join(found.Aliases, ", "),
+		Status:        vst,
+		SourceCaseIDs: found.SourceCaseIDs,
+		CanDelete:     found.CanDelete,
 		Locations:     locs,
 		Notice:        strings.TrimSpace(r.URL.Query().Get("notice")),
 		Error:         strings.TrimSpace(r.URL.Query().Get("error")),
@@ -682,6 +743,80 @@ func (h *appHandler) handleMerchantLocationPost(w http.ResponseWriter, r *http.R
 		return
 	}
 	http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?notice="+url.QueryEscape("Location added"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleMerchantPromotePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	vid := r.PathValue("id")
+	if _, err := h.svc.PromoteProvisionalVendor(r.Context(), actor, vid); err != nil {
+		http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?notice="+url.QueryEscape("Merchant promoted"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleMerchantDeletePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	vid := r.PathValue("id")
+	if err := h.svc.DeleteProvisionalVendor(r.Context(), actor, vid); err != nil {
+		http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/merchants?notice="+url.QueryEscape("Provisional merchant deleted"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleMerchantLocationPromotePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	vid := r.PathValue("id")
+	lid := r.PathValue("loc_id")
+	if _, err := h.svc.PromoteProvisionalVendorLocation(r.Context(), actor, vid, lid); err != nil {
+		http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?notice="+url.QueryEscape("Branch promoted"), http.StatusSeeOther)
+}
+
+func (h *appHandler) handleMerchantLocationDeletePost(w http.ResponseWriter, r *http.Request) {
+	actor, sess, ok := h.requireHuman(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	_ = r.ParseForm()
+	if !h.checkCSRF(w, r, sess) {
+		return
+	}
+	vid := r.PathValue("id")
+	lid := r.PathValue("loc_id")
+	if err := h.svc.DeleteProvisionalVendorLocation(r.Context(), actor, vid, lid); err != nil {
+		http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/merchants/"+url.PathEscape(vid)+"?notice="+url.QueryEscape("Provisional branch deleted"), http.StatusSeeOther)
 }
 
 // --- Rules & Notes ---

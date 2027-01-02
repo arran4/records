@@ -122,8 +122,12 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("GET /api/v1/vendors", s.withAuth(s.handleListVendors))
 	s.mux.HandleFunc("POST /api/v1/vendors", s.withAuth(s.handleCreateVendor))
+	s.mux.HandleFunc("POST /api/v1/vendors/{vendor_id}/promote", s.withAuth(s.handlePromoteVendor))
+	s.mux.HandleFunc("DELETE /api/v1/vendors/{vendor_id}", s.withAuth(s.handleDeleteVendor))
 	s.mux.HandleFunc("GET /api/v1/vendors/{vendor_id}/locations", s.withAuth(s.handleListVendorLocations))
 	s.mux.HandleFunc("POST /api/v1/vendors/{vendor_id}/locations", s.withAuth(s.handleCreateVendorLocation))
+	s.mux.HandleFunc("POST /api/v1/vendors/{vendor_id}/locations/{location_id}/promote", s.withAuth(s.handlePromoteVendorLocation))
+	s.mux.HandleFunc("DELETE /api/v1/vendors/{vendor_id}/locations/{location_id}", s.withAuth(s.handleDeleteVendorLocation))
 
 	s.mux.HandleFunc("GET /api/v1/notes", s.withAuth(s.handleListNotes))
 	s.mux.HandleFunc("GET /api/v1/notes/{id}", s.withAuth(s.handleGetNote))

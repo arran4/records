@@ -11,12 +11,29 @@
 <div class="callout danger" role="alert" style="margin-bottom:12px">{{.RecordNew.Error}}</div>
 {{end}}
 
-<form method="post" action="/records/new" enctype="multipart/form-data" class="card pad stack" style="max-width:720px">
+<form method="post" action="/records/new" enctype="multipart/form-data" class="card pad stack" style="max-width:780px" data-capture-form>
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <input type="hidden" name="file_groups_json" value="" data-capture-groups-input>
   <div class="fields">
     <label class="field full">Files (receipt photos, PDFs, emails, text)
-      <input type="file" name="files" multiple>
+      <input type="file" name="files" multiple data-capture-files>
     </label>
+    <div class="stack full hidden" data-capture-workbench style="gap:10px;border:1px solid var(--line);border-radius:6px;padding:10px;background:var(--bg)">
+      <div class="row wrap" style="justify-content:space-between;align-items:center;gap:8px">
+        <strong data-capture-summary>Group uploaded files into records</strong>
+        <label class="row" style="gap:6px;align-items:center;font-size:13px">
+          <span>Grouping:</span>
+          <select class="small-input" data-capture-mode aria-label="Multi-file grouping mode">
+            <option value="individual">Each file individually</option>
+            <option value="single">All files as one record</option>
+            <option value="manual">Manual grouping</option>
+          </select>
+        </label>
+      </div>
+      <small class="muted">Drag a file onto another card to merge, or onto the new-card zone to split. Use the buttons on each file for keyboard and mobile access.</small>
+      <div class="stack" data-capture-cards style="gap:8px"></div>
+      <div class="card pad muted" data-capture-new-drop style="text-align:center;border-style:dashed;font-size:13px" aria-label="Drop file here to start a new record card">+ Drop file here to start a new record</div>
+    </div>
     <label class="field">Filing scope
       <select name="scope">
         <option value="uncategorized:"{{if eq .RecordNew.SelectedScope "uncategorized:"}} selected{{end}}>Uncategorized (Private)</option>
@@ -35,13 +52,15 @@
     <label class="field full">Capture note
       <textarea name="capture_note" rows="3" placeholder="Optional context for human reviewer or AI assistant...">{{.RecordNew.CaptureNote}}</textarea>
     </label>
-    <label class="check-row full">
-      <input type="checkbox" name="separate_cases" value="true"{{if .RecordNew.SeparateCases}} checked{{end}}>
-      <span>Create one separate record per uploaded file</span>
-    </label>
+    <noscript>
+      <label class="check-row full">
+        <input type="checkbox" name="separate_cases" value="true"{{if .RecordNew.SeparateCases}} checked{{end}}>
+        <span>Create one separate record per uploaded file</span>
+      </label>
+    </noscript>
   </div>
   <div class="row wrap">
-    <button type="submit" class="primary">Capture</button>
+    <button type="submit" class="primary" data-capture-submit>Capture</button>
     <a href="/inbox" data-fragment class="btn">Cancel</a>
   </div>
 </form>

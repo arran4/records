@@ -107,8 +107,22 @@ func (h *appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// The conventional and OAuth-page icon URLs always point to the current
+// fingerprinted asset rather than caching mutable bytes at a stable URL.
+func (h *appHandler) handleFavicon(w http.ResponseWriter, req *http.Request) {
+	u, err := h.assets.AssetURL("favicon.svg")
+	if err != nil {
+		http.NotFound(w, req)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	http.Redirect(w, req, u, http.StatusTemporaryRedirect)
+}
+
 func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("GET /assets/{path...}", h.assets.ServeHTTP)
+	h.mux.HandleFunc("GET /favicon.svg", h.handleFavicon)
+	h.mux.HandleFunc("GET /favicon.ico", h.handleFavicon)
 
 	h.mux.HandleFunc("GET /{$}", h.handleRoot)
 
@@ -144,6 +158,9 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("POST /inventory", h.handleInventoryPost)
 
 	h.mux.HandleFunc("GET /groups/{id}", h.handleGroupGet)
+	h.mux.HandleFunc("GET /groups/{id}/records", h.handleGroupRecordsGet)
+	h.mux.HandleFunc("GET /groups/{id}/inventory", h.handleGroupInventoryGet)
+	h.mux.HandleFunc("GET /groups/{id}/rules", h.handleGroupRulesGet)
 	h.mux.HandleFunc("POST /groups/{id}/members", h.handleGroupAddMemberPost)
 	h.mux.HandleFunc("GET /groups/{id}/ledger", h.handleLedgerGet)
 	h.mux.HandleFunc("POST /groups/{id}/repayments", h.handleRepaymentPost)
@@ -158,7 +175,11 @@ func (h *appHandler) registerRoutes() {
 	h.mux.HandleFunc("GET /merchants", h.handleMerchantsGet)
 	h.mux.HandleFunc("POST /merchants", h.handleMerchantsPost)
 	h.mux.HandleFunc("GET /merchants/{id}", h.handleMerchantDetailGet)
+	h.mux.HandleFunc("POST /merchants/{id}/promote", h.handleMerchantPromotePost)
+	h.mux.HandleFunc("POST /merchants/{id}/delete", h.handleMerchantDeletePost)
 	h.mux.HandleFunc("POST /merchants/{id}/locations", h.handleMerchantLocationPost)
+	h.mux.HandleFunc("POST /merchants/{id}/locations/{loc_id}/promote", h.handleMerchantLocationPromotePost)
+	h.mux.HandleFunc("POST /merchants/{id}/locations/{loc_id}/delete", h.handleMerchantLocationDeletePost)
 
 	h.mux.HandleFunc("GET /rules", h.handleRulesGet)
 	h.mux.HandleFunc("POST /notes/save", h.handleNoteUpsertPost)
